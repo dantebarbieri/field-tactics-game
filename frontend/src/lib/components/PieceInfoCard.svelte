@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { CombatChart, PieceKind, Player } from '$lib/engine/types';
-	import { PIECE_ORDER, PIECES } from '$lib/pieces';
+	import { orderFor, PIECES } from '$lib/pieces';
 	import { matchupsFor } from '$lib/play/chart';
 	import type { CellInfo } from '$lib/play/inspect';
 	import PieceToken from './PieceToken.svelte';
@@ -75,7 +75,7 @@
 					}}
 				>
 					<option value="">No stamp</option>
-					{#each PIECE_ORDER as kind (kind)}
+					{#each orderFor(chart.variant) as kind (kind)}
 						<option value={kind}>{PIECES[kind].name}</option>
 					{/each}
 				</select>

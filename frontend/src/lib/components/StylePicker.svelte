@@ -1,26 +1,34 @@
 <script lang="ts">
 	import { COLOUR_MODES } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
+	import type { Variant } from '$lib/engine/types';
 	import { motion } from '$lib/motion.svelte';
 	import { style } from '$lib/style.svelte';
 	import { BOARD_PALETTES, PIECE_VARIANTS, THEMES } from '$lib/themes';
 
-	const pieces = $derived(PIECE_VARIANTS[style.theme]);
-	const boards = $derived(BOARD_PALETTES[style.theme]);
+	let { game = 'field_tactics' }: { game?: Variant } = $props();
+
+	// Stratego has no 3D board, so it offers the flat themes and shows the one it falls back to.
+	const stratego = $derived(game === 'stratego');
+	const themes = $derived(stratego ? THEMES.filter((theme) => theme.id !== '3d') : THEMES);
+	const active = $derived(stratego ? style.flat : style.theme);
+	const choice = $derived(style.choices[active]);
+	const pieces = $derived(PIECE_VARIANTS[active]);
+	const boards = $derived(BOARD_PALETTES[active]);
 </script>
 
 <div class="picker">
 	<fieldset>
 		<legend>Style</legend>
 		<div class="row">
-			{#each THEMES as theme (theme.id)}
-				<label class="chip" class:on={style.theme === theme.id}>
-					<input type="radio" name="theme" value={theme.id} checked={style.theme === theme.id} onchange={() => style.setTheme(theme.id)} />
+			{#each themes as theme (theme.id)}
+				<label class="chip" class:on={active === theme.id}>
+					<input type="radio" name="theme" value={theme.id} checked={active === theme.id} onchange={() => style.setTheme(theme.id)} />
 					{theme.label}
 				</label>
 			{/each}
 		</div>
-		<p class="hint">{THEMES.find((theme) => theme.id === style.theme)?.blurb}</p>
+		<p class="hint">{THEMES.find((theme) => theme.id === active)?.blurb}</p>
 	</fieldset>
 
 	{#if pieces.length > 1}
@@ -28,8 +36,8 @@
 			<legend>Pieces</legend>
 			<div class="row">
 				{#each pieces as piece (piece.id)}
-					<label class="chip" class:on={style.choice.piece === piece.id} title={piece.blurb}>
-						<input type="radio" name="piece" value={piece.id} checked={style.choice.piece === piece.id} onchange={() => style.setPiece(piece.id)} />
+					<label class="chip" class:on={choice.piece === piece.id} title={piece.blurb}>
+						<input type="radio" name="piece" value={piece.id} checked={choice.piece === piece.id} onchange={() => style.setPiece(piece.id, active)} />
 						{piece.label}
 					</label>
 				{/each}
@@ -42,8 +50,8 @@
 			<legend>Ground</legend>
 			<div class="row">
 				{#each boards as board (board.id)}
-					<label class="chip" class:on={style.choice.board === board.id} title={board.blurb}>
-						<input type="radio" name="board" value={board.id} checked={style.choice.board === board.id} onchange={() => style.setBoard(board.id)} />
+					<label class="chip" class:on={choice.board === board.id} title={board.blurb}>
+						<input type="radio" name="board" value={board.id} checked={choice.board === board.id} onchange={() => style.setBoard(board.id, active)} />
 						{board.label}
 					</label>
 				{/each}
@@ -51,18 +59,22 @@
 		</fieldset>
 	{/if}
 
-	<fieldset>
-		<legend>Army colours</legend>
-		<div class="row">
-			{#each COLOUR_MODES as mode (mode.id)}
-				<label class="chip" class:on={colours.mode === mode.id} title={mode.blurb}>
-					<input type="radio" name="colours" value={mode.id} checked={colours.mode === mode.id} onchange={() => colours.set(mode.id)} />
-					{mode.label}
-				</label>
-			{/each}
-		</div>
-		<p class="hint">{COLOUR_MODES.find((mode) => mode.id === colours.mode)?.blurb}</p>
-	</fieldset>
+	{#if stratego}
+		<p class="hint">Classic Stratego keeps fixed armies: red moves first, blue second.</p>
+	{:else}
+		<fieldset>
+			<legend>Army colours</legend>
+			<div class="row">
+				{#each COLOUR_MODES as mode (mode.id)}
+					<label class="chip" class:on={colours.mode === mode.id} title={mode.blurb}>
+						<input type="radio" name="colours" value={mode.id} checked={colours.mode === mode.id} onchange={() => colours.set(mode.id)} />
+						{mode.label}
+					</label>
+				{/each}
+			</div>
+			<p class="hint">{COLOUR_MODES.find((mode) => mode.id === colours.mode)?.blurb}</p>
+		</fieldset>
+	{/if}
 
 	<fieldset>
 		<legend>Motion</legend>

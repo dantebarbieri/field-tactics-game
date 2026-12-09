@@ -1,18 +1,8 @@
 <script lang="ts">
+	// The Field Tactics board: merged base camps, a river and two bridges. Stratego has its own
+	// scenery (`StrategoScenery`), so everything here reads the Field Tactics geometry.
 	import type { Player } from '$lib/engine/types';
-	import {
-		allCells,
-		BOARD_HEIGHT,
-		BOARD_WIDTH,
-		BRIDGE_COLS,
-		bridgeRect,
-		CELL,
-		cellRect,
-		isHq,
-		MARGIN,
-		RIVER,
-		ROWS
-	} from '$lib/geometry';
+	import { CELL, geometryFor, MARGIN } from '$lib/geometry';
 	import { type BoardStyle, noise, paletteFor } from '$lib/palettes';
 
 	let {
@@ -26,8 +16,15 @@
 		perspective?: Player;
 	} = $props();
 
+	const geometry = geometryFor('field_tactics');
+	const { isHq, bridgeRect, cellRect } = geometry;
+	const BOARD_WIDTH = geometry.width;
+	const BOARD_HEIGHT = geometry.height;
+	const BRIDGE_COLS = geometry.bridgeCols;
+	const RIVER = geometry.river;
+	const ROWS = geometry.rows;
 	const uid = $props.id();
-	const cells = allCells();
+	const cells = geometry.allCells();
 	const riverY = (ROWS / 2) * CELL;
 	const pal = $derived(paletteFor(style, palette));
 	const pixel = $derived(style === '8bit');

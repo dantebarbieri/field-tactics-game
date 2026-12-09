@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { PieceKind, Player } from '$lib/engine/types';
+	import { isInsignia } from '$lib/glyphs';
 	import { DEFAULT_CHOICES, PIXEL, TEAM } from '$lib/themes';
 	import { PIXEL_FILL, QUESTION_W, SPRITE_W, questionRuns, spriteRuns, type PixelClass } from '$lib/sprites';
 	import ClipartGlyph from './ClipartGlyph.svelte';
@@ -28,17 +29,6 @@
 
 	const CREAM = '#fff6dc';
 	const DARK_TILE = '#161d19';
-	const RANKS = new Set<PieceKind>([
-		'general',
-		'lt_general',
-		'major_general',
-		'colonel',
-		'lt_colonel',
-		'major',
-		'captain',
-		'first_lieutenant',
-		'second_lieutenant'
-	]);
 	const px = 5;
 	const GLYPH_MID = 42;
 
@@ -46,7 +36,7 @@
 	const design = $derived(variant ?? DEFAULT_CHOICES[style].piece);
 	const bare = $derived(style === '8bit' && design === 'bare');
 	const runs = $derived(kind ? spriteRuns(kind) : questionRuns());
-	const isRank = $derived(kind !== null && RANKS.has(kind));
+	const isRank = $derived(kind !== null && isInsignia(kind));
 	// Rank insignia are thin strokes: a drop shadow keeps them legible where a full outline would clog them.
 	const outline = $derived<[number, number][]>(isRank ? [[0, px]] : [[-px, 0], [px, 0], [0, -px], [0, px]]);
 	const bareFill = (cls: PixelClass) => (isRank && cls === 'accent' ? team.pixel : PIXEL_FILL[cls]);

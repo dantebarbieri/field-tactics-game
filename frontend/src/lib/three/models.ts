@@ -300,7 +300,7 @@ function regiment(owner: Player): THREE.Group {
 	return g;
 }
 
-const HEIGHTS: Record<PieceKind, number> = {
+const HEIGHTS: Partial<Record<PieceKind, number>> = {
 	general: 1.0,
 	lt_general: 0.98,
 	major_general: 0.96,
@@ -320,7 +320,7 @@ const HEIGHTS: Record<PieceKind, number> = {
 };
 
 export function modelHeight(kind: PieceKind): number {
-	return HEIGHTS[kind];
+	return HEIGHTS[kind] ?? 1;
 }
 
 export function buildModel(kind: PieceKind, owner: Player): THREE.Group {

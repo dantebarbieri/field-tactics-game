@@ -2,17 +2,19 @@
 	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
 	import { paintFor } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
-	import type { PieceKind, Player, Pos } from '$lib/engine/types';
-	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, cellCenter, cellName, cellRect, MARGIN, posKey } from '$lib/geometry';
+	import type { PieceKind, Player, Pos, Variant } from '$lib/engine/types';
+	import { geometryFor, MARGIN, posKey } from '$lib/geometry';
 	import { pieceName } from '$lib/pieces';
 	import { PIXEL } from '$lib/themes';
 	import PieceToken from './PieceToken.svelte';
 	import Scenery from './Scenery.svelte';
+	import StrategoScenery from './StrategoScenery.svelte';
 
 	type Style = 'minimal' | '2d' | '8bit';
 
 	let {
 		style,
+		game = 'field_tactics',
 		variant,
 		palette,
 		perspective = 'south',
@@ -30,6 +32,8 @@
 		onhover
 	}: {
 		style: Style;
+		/** Which game's board to draw. */
+		game?: Variant;
 		/** How pieces are drawn within the style; see `PIECE_VARIANTS`. */
 		variant?: string;
 		/** Board colours within the style; see `BOARD_PALETTES`. */
@@ -62,7 +66,9 @@
 
 	const interactive = $derived(oncell !== undefined);
 	const viewer = $derived(viewerProp === undefined ? perspective : viewerProp);
-	const cells = allCells();
+	const geometry = $derived(geometryFor(game));
+	const cells = $derived(geometry.allCells());
+	const paint = (owner: Player) => paintFor(owner, viewer, colours.mode, game);
 
 	// Pieces are drawn in id order, with the moving piece last so it slides over the one it takes.
 	const ordered = $derived([...pieces].sort((a, b) => Number(a.raised ?? false) - Number(b.raised ?? false) || a.id - b.id));
@@ -72,7 +78,7 @@
 	function label(piece: BoardPiece, shown: boolean): string {
 		const side = piece.owner === perspective ? 'Your' : 'Enemy';
 		const stamp = !shown && seals[piece.id] ? `, stamped as ${pieceName(seals[piece.id])} (your guess)` : '';
-		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${cellName(piece.pos)}${stamp}`;
+		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${geometry.cellName(piece.pos)}${stamp}`;
 	}
 
 	function place(piece: BoardPiece, kind?: PieceKind) {
@@ -96,9 +102,9 @@
 	class={`board s-${style}`}
 	class:snap
 	class:armed={armedSeal !== null}
-	viewBox={`${-MARGIN} ${-MARGIN} ${BOARD_WIDTH + 2 * MARGIN} ${BOARD_HEIGHT + 2 * MARGIN}`}
+	viewBox={`${-MARGIN} ${-MARGIN} ${geometry.width + 2 * MARGIN} ${geometry.height + 2 * MARGIN}`}
 	role="group"
-	aria-label="Field Tactics board"
+	aria-label={game === 'stratego' ? 'Classic Stratego board' : 'Field Tactics board'}
 >
 	<defs>
 		<marker id="move-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
@@ -106,14 +112,18 @@
 		</marker>
 	</defs>
 
-	<Scenery {style} {palette} {perspective} />
+	{#if game === 'stratego'}
+		<StrategoScenery {style} {palette} {perspective} />
+	{:else}
+		<Scenery {style} {palette} {perspective} />
+	{/if}
 
 	<!-- Last move -->
 	{#if lastMove}
-		{@const from = cellRect(lastMove.from, perspective)}
-		{@const to = cellRect(lastMove.to, perspective)}
-		{@const a = cellCenter(lastMove.from, perspective)}
-		{@const z = cellCenter(lastMove.to, perspective)}
+		{@const from = geometry.cellRect(lastMove.from, perspective)}
+		{@const to = geometry.cellRect(lastMove.to, perspective)}
+		{@const a = geometry.cellCenter(lastMove.from, perspective)}
+		{@const z = geometry.cellCenter(lastMove.to, perspective)}
 		<rect x={from.x + 3} y={from.y + 3} width={from.width - 6} height={from.height - 6} fill="none" stroke={PIXEL.accent} stroke-width="4" stroke-dasharray="8 6" rx="8" class="mark" />
 		<rect x={to.x + 3} y={to.y + 3} width={to.width - 6} height={to.height - 6} fill={PIXEL.accent} fill-opacity="0.16" stroke={PIXEL.accent} stroke-width="4" rx="8" class="mark" />
 		<line x1={a.x} y1={a.y} x2={z.x} y2={z.y + (a.y < z.y ? -34 : 34)} stroke={PIXEL.accent} stroke-width="5" stroke-opacity="0.9" marker-end="url(#move-arrow)" class="mark" />
@@ -121,8 +131,8 @@
 
 	<!-- Highlights: the chosen piece, where it may go, where it may strike, where a setup piece may land -->
 	{#each lower as mark (`${mark.kind}-${posKey(mark.pos)}`)}
-		{@const r = cellRect(mark.pos, perspective)}
-		{@const mid = cellCenter(mark.pos, perspective)}
+		{@const r = geometry.cellRect(mark.pos, perspective)}
+		{@const mid = geometry.cellCenter(mark.pos, perspective)}
 		{#if mark.kind === 'selected'}
 			<rect x={r.x + 3} y={r.y + 3} width={r.width - 6} height={r.height - 6} fill={PIXEL.accent} fill-opacity="0.28" stroke={PIXEL.accent} stroke-width="5" rx="8" class="mark" />
 		{:else if mark.kind === 'move'}
@@ -137,7 +147,7 @@
 
 	<!-- Pieces -->
 	{#each ordered as piece (piece.id)}
-		{@const c = cellCenter(piece.pos, perspective)}
+		{@const c = geometry.cellCenter(piece.pos, perspective)}
 		{@const shown = piece.kind !== null && (revealed || piece.owner === perspective)}
 		{@const sealable = !shown && !interactive}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -164,21 +174,21 @@
 		>
 			<PieceToken
 				kind={shown ? piece.kind : null}
-				owner={paintFor(piece.owner, viewer, colours.mode)}
+				owner={paint(piece.owner)}
 				{style}
 				{variant}
 			/>
 			{#if !shown && seals[piece.id]}
 				<!-- The viewer's private guess: the same art as a real piece, in gold, sitting on the still-hidden one. -->
 				<g class="stamp" transform="translate(11 11) scale(0.78)">
-					<PieceToken kind={seals[piece.id]} owner={paintFor(piece.owner, viewer, colours.mode)} {style} {variant} stamped />
+					<PieceToken kind={seals[piece.id]} owner={paint(piece.owner)} {style} {variant} stamped />
 				</g>
 			{/if}
 		</g>
 	{/each}
 
 	{#each cursor as mark (posKey(mark.pos))}
-		{@const r = cellRect(mark.pos, perspective)}
+		{@const r = geometry.cellRect(mark.pos, perspective)}
 		<rect x={r.x + 1} y={r.y + 1} width={r.width - 2} height={r.height - 2} fill="none" stroke="#fff" stroke-width="5" rx="9" class="mark cursor" />
 		<rect x={r.x + 1} y={r.y + 1} width={r.width - 2} height={r.height - 2} fill="none" stroke="#1a1c2c" stroke-width="2" rx="9" class="mark" />
 	{/each}
@@ -186,7 +196,7 @@
 	<!-- Every cell reports taps and drops; the board draws nothing here. -->
 	{#if interactive}
 		{#each cells as pos (posKey(pos))}
-			{@const r = cellRect(pos, perspective)}
+			{@const r = geometry.cellRect(pos, perspective)}
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 			<rect
 				class="hit"

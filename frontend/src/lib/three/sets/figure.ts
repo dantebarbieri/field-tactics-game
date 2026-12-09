@@ -555,7 +555,7 @@ function regiment(owner: Player): THREE.Group {
 	return g;
 }
 
-const HEIGHTS: Record<PieceKind, number> = {
+const HEIGHTS: Partial<Record<PieceKind, number>> = {
 	general: 1.3,
 	lt_general: 1.2,
 	major_general: 1.1,
@@ -602,6 +602,9 @@ function build(kind: PieceKind, owner: Player): THREE.Group {
 			return mine(owner);
 		case 'flag':
 			return regiment(owner);
+		default:
+			// The 3D board is Field Tactics only, so no Stratego kind reaches here.
+			return pawn(kind, owner);
 	}
 }
 
@@ -634,7 +637,7 @@ export const FIGURE_SET: ModelSet = {
 	label: 'Chess figurines',
 	blurb: 'Turned chess-style pieces on round bases, with gold rings and pips for rank.',
 	build,
-	height: (kind) => HEIGHTS[kind],
+	height: (kind) => HEIGHTS[kind] ?? 1,
 	buildHidden,
 	hiddenHeight: () => 0.62
 };

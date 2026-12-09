@@ -1,9 +1,70 @@
 <script lang="ts">
-	import { PIECE_ORDER, PIECES, ROSTER } from '$lib/pieces';
+	import type { Variant } from '$lib/engine/types';
+	import { orderFor, PIECES, rosterFor } from '$lib/pieces';
 	import RankIcon from './RankIcon.svelte';
+
+	let { game = 'field_tactics' }: { game?: Variant } = $props();
 </script>
 
 <div class="rules">
+	{#if game === 'stratego'}
+		<section>
+			<h3>Goal</h3>
+			<p>
+				Capture the enemy <strong>Flag</strong> by moving any piece onto it. You also win if the other side has no piece that can move.
+			</p>
+		</section>
+
+		<section>
+			<h3>Setting up</h3>
+			<p>
+				Each army has 40 pieces, placed anywhere on the four rows nearest you; the two lakes in the middle are closed to everyone. Place them
+				from the tray, or press <strong>Random fill</strong> to deal whatever is left (the random layout keeps the Flag on the back row, with Bombs
+				near it). Enemy pieces are hidden from you, and yours from them, until a fight shows them. The red army always moves first.
+			</p>
+		</section>
+
+		<section>
+			<h3>Taking turns</h3>
+			<p>
+				Players alternate, moving one piece each turn. You must move or attack if you can; you may not pass. Pieces step one square up, down, left or
+				right, never diagonally, and never onto a lake or a friendly piece. Moving onto an enemy piece is an attack.
+			</p>
+		</section>
+
+		<section>
+			<h3>Fighting</h3>
+			<p>
+				Both pieces are shown to both players. The higher rank wins and takes the square; equal ranks both leave the board. After a fight the
+				survivor is hidden again, so the Replay and Stamp aids help you remember it. Open <strong>Strength</strong> for the full chart.
+			</p>
+			<ul>
+				<li>The <strong>Marshal</strong> is the highest rank, then General, Colonel, Major, Captain, Lieutenant, Sergeant, Miner and Scout. The Spy is lowest.</li>
+				<li>The <strong>Spy</strong> defeats the Marshal only when the Spy is the one attacking. In every other fight the Spy loses.</li>
+				<li>A <strong>Bomb</strong> destroys any piece that attacks it and stays where it is. Only a <strong>Miner</strong> defuses a Bomb: the Miner removes it and takes its square.</li>
+				<li>Any piece that attacks the <strong>Flag</strong> captures it and wins the game.</li>
+			</ul>
+		</section>
+
+		<section>
+			<h3>Moving</h3>
+			<ul>
+				<li>Every piece but the Scout, Bomb and Flag moves one square.</li>
+				<li>The <strong>Scout</strong> moves any number of empty squares in a straight line, never over a piece or a lake, and may attack at the end of that move. A long Scout move shows the Scout to both players.</li>
+				<li>Bombs and the Flag never move.</li>
+				<li>A piece may not move back and forth between the same two squares three turns in a row. A fight, or moving another piece in between, starts the count again.</li>
+			</ul>
+		</section>
+
+		<section>
+			<h3>Ending the game</h3>
+			<p>
+				You lose if your Flag is captured, if none of your pieces can move, or if you resign. This app also draws a game after 400 moves in a row
+				without a fight, and in an online game with a timer, running out of time loses; games against the computer are never timed. The rules
+				follow Hasbro's 1999 Stratego instructions, the classic two-player game, without the optional tournament variations.
+			</p>
+		</section>
+	{:else}
 	<section>
 		<h3>Goal</h3>
 		<p>
@@ -72,6 +133,7 @@
 			timer, running out of time loses the game; games against the computer are never timed.
 		</p>
 	</section>
+	{/if}
 
 	<section>
 		<h3>Stamps and Replay</h3>
@@ -85,11 +147,11 @@
 	<section>
 		<h3>Your army</h3>
 		<ul class="army">
-			{#each PIECE_ORDER as kind (kind)}
+			{#each orderFor(game) as kind (kind)}
 				<li>
 					<RankIcon {kind} size={22} />
 					<span>{PIECES[kind].name}</span>
-					<b>×{ROSTER[kind]}</b>
+					<b>×{rosterFor(game)[kind]}</b>
 				</li>
 			{/each}
 		</ul>

@@ -1,9 +1,10 @@
 <script lang="ts">
-	import type { PieceKind, Player, PoolEntry } from '$lib/engine/types';
-	import { PIECE_ORDER, PIECES } from '$lib/pieces';
+	import type { PieceKind, Player, PoolEntry, Variant } from '$lib/engine/types';
+	import { orderFor, PIECES } from '$lib/pieces';
 	import PieceToken from './PieceToken.svelte';
 
 	let {
+		game = 'field_tactics',
 		pool,
 		armed = null,
 		onarm,
@@ -11,6 +12,7 @@
 		style,
 		variant
 	}: {
+		game?: Variant;
 		pool: PoolEntry[];
 		armed?: PieceKind | null;
 		onarm: (kind: PieceKind | null) => void;
@@ -20,8 +22,9 @@
 		variant?: string;
 	} = $props();
 
+	const order = $derived(orderFor(game));
 	const remaining = (kind: PieceKind) => pool.find((entry) => entry.kind === kind)?.remaining ?? 0;
-	const left = $derived(PIECE_ORDER.reduce((sum, kind) => sum + remaining(kind), 0));
+	const left = $derived(order.reduce((sum, kind) => sum + remaining(kind), 0));
 </script>
 
 <section class="pool" aria-label="Pieces to place">
@@ -30,7 +33,7 @@
 		<span class="sub">{left === 0 ? 'All placed' : `${left} left to place`}</span>
 	</div>
 	<ul>
-		{#each PIECE_ORDER as kind (kind)}
+		{#each order as kind (kind)}
 			{@const count = remaining(kind)}
 			<li>
 				<button

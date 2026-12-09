@@ -1,11 +1,12 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
+	import type { PieceKind, Player, Variant } from '$lib/engine/types';
 	import { paintFor } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
 	import { pieceName } from '$lib/pieces';
 	import PieceToken from './PieceToken.svelte';
 
 	let {
+		game = 'field_tactics',
 		title,
 		owner,
 		viewer,
@@ -14,20 +15,21 @@
 		style,
 		variant
 	}: {
+		game?: Variant;
 		title: string;
 		/** The seat these pieces belong to. */
 		owner: Player;
 		/** The seat looking at the board, or `null` for a spectator; this decides the army colour. */
 		viewer: Player | null;
 		pieces: { id: number; kind: PieceKind | null }[];
-		/** Whether the viewer may see what these pieces were (captured pieces are face-up in the DS). */
+		/** Whether the viewer may see what these pieces were (captured pieces are face-up in both games). */
 		showKinds: boolean;
 		style: 'minimal' | '2d' | '8bit';
 		variant?: string;
 	} = $props();
 
 	const sorted = $derived([...pieces].sort((a, b) => a.id - b.id));
-	const paint = $derived(paintFor(owner, viewer, colours.mode));
+	const paint = $derived(paintFor(owner, viewer, colours.mode, game));
 	const nameOf = (piece: { kind: PieceKind | null }) => (showKinds && piece.kind ? pieceName(piece.kind) : 'Hidden piece');
 </script>
 

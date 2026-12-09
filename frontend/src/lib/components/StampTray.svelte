@@ -1,9 +1,10 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { PIECE_ORDER, PIECES } from '$lib/pieces';
+	import type { PieceKind, Player, Variant } from '$lib/engine/types';
+	import { orderFor, PIECES } from '$lib/pieces';
 	import StampFace from './StampFace.svelte';
 
 	let {
+		game = 'field_tactics',
 		armed = null,
 		onarm,
 		placed,
@@ -14,12 +15,13 @@
 		variant,
 		model = null
 	}: {
+		game?: Variant;
 		armed?: PieceKind | null;
 		onarm: (kind: PieceKind | null) => void;
 		/** How many hidden enemy pieces carry each stamp right now. */
 		placed: Partial<Record<PieceKind, number>>;
 		/** How many of each rank the enemy still has, going by the starting roster and what you have seen captured. */
-		left: Record<PieceKind, number>;
+		left: Partial<Record<PieceKind, number>>;
 		onclear?: () => void;
 		/** The enemy's army colour as the viewer sees it; stamps are drawn like the pieces they guess at. */
 		owner: Player;
@@ -29,11 +31,13 @@
 		model?: string | null;
 	} = $props();
 
-	const total = $derived(PIECE_ORDER.reduce((sum, kind) => sum + (placed[kind] ?? 0), 0));
-	const over = (kind: PieceKind) => (placed[kind] ?? 0) > left[kind];
+	const order = $derived(orderFor(game));
+	const total = $derived(order.reduce((sum, kind) => sum + (placed[kind] ?? 0), 0));
+	const remaining = (kind: PieceKind) => left[kind] ?? 0;
+	const over = (kind: PieceKind) => (placed[kind] ?? 0) > remaining(kind);
 	const label = (kind: PieceKind) => {
 		const count = placed[kind] ?? 0;
-		const base = `${PIECES[kind].name} stamp: ${count} placed, ${left[kind]} left in the enemy army`;
+		const base = `${PIECES[kind].name} stamp: ${count} placed, ${remaining(kind)} left in the enemy army`;
 		return over(kind) ? `${base}. More stamps than pieces left; that is allowed.` : base;
 	};
 </script>
@@ -47,7 +51,7 @@
 		{/if}
 	</div>
 	<ul>
-		{#each PIECE_ORDER as kind (kind)}
+		{#each order as kind (kind)}
 			<li>
 				<button
 					type="button"
@@ -56,13 +60,13 @@
 					class:over={over(kind)}
 					aria-pressed={armed === kind}
 					aria-label={label(kind)}
-					title={`${PIECES[kind].name}: ${placed[kind] ?? 0} placed, ${left[kind]} left`}
+					title={`${PIECES[kind].name}: ${placed[kind] ?? 0} placed, ${remaining(kind)} left`}
 					draggable="true"
 					ondragstart={(event) => event.dataTransfer?.setData('text/plain', kind)}
 					onclick={() => onarm(armed === kind ? null : kind)}
 				>
 					<span class="face"><StampFace {kind} {owner} {style} {variant} {model} /></span>
-					<span class="count" aria-hidden="true"><b>{placed[kind] ?? 0}</b>/{left[kind]}</span>
+					<span class="count" aria-hidden="true"><b>{placed[kind] ?? 0}</b>/{remaining(kind)}</span>
 				</button>
 			</li>
 		{/each}

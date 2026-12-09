@@ -303,7 +303,7 @@ function regiment(owner: Player): THREE.Group {
 	return g;
 }
 
-const HEIGHTS: Record<PieceKind, number> = {
+const HEIGHTS: Partial<Record<PieceKind, number>> = {
 	general: 1.18,
 	lt_general: 1.16,
 	major_general: 1.14,
@@ -357,7 +357,7 @@ export const BLOCK_SET: ModelSet = {
 	label: 'Blocky voxel',
 	blurb: 'Chunky brick-style cubes: boxy soldiers on a studded plate under every piece.',
 	build,
-	height: (kind) => HEIGHTS[kind],
+	height: (kind) => HEIGHTS[kind] ?? 1,
 	buildHidden,
 	hiddenHeight: () => 0.62
 };

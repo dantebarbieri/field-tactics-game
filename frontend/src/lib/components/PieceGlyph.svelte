@@ -1,22 +1,18 @@
 <script lang="ts">
 	import type { PieceKind } from '$lib/engine/types';
-	import { STAR_LAYOUT, STRIPES, starPoints, stripeOffsets } from '$lib/glyphs';
+	import { STAR_LAYOUT, STRIPES, starPoints, starRadius, stripeOffsets } from '$lib/glyphs';
 
 	let { kind }: { kind: PieceKind } = $props();
 
-	const stars = $derived(
-		kind === 'general' || kind === 'lt_general' || kind === 'major_general' ? STAR_LAYOUT[kind] : null
-	);
-	const stripes = $derived(
-		kind in STRIPES ? STRIPES[kind as keyof typeof STRIPES] : null
-	);
+	const stars = $derived(STAR_LAYOUT[kind] ?? null);
+	const stripes = $derived(STRIPES[kind] ?? null);
 </script>
 
 <!-- Original insignia, drawn to fit a 100x100 token with the picture in the upper 70%. -->
 <g class="glyph" fill="currentColor" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
 	{#if stars}
 		{#each stars as [cx, cy]}
-			<polygon points={starPoints(cx, cy, 12)} stroke-width="1" />
+			<polygon points={starPoints(cx, cy, starRadius(stars.length))} stroke-width="1" />
 		{/each}
 	{:else if stripes && stripes.shape === 'bar'}
 		{#each stripeOffsets(stripes.count, stripes.count === 1 ? 0 : 17) as y}
@@ -26,6 +22,35 @@
 		{#each stripeOffsets(stripes.count, 15, 40) as y}
 			<polyline points={`27,${y - 7} 50,${y + 8} 73,${y - 7}`} fill="none" stroke-width="8" />
 		{/each}
+	{:else if kind === 'st_marshal'}
+		<!-- A star held in a laurel wreath. -->
+		<polygon points={starPoints(50, 38, 19)} stroke-width="1" />
+		<path d="M27 66 Q10 44 26 18" fill="none" stroke-width="5" />
+		<path d="M73 66 Q90 44 74 18" fill="none" stroke-width="5" />
+		{#each [[19, 53], [17, 40], [21, 28]] as [lx, ly]}
+			<ellipse cx={lx + 2} cy={ly} rx="5" ry="2.8" stroke="none" transform={`rotate(-35 ${lx + 2} ${ly})`} />
+			<ellipse cx={100 - lx - 2} cy={ly} rx="5" ry="2.8" stroke="none" transform={`rotate(35 ${100 - lx - 2} ${ly})`} />
+		{/each}
+	{:else if kind === 'st_miner'}
+		<!-- A pickaxe: curved steel head across the top of a slanted handle. -->
+		<g transform="rotate(32 50 40)">
+			<rect x="46" y="12" width="8" height="60" rx="3" stroke="none" />
+			<path d="M13 32 Q50 2 87 32 L80 38 Q50 16 20 38 Z" stroke="none" />
+		</g>
+	{:else if kind === 'st_scout'}
+		<!-- Binoculars. -->
+		<rect x="16" y="22" width="24" height="42" rx="9" stroke="none" />
+		<rect x="60" y="22" width="24" height="42" rx="9" stroke="none" />
+		<rect x="37" y="34" width="26" height="12" rx="3" stroke="none" />
+		<rect x="19" y="14" width="18" height="10" rx="3" stroke="none" />
+		<rect x="63" y="14" width="18" height="10" rx="3" stroke="none" />
+		<circle cx="28" cy="52" r="7" class="cut" stroke="none" />
+		<circle cx="72" cy="52" r="7" class="cut" stroke="none" />
+	{:else if kind === 'st_bomb'}
+		<circle cx="46" cy="48" r="22" stroke="none" />
+		<path d="M60 30 Q68 20 76 22" fill="none" stroke-width="5" />
+		<polygon points={starPoints(79, 17, 9)} stroke-width="1" />
+		<circle cx="38" cy="40" r="5" class="cut" stroke="none" />
 	{:else if kind === 'airplane'}
 		<path
 			d="M50 12 L56 30 L84 48 L84 55 L56 49 L54 62 L63 68 L63 73 L50 70 L37 73 L37 68 L46 62 L44 49 L16 55 L16 48 L44 30 Z"
@@ -54,7 +79,7 @@
 			<circle cx="76" cy="40" r="13.5" stroke="none" />
 			<rect x="76" y="33" width="20" height="14" class="cut" stroke="none" />
 		</g>
-	{:else if kind === 'spy'}
+	{:else if kind === 'spy' || kind === 'st_spy'}
 		<path d="M14 40 Q50 8 86 40 Q50 72 14 40 Z" fill="none" stroke-width="6" />
 		<circle cx="50" cy="40" r="13" stroke="none" />
 		<circle cx="45" cy="35" r="4" class="cut" stroke="none" />
@@ -64,7 +89,7 @@
 			<line x1="50" y1="42" x2="50" y2="14" stroke-width="7" transform={`rotate(${angle} 50 42)`} />
 		{/each}
 		<circle cx="43" cy="36" r="4" class="cut" stroke="none" />
-	{:else if kind === 'flag'}
+	{:else if kind === 'flag' || kind === 'st_flag'}
 		<line x1="32" y1="12" x2="32" y2="72" stroke-width="7" />
 		<path class="cloth" d="M32 14 L78 26 L32 42 Z" stroke-width="2" />
 		<line x1="22" y1="72" x2="46" y2="72" stroke-width="6" />

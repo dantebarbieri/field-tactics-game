@@ -55,15 +55,15 @@ class StyleStore {
 		write(THEME_KEY, theme);
 	}
 
-	setPiece(piece: string): void {
-		if (!PIECE_VARIANTS[this.theme].some((entry) => entry.id === piece)) return;
-		this.choices[this.theme].piece = piece;
+	setPiece(piece: string, theme: ThemeId = this.theme): void {
+		if (!PIECE_VARIANTS[theme].some((entry) => entry.id === piece)) return;
+		this.choices[theme].piece = piece;
 		this.save();
 	}
 
-	setBoard(board: string): void {
-		if (!BOARD_PALETTES[this.theme].some((entry) => entry.id === board)) return;
-		this.choices[this.theme].board = board;
+	setBoard(board: string, theme: ThemeId = this.theme): void {
+		if (!BOARD_PALETTES[theme].some((entry) => entry.id === board)) return;
+		this.choices[theme].board = board;
 		this.save();
 	}
 

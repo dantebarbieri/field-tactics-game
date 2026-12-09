@@ -74,7 +74,11 @@
 		<li><span class={outcome} aria-hidden="true">{info.symbol}</span> {info.label}</li>
 	{/each}
 </ul>
-{#if behind === undefined}
+{#if chart.variant === 'stratego'}
+	<p class="note">
+		Equal ranks remove each other. A Spy beats the Marshal only when the Spy attacks. A Miner defuses a Bomb; any other attacker that hits a Bomb is destroyed. Any piece that reaches the Flag captures it and wins.
+	</p>
+{:else if behind === undefined}
 	<p class="note">Your Regiment is gone, so its column is blank.</p>
 {:else}
 	<p class="note">

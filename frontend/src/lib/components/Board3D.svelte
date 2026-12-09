@@ -5,7 +5,7 @@
 	import { paintFor, type Paint } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
 	import type { PieceKind, Player, Pos } from '$lib/engine/types';
-	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, BRIDGE_COLS, CELL, cellCenter, cellName, cellRect, isHq, posKey } from '$lib/geometry';
+	import { CELL, geometryFor, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
 	import { pieceName } from '$lib/pieces';
 	import { TEAM } from '$lib/themes';
@@ -13,6 +13,13 @@
 	import { disposeGhosts, ghostify, stampPad } from '$lib/three/ghost';
 	import { getModelSet } from '$lib/three/sets';
 
+	// The 3D board is Field Tactics only.
+	const geometry = geometryFor('field_tactics');
+	const { cellCenter, cellName, cellRect, isHq } = geometry;
+	const allCells = () => geometry.allCells();
+	const BOARD_WIDTH = geometry.width;
+	const BOARD_HEIGHT = geometry.height;
+	const BRIDGE_COLS = geometry.bridgeCols;
 	let {
 		variant,
 		perspective = 'south',

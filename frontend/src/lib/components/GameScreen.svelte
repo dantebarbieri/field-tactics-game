@@ -5,9 +5,9 @@
 	import { colours } from '$lib/colours.svelte';
 	import { combatChart } from '$lib/engine/game';
 	import { opponent, type PieceKind, type Player, type PlayerView, type Pos } from '$lib/engine/types';
-	import { canonical, destinationsFrom, samePos } from '$lib/geometry';
+	import { destinationsFrom, geometryFor, samePos } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
-	import { PIECES } from '$lib/pieces';
+	import { armySize, capturedVisible, PIECES } from '$lib/pieces';
 	import { boardPieces, replayPlan, type ReplayPlan } from '$lib/play/frames';
 	import { enemyLeft, inspectCell, stampCounts, type CellInfo } from '$lib/play/inspect';
 	import { resultText } from '$lib/play/result';
@@ -52,9 +52,10 @@
 		stripExtra?: Snippet<[Player]>;
 	} = $props();
 
-	const chart = combatChart();
-
 	const view = $derived(session.view);
+	const game = $derived(view.variant);
+	const geometry = $derived(geometryFor(game));
+	const chart = $derived(combatChart(game));
 	const seat = $derived<Player>(session.viewer ?? 'south');
 	const enemy = $derived(opponent(seat));
 	const phase = $derived(view.phase);
@@ -97,7 +98,7 @@
 	const livePieces = $derived<BoardPiece[]>(
 		phase === 'setup'
 			? (mine?.placements ?? []).map((placed) => ({
-					id: -(placed.pos.row * 10 + placed.pos.col + 1),
+					id: -(placed.pos.row * 100 + placed.pos.col + 1),
 					owner: seat,
 					kind: placed.kind,
 					pos: placed.pos
@@ -233,7 +234,7 @@
 	}
 
 	function activate(raw: Pos) {
-		const pos = canonical(raw);
+		const pos = geometry.canonical(raw);
 		cancelAnimation();
 		inspected = pos;
 		const here = infoAt(pos);
@@ -293,7 +294,7 @@
 	}
 
 	function drop(raw: Pos, data: string) {
-		const pos = canonical(raw);
+		const pos = geometry.canonical(raw);
 		if (phase === 'setup' && data.startsWith('place:')) {
 			if (!ready) session.place(data.slice(6) as PieceKind, pos);
 			return;
@@ -330,26 +331,28 @@
 	const result = $derived(view.result ? resultText(view.result, session.viewer, session.names, session.kind) : null);
 	const flatVariant = $derived(style.theme === '3d' ? style.choices['2d'].piece : style.choice.piece);
 	const model = $derived(style.theme === '3d' ? style.choice.piece : null);
-	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode));
-	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode));
-	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode));
+	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode, game));
+	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode, game));
+	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode, game));
 	const canStamp = $derived(phase === 'play' && !covered && !spectating);
 	const stampTarget = $derived(canStamp && info && info.id !== null && !info.mine && info.kind === null ? info.id : null);
 	const taken = $derived(view.captured[enemy]);
 	const lost = $derived(view.captured[seat]);
 	const placedCount = (player: Player) => setup?.placed[player] ?? 0;
+	const title = $derived(game === 'stratego' ? 'Classic Stratego' : 'Field Tactics');
+	const behind = $derived(view.your_flag ? view.your_flag.behind : undefined);
 
 	const help =
 		'Arrow keys move around the board. Enter selects a piece, places one or moves it. Escape cancels. Delete takes a piece back during setup.';
 </script>
 
 {#snippet strip(player: Player)}
-	{@const paint = paintFor(player, session.viewer, colours.mode)}
+	{@const paint = paintFor(player, session.viewer, colours.mode, game)}
 	<div class="strip" class:turn={phase === 'play' && view.turn === player} data-player={player}>
 		<span class="dot" style={`background: ${TEAM[paint].main}`} aria-hidden="true"></span>
 		<span class="name">{session.names[player]}</span>
 		{#if phase === 'setup'}
-			<span class="tag">{setup?.ready[player] ? 'Ready' : `Placing ${placedCount(player)}/23`}</span>
+			<span class="tag">{setup?.ready[player] ? 'Ready' : `Placing ${placedCount(player)}/${armySize(game)}`}</span>
 		{:else if phase === 'play' && view.turn === player}
 			<span class="tag on">{player === enemy && session.thinking ? 'Thinking…' : 'To move'}</span>
 		{/if}
@@ -357,10 +360,10 @@
 	</div>
 {/snippet}
 
-<div class="game" inert={covered} data-phase={phase}>
+<div class="game" inert={covered} data-phase={phase} data-game={game}>
 	<header class="bar">
 		<button type="button" class="quiet" onclick={onexit}>← Menu</button>
-		<h1>Field Tactics</h1>
+		<h1>{title}</h1>
 		<div class="tools">
 			<button type="button" onclick={() => (showStyle = true)}>Style</button>
 			<button type="button" onclick={() => (showStrength = true)}>Strength</button>
@@ -370,10 +373,11 @@
 
 	{#if banner}{@render banner()}{/if}
 
-	<div class="layout" class:setup={phase === 'setup'} class:stale={!live}>
+	<div class="layout" class:setup={phase === 'setup'} class:stale={!live} style={`--ratio:${game === 'stratego' ? 1 : 0.714}`}>
 		<div class="board-col">
 			{@render strip(enemy)}
 			<PlayBoard
+				{game}
 				perspective={seat}
 				viewer={session.viewer}
 				{pieces}
@@ -402,7 +406,7 @@
 				<PieceInfoCard
 					{info}
 					{chart}
-					behind={view.your_flag ? view.your_flag.behind : undefined}
+					{behind}
 					paint={infoPaint}
 					style={style.flat}
 					variant={flatVariant}
@@ -425,6 +429,7 @@
 					</div>
 				{:else if mine}
 					<PoolPanel
+						{game}
 						pool={mine.pool}
 						armed={armedPool}
 						onarm={(kind) => {
@@ -457,6 +462,7 @@
 					<details bind:open={trayOpen} class="trayBox">
 						<summary>Stamps</summary>
 						<StampTray
+							{game}
 							armed={armedStamp}
 							onarm={(kind) => {
 								armedStamp = kind;
@@ -491,20 +497,22 @@
 
 			<div class="banks">
 				<CapturedBank
+					{game}
 					title={`Taken by ${you}`}
 					owner={enemy}
 					viewer={session.viewer}
 					pieces={taken}
-					showKinds={view.rules.captured_enemy_visible}
+					showKinds={capturedVisible(view.rules)}
 					style={style.flat}
 					variant={flatVariant}
 				/>
 				<CapturedBank
+					{game}
 					title={named ? `Lost by ${you}` : 'Your lost pieces'}
 					owner={seat}
 					viewer={session.viewer}
 					pieces={lost}
-					showKinds={view.rules.captured_enemy_visible}
+					showKinds={capturedVisible(view.rules)}
 					style={style.flat}
 					variant={flatVariant}
 				/>
@@ -518,20 +526,20 @@
 {/if}
 
 <Modal open={showRules} title="How to play" onclose={() => (showRules = false)}>
-	<RulesContent />
+	<RulesContent {game} />
 </Modal>
 
 <Modal open={showStrength} title="Strength" wide onclose={() => (showStrength = false)}>
 	<MatchupChart
 		{chart}
-		behind={view.your_flag ? view.your_flag.behind : undefined}
+		{behind}
 		attacker={chartAttacker}
 		defenders={chartDefenders}
 	/>
 </Modal>
 
 <Modal open={showStyle} title="Style" onclose={() => (showStyle = false)}>
-	<StylePicker />
+	<StylePicker {game} />
 </Modal>
 
 <Modal open={showResign} title="Resign this game?" onclose={() => (showResign = false)}>
@@ -655,7 +663,7 @@
 	.board-col {
 		display: grid;
 		gap: 0.4rem;
-		width: min(100%, max(15rem, calc((100dvh - var(--reserve)) * 0.714)));
+		width: min(100%, max(15rem, calc((100dvh - var(--reserve)) * var(--ratio))));
 		min-width: 0;
 	}
 
@@ -795,7 +803,7 @@
 		}
 
 		.board-col {
-			width: clamp(20rem, calc((100dvh - var(--reserve)) * 0.714), 46rem);
+			width: clamp(20rem, calc((100dvh - var(--reserve)) * var(--ratio)), 46rem);
 		}
 
 		.side {

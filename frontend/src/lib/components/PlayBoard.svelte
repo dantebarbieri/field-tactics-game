@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
-	import type { PieceKind, Player, Pos } from '$lib/engine/types';
-	import { stepCell, type Direction } from '$lib/geometry';
+	import type { PieceKind, Player, Pos, Variant } from '$lib/engine/types';
+	import { geometryFor, type Direction } from '$lib/geometry';
 	import type { CellInfo } from '$lib/play/inspect';
 	import { style } from '$lib/style.svelte';
 	import Board from './Board.svelte';
@@ -9,6 +9,7 @@
 	type Board3DComponent = typeof import('./Board3D.svelte').default;
 
 	let {
+		game = 'field_tactics',
 		perspective,
 		viewer,
 		pieces,
@@ -26,6 +27,8 @@
 		ondelete,
 		help
 	}: {
+		/** Which game's board to draw. Classic Stratego has no 3D board. */
+		game?: Variant;
 		perspective: Player;
 		viewer: Player | null;
 		pieces: BoardPiece[];
@@ -51,20 +54,28 @@
 	let Board3D = $state<Board3DComponent | null>(null);
 	let failed = $state(false);
 	let focused = $state(false);
-	let tip = $state<{ x: number; y: number; text: string } | null>(null);
+	let tip = $state<{ x: number; y: number; pos: Pos } | null>(null);
+	// Derived so a stamp placed or lifted under the pointer updates the tooltip straight away.
+	const tipText = $derived.by(() => {
+		if (!tip) return '';
+		const info = inspect(tip.pos);
+		return info.id === null ? '' : info.title;
+	});
 	let wrap = $state<HTMLDivElement>();
 
 	$effect(() => {
-		if (style.theme !== '3d' || Board3D || failed) return;
+		if (game !== 'field_tactics' || style.theme !== '3d' || Board3D || failed) return;
 		import('./Board3D.svelte').then(
 			(module) => (Board3D = module.default),
 			() => (failed = true)
 		);
 	});
 
-	const flat = $derived(style.theme !== '3d' || failed);
+	const geometry = $derived(geometryFor(game));
+	const flat = $derived(game !== 'field_tactics' || style.theme !== '3d' || failed);
 	const flatVariant = $derived(style.theme === '3d' ? style.choices['2d'].piece : style.choice.piece);
 	const flatPalette = $derived(style.theme === '3d' ? style.choices['2d'].board : style.choice.board);
+	const boardName = $derived(game === 'stratego' ? 'Classic Stratego board' : 'Field Tactics board');
 
 	const shownMarks = $derived<BoardMark[]>(focused && cursor ? [...marks, { pos: cursor, kind: 'cursor' }] : marks);
 	const announce = $derived.by(() => {
@@ -87,7 +98,7 @@
 			return;
 		}
 		const box = wrap.getBoundingClientRect();
-		tip = { x: event.clientX - box.left, y: event.clientY - box.top, text: info.title };
+		tip = { x: event.clientX - box.left, y: event.clientY - box.top, pos };
 	}
 
 	const ARROWS: Record<string, Direction> = {
@@ -97,14 +108,18 @@
 		ArrowRight: 'right'
 	};
 
-	const start = (): Pos => ({ row: perspective === 'south' ? 5 : 2, col: 2 });
+	// The cursor starts at the middle of the viewer's own half, in a cell that exists on the board.
+	const start = (): Pos =>
+		game === 'stratego'
+			? { row: perspective === 'south' ? 6 : 3, col: 0 }
+			: { row: perspective === 'south' ? 5 : 2, col: 2 };
 
 	function keydown(event: KeyboardEvent) {
 		if (event.altKey || event.ctrlKey || event.metaKey) return;
 		const direction = ARROWS[event.key];
 		if (direction) {
 			event.preventDefault();
-			cursor = cursor ? stepCell(cursor, direction, perspective) : start();
+			cursor = cursor ? geometry.stepCell(cursor, direction, perspective) : start();
 			return;
 		}
 		if (event.key === 'Enter' || event.key === ' ') {
@@ -127,7 +142,7 @@
 		class="focus"
 		role="group"
 		tabindex="0"
-		aria-label="Field Tactics board"
+		aria-label={boardName}
 		aria-describedby="{uid}-help"
 		onkeydown={keydown}
 		onfocus={() => (focused = true)}
@@ -138,6 +153,7 @@
 	>
 		{#if flat}
 			<Board
+				{game}
 				style={style.flat}
 				variant={flatVariant}
 				palette={flatPalette}
@@ -175,7 +191,7 @@
 	<p id="{uid}-help" class="sr-only">{help}</p>
 	<p class="sr-only" aria-live="polite">{announce}</p>
 	{#if tip}
-		<div class="tip" role="presentation" style={`left: ${tip.x}px; top: ${tip.y}px`}>{tip.text}</div>
+		<div class="tip" role="presentation" style={`left: ${tip.x}px; top: ${tip.y}px`}>{tipText}</div>
 	{/if}
 	{#if failed}
 		<p class="note">The 3D board could not load, so the flat board is shown.</p>
