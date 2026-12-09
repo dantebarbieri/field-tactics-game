@@ -1,0 +1,7 @@
+[workspace]
+members = ["field-tactics-core", "field-tactics-wasm", "field-tactics-server"]
+resolver = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true

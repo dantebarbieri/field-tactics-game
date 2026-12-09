@@ -1,0 +1,57 @@
+//! Field Tactics rules core.
+
+pub mod board;
+pub mod combat;
+pub mod game;
+pub mod movegen;
+pub mod rng;
+pub mod types;
+pub mod view;
+
+pub use combat::Outcome;
+pub use game::{
+    Action, CombatReport, EndReason, Game, GameError, GameRecord, GameResult, HqEntry, LayoutEntry,
+    MoveReport, Phase, Piece, PieceRef, RuleSet, VictoryRules,
+};
+pub use types::{Move, PerPlayer, PieceKind, Player, Pos};
+pub use view::PlayerView;
+
+use serde::Serialize;
+
+/// How settled the rules are. `Unconfirmed` while the victory conditions are
+/// still being checked against the original game; see docs/RULES-DECISIONS.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulesStatus {
+    Unconfirmed,
+    Confirmed,
+}
+
+pub const RULES_STATUS: RulesStatus = RulesStatus::Unconfirmed;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildInfo {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub rules_status: RulesStatus,
+}
+
+pub fn build_info() -> BuildInfo {
+    BuildInfo {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        rules_status: RULES_STATUS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_info_reports_unconfirmed_rules() {
+        let json = serde_json::to_string(&build_info()).unwrap();
+        assert!(json.contains("\"rules_status\":\"unconfirmed\""));
+        assert!(json.contains("field-tactics-core"));
+    }
+}

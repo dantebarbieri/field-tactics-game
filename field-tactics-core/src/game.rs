@@ -1,0 +1,757 @@
+//! Game state, setup, turns and end-of-game detection.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::board::{bridge_front_cells, vertical_step};
+use crate::combat::{Outcome, resolve};
+use crate::movegen::{MoveOptions, destinations};
+use crate::rng::Rng;
+use crate::types::{Move, PerPlayer, PieceKind, Player, Pos, SLOTS, roster_total};
+
+/// Which pieces win the game by reaching the enemy headquarters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HqEntry {
+    /// Entering the headquarters has no special effect.
+    Off,
+    /// General through Major, when they survive on the cell.
+    TopSixOfficers,
+    /// Any piece that can move.
+    AnyMovablePiece,
+}
+
+/// Victory conditions. Running out of pieces or of legal moves always loses;
+/// the two options below are not confirmed against the original game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VictoryRules {
+    /// Losing your Flag in combat (including a tie) loses the game. UNCONFIRMED.
+    pub flag_capture_wins: bool,
+    /// UNCONFIRMED.
+    pub hq_entry: HqEntry,
+}
+
+impl Default for VictoryRules {
+    fn default() -> Self {
+        VictoryRules {
+            flag_capture_wins: true,
+            hq_entry: HqEntry::TopSixOfficers,
+        }
+    }
+}
+
+/// Every rule variation the engine supports. Defaults are the current best
+/// guess; each one that is not confirmed by the project owner is listed in
+/// docs/RULES-DECISIONS.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleSet {
+    /// Engineers slide any distance along open lines. UNCONFIRMED.
+    pub engineer_long_move: bool,
+    /// A Flag fights as the piece directly behind it instead of as a General.
+    pub flag_copies_piece_behind: bool,
+    /// The surviving piece of a fight stays face-up. UNCONFIRMED.
+    pub winner_stays_revealed: bool,
+    pub victory: VictoryRules,
+    /// Draw after this many consecutive plies without a fight. UNCONFIRMED safety net.
+    pub idle_plies_draw: Option<u32>,
+    /// Allow Mines and Flags on the four cells beside the bridges. Off keeps the
+    /// opening position from leaving the first player without a move.
+    pub immovables_may_start_on_bridge_fronts: bool,
+}
+
+impl Default for RuleSet {
+    fn default() -> Self {
+        RuleSet {
+            engineer_long_move: true,
+            flag_copies_piece_behind: false,
+            winner_stays_revealed: true,
+            victory: VictoryRules::default(),
+            idle_plies_draw: Some(200),
+            immovables_may_start_on_bridge_fronts: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Setup,
+    Play,
+    Over,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    FlagCaptured,
+    HeadquartersEntered,
+    NoPieces,
+    NoMoves,
+    Resigned,
+    Timeout,
+    IdleLimit,
+    MutualAnnihilation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameResult {
+    /// `None` for a draw.
+    pub winner: Option<Player>,
+    pub reason: EndReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    pub id: u8,
+    pub owner: Player,
+    pub kind: PieceKind,
+    pub revealed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceRef {
+    pub id: u8,
+    pub owner: Player,
+    pub kind: PieceKind,
+}
+
+impl From<&Piece> for PieceRef {
+    fn from(piece: &Piece) -> PieceRef {
+        PieceRef {
+            id: piece.id,
+            owner: piece.owner,
+            kind: piece.kind,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CombatReport {
+    pub attacker: PieceRef,
+    pub defender: PieceRef,
+    pub outcome: Outcome,
+}
+
+/// Public record of the last move. The mover's type is only included when a
+/// fight revealed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveReport {
+    pub mover: Player,
+    pub piece_id: u8,
+    pub from: Pos,
+    pub to: Pos,
+    pub combat: Option<CombatReport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutEntry {
+    pub id: u8,
+    pub pos: Pos,
+    pub kind: PieceKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    Move { player: Player, mv: Move },
+    Resign { player: Player },
+    Timeout { player: Player },
+}
+
+/// Everything needed to replay a game that has started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRecord {
+    pub rules: RuleSet,
+    pub first: Player,
+    pub layouts: PerPlayer<Vec<LayoutEntry>>,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameError {
+    WrongPhase,
+    NotYourTurn,
+    AlreadyReady,
+    OutsideYourHalf,
+    CellOccupied,
+    PoolEmpty,
+    ImmovableOnBridgeFront,
+    NeedsMobilePiece,
+    SetupIncomplete,
+    NoPieceThere,
+    NotYourPiece,
+    IllegalMove,
+    InvalidLayout(String),
+}
+
+impl fmt::Display for GameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            GameError::WrongPhase => "that action is not available in this phase",
+            GameError::NotYourTurn => "it is not your turn",
+            GameError::AlreadyReady => "you are already ready; undo ready to change your setup",
+            GameError::OutsideYourHalf => "pieces can only be placed in your own half",
+            GameError::CellOccupied => "that cell already holds a piece",
+            GameError::PoolEmpty => "you have no more pieces of that type to place",
+            GameError::ImmovableOnBridgeFront => "Mines and Flags cannot start beside a bridge",
+            GameError::NeedsMobilePiece => "keep a movable piece for each cell beside a bridge",
+            GameError::SetupIncomplete => "place every piece before getting ready",
+            GameError::NoPieceThere => "there is no piece there",
+            GameError::NotYourPiece => "that piece is not yours",
+            GameError::IllegalMove => "that piece cannot move there",
+            GameError::InvalidLayout(why) => return write!(f, "invalid layout: {why}"),
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for GameError {}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SideSetup {
+    pub placed: Vec<(Pos, PieceKind)>,
+    pub ready: bool,
+}
+
+impl SideSetup {
+    fn count(&self, kind: PieceKind) -> u8 {
+        self.placed.iter().filter(|(_, k)| *k == kind).count() as u8
+    }
+
+    pub(crate) fn pool(&self) -> Vec<(PieceKind, u8)> {
+        PieceKind::ALL
+            .iter()
+            .map(|&kind| (kind, kind.roster_count() - self.count(kind)))
+            .collect()
+    }
+
+    fn occupied(&self, pos: Pos) -> bool {
+        self.placed.iter().any(|(p, _)| *p == pos)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Game {
+    pub(crate) rules: RuleSet,
+    pub(crate) phase: Phase,
+    rng: Rng,
+    pub(crate) setup: PerPlayer<SideSetup>,
+    pub(crate) board: [Option<Piece>; SLOTS],
+    pub(crate) captured: PerPlayer<Vec<Piece>>,
+    pub(crate) turn: Player,
+    pub(crate) first: Option<Player>,
+    pub(crate) ply: u32,
+    pub(crate) idle_plies: u32,
+    pub(crate) result: Option<GameResult>,
+    pub(crate) last_move: Option<MoveReport>,
+    layouts: PerPlayer<Vec<LayoutEntry>>,
+    actions: Vec<Action>,
+}
+
+impl Game {
+    /// A new game in the setup phase. `seed` drives every random choice.
+    pub fn new(rules: RuleSet, seed: u64) -> Game {
+        Game {
+            rules,
+            phase: Phase::Setup,
+            rng: Rng::new(seed),
+            setup: PerPlayer::default(),
+            board: [None; SLOTS],
+            captured: PerPlayer::default(),
+            turn: Player::South,
+            first: None,
+            ply: 0,
+            idle_plies: 0,
+            result: None,
+            last_move: None,
+            layouts: PerPlayer::default(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// A game whose two setups were both filled in at random.
+    pub fn new_random(rules: RuleSet, seed: u64) -> Game {
+        let mut game = Game::new(rules, seed);
+        for player in Player::BOTH {
+            game.setup_random_fill(player)
+                .expect("a fresh setup can always be filled");
+            game.setup_ready(player)
+                .expect("a filled setup is complete");
+        }
+        game
+    }
+
+    /// Starts a game from explicit positions, skipping setup. Used by replays,
+    /// tests and tutorials. Positions need not follow the roster.
+    pub fn from_layouts(
+        rules: RuleSet,
+        first: Player,
+        layouts: PerPlayer<Vec<LayoutEntry>>,
+    ) -> Result<Game, GameError> {
+        let mut game = Game::new(rules, 0);
+        let mut ids = HashSet::new();
+        for player in Player::BOTH {
+            for entry in &layouts[player] {
+                let slot = entry.pos.slot();
+                if game.board[slot].is_some() {
+                    return Err(GameError::InvalidLayout("two pieces share a cell".into()));
+                }
+                if !ids.insert(entry.id) {
+                    return Err(GameError::InvalidLayout("two pieces share an id".into()));
+                }
+                game.board[slot] = Some(Piece {
+                    id: entry.id,
+                    owner: player,
+                    kind: entry.kind,
+                    revealed: false,
+                });
+            }
+        }
+        game.layouts = layouts;
+        game.first = Some(first);
+        game.turn = first;
+        game.phase = Phase::Play;
+        game.evaluate_end(first.opponent(), false);
+        Ok(game)
+    }
+
+    /// Like `from_layouts` with ids assigned in the order given.
+    pub fn custom(
+        rules: RuleSet,
+        first: Player,
+        pieces: &[(Player, PieceKind, Pos)],
+    ) -> Result<Game, GameError> {
+        let mut layouts: PerPlayer<Vec<LayoutEntry>> = PerPlayer::default();
+        for (i, &(player, kind, pos)) in pieces.iter().enumerate() {
+            let id =
+                u8::try_from(i).map_err(|_| GameError::InvalidLayout("too many pieces".into()))?;
+            layouts[player].push(LayoutEntry { id, pos, kind });
+        }
+        Game::from_layouts(rules, first, layouts)
+    }
+
+    pub fn from_record(record: &GameRecord) -> Result<Game, GameError> {
+        let mut game = Game::from_layouts(record.rules, record.first, record.layouts.clone())?;
+        for action in &record.actions {
+            match *action {
+                Action::Move { player, mv } => game.play(player, mv).map(|_| ())?,
+                Action::Resign { player } => game.resign(player)?,
+                Action::Timeout { player } => game.end_by_timeout(player)?,
+            }
+        }
+        Ok(game)
+    }
+
+    /// The replayable record; `None` until both setups are locked in.
+    pub fn record(&self) -> Option<GameRecord> {
+        Some(GameRecord {
+            rules: self.rules,
+            first: self.first?,
+            layouts: self.layouts.clone(),
+            actions: self.actions.clone(),
+        })
+    }
+
+    pub fn rules(&self) -> &RuleSet {
+        &self.rules
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn turn(&self) -> Player {
+        self.turn
+    }
+
+    pub fn first(&self) -> Option<Player> {
+        self.first
+    }
+
+    pub fn ply(&self) -> u32 {
+        self.ply
+    }
+
+    pub fn result(&self) -> Option<GameResult> {
+        self.result
+    }
+
+    pub fn piece_at(&self, pos: Pos) -> Option<&Piece> {
+        self.board[pos.slot()].as_ref()
+    }
+
+    pub fn captured(&self, player: Player) -> &[Piece] {
+        &self.captured[player]
+    }
+
+    pub fn pieces(&self, player: Player) -> impl Iterator<Item = (Pos, &Piece)> + '_ {
+        self.occupied()
+            .filter(move |(_, piece)| piece.owner == player)
+    }
+
+    pub(crate) fn occupied(&self) -> impl Iterator<Item = (Pos, &Piece)> + '_ {
+        self.board
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, piece)| Some((Pos::from_slot(slot)?, piece.as_ref()?)))
+    }
+
+    // ---- setup -------------------------------------------------------
+
+    fn require_open_setup(&self, player: Player) -> Result<(), GameError> {
+        if self.phase != Phase::Setup {
+            return Err(GameError::WrongPhase);
+        }
+        if self.setup[player].ready {
+            return Err(GameError::AlreadyReady);
+        }
+        Ok(())
+    }
+
+    /// The cells beside the bridges on `player`'s half that may not hold a Mine or Flag.
+    pub(crate) fn restricted_cells(&self, player: Player) -> Vec<Pos> {
+        if self.rules.immovables_may_start_on_bridge_fronts {
+            return Vec::new();
+        }
+        bridge_front_cells()
+            .into_iter()
+            .filter(|cell| player.owns_row(cell.row()))
+            .collect()
+    }
+
+    /// Enough movable pieces must stay in the pool to fill every empty restricted cell.
+    fn bridge_cells_fillable(&self, player: Player, placed: &[(Pos, PieceKind)]) -> bool {
+        let mobile_in_pool: usize = PieceKind::ALL
+            .iter()
+            .filter(|k| !k.is_immobile())
+            .map(|k| k.roster_count() as usize - placed.iter().filter(|(_, p)| p == k).count())
+            .sum();
+        let empty_restricted = self
+            .restricted_cells(player)
+            .into_iter()
+            .filter(|cell| !placed.iter().any(|(p, _)| p == cell))
+            .count();
+        mobile_in_pool >= empty_restricted
+    }
+
+    pub fn setup_place(
+        &mut self,
+        player: Player,
+        kind: PieceKind,
+        pos: Pos,
+    ) -> Result<(), GameError> {
+        self.require_open_setup(player)?;
+        if !player.owns_row(pos.row()) {
+            return Err(GameError::OutsideYourHalf);
+        }
+        let side = &self.setup[player];
+        if side.occupied(pos) {
+            return Err(GameError::CellOccupied);
+        }
+        if side.count(kind) >= kind.roster_count() {
+            return Err(GameError::PoolEmpty);
+        }
+        if kind.is_immobile() && self.restricted_cells(player).contains(&pos) {
+            return Err(GameError::ImmovableOnBridgeFront);
+        }
+        let mut placed = side.placed.clone();
+        placed.push((pos, kind));
+        if !self.bridge_cells_fillable(player, &placed) {
+            return Err(GameError::NeedsMobilePiece);
+        }
+        self.setup[player].placed = placed;
+        Ok(())
+    }
+
+    pub fn setup_remove(&mut self, player: Player, pos: Pos) -> Result<PieceKind, GameError> {
+        self.require_open_setup(player)?;
+        let side = &mut self.setup[player];
+        let index = side
+            .placed
+            .iter()
+            .position(|(p, _)| *p == pos)
+            .ok_or(GameError::NoPieceThere)?;
+        Ok(side.placed.remove(index).1)
+    }
+
+    pub fn setup_clear(&mut self, player: Player) -> Result<(), GameError> {
+        self.require_open_setup(player)?;
+        self.setup[player].placed.clear();
+        Ok(())
+    }
+
+    /// Places every remaining piece on the remaining cells of the player's half.
+    pub fn setup_random_fill(&mut self, player: Player) -> Result<(), GameError> {
+        self.require_open_setup(player)?;
+        let mut pool: Vec<PieceKind> = self.setup[player]
+            .pool()
+            .into_iter()
+            .flat_map(|(kind, left)| std::iter::repeat_n(kind, left as usize))
+            .collect();
+        let mut cells: Vec<Pos> = Pos::all()
+            .into_iter()
+            .filter(|cell| player.owns_row(cell.row()) && !self.setup[player].occupied(*cell))
+            .collect();
+        self.rng.shuffle(&mut cells);
+        self.rng.shuffle(&mut pool);
+        // Mines and the Flag pick their cells first so the restriction can always be met.
+        let restricted = self.restricted_cells(player);
+        let (immovable, mobile): (Vec<_>, Vec<_>) = pool.into_iter().partition(|k| k.is_immobile());
+        let mut placements = Vec::new();
+        for kind in immovable {
+            let index = cells
+                .iter()
+                .position(|cell| !restricted.contains(cell))
+                .ok_or(GameError::NeedsMobilePiece)?;
+            placements.push((cells.remove(index), kind));
+        }
+        if mobile.len() != cells.len() {
+            return Err(GameError::NeedsMobilePiece);
+        }
+        placements.extend(cells.into_iter().zip(mobile));
+        self.setup[player].placed.extend(placements);
+        Ok(())
+    }
+
+    pub fn setup_ready(&mut self, player: Player) -> Result<(), GameError> {
+        self.require_open_setup(player)?;
+        if self.setup[player].placed.len() != roster_total() as usize {
+            return Err(GameError::SetupIncomplete);
+        }
+        self.setup[player].ready = true;
+        if Player::BOTH.iter().all(|p| self.setup[*p].ready) {
+            self.start_play();
+        }
+        Ok(())
+    }
+
+    pub fn setup_unready(&mut self, player: Player) -> Result<(), GameError> {
+        if self.phase != Phase::Setup {
+            return Err(GameError::WrongPhase);
+        }
+        self.setup[player].ready = false;
+        Ok(())
+    }
+
+    fn start_play(&mut self) {
+        let first = if self.rng.below(2) == 0 {
+            Player::South
+        } else {
+            Player::North
+        };
+        for (i, player) in Player::BOTH.into_iter().enumerate() {
+            let mut placed = self.setup[player].placed.clone();
+            placed.sort();
+            // Shuffled ids so an id never hints at a piece's type.
+            let base = (i * roster_total() as usize) as u8;
+            let mut ids: Vec<u8> = (base..base + placed.len() as u8).collect();
+            self.rng.shuffle(&mut ids);
+            for ((pos, kind), id) in placed.into_iter().zip(ids) {
+                self.board[pos.slot()] = Some(Piece {
+                    id,
+                    owner: player,
+                    kind,
+                    revealed: false,
+                });
+                self.layouts[player].push(LayoutEntry { id, pos, kind });
+            }
+        }
+        self.first = Some(first);
+        self.turn = first;
+        self.phase = Phase::Play;
+        self.evaluate_end(first.opponent(), false);
+    }
+
+    // ---- play --------------------------------------------------------
+
+    fn move_options(&self) -> MoveOptions {
+        MoveOptions {
+            engineer_long_move: self.rules.engineer_long_move,
+        }
+    }
+
+    fn destinations_of(&self, from: Pos, piece: &Piece) -> Vec<Pos> {
+        let owner_at = |p: Pos| self.board[p.slot()].map(|piece| piece.owner);
+        destinations(
+            from,
+            piece.kind,
+            piece.owner,
+            self.move_options(),
+            &owner_at,
+        )
+    }
+
+    /// Every legal move for `player`, whoever's turn it is.
+    pub fn legal_moves(&self, player: Player) -> Vec<Move> {
+        let mut moves = Vec::new();
+        for (from, piece) in self.pieces(player) {
+            moves.extend(
+                self.destinations_of(from, piece)
+                    .into_iter()
+                    .map(|to| Move { from, to }),
+            );
+        }
+        moves
+    }
+
+    fn piece_behind(&self, pos: Pos, owner: Player) -> Option<&Piece> {
+        let behind = vertical_step(pos.col(), pos.row(), -owner.forward())?;
+        self.piece_at(behind)
+    }
+
+    fn fight(&self, attacker: &Piece, defender_pos: Pos, defender: &Piece) -> Outcome {
+        if defender.kind == PieceKind::Flag && self.rules.flag_copies_piece_behind {
+            return match self.piece_behind(defender_pos, defender.owner) {
+                None => Outcome::AttackerWins,
+                Some(behind) => resolve(attacker.kind, behind.kind),
+            };
+        }
+        resolve(attacker.kind, defender.kind)
+    }
+
+    pub fn play(&mut self, player: Player, mv: Move) -> Result<MoveReport, GameError> {
+        if self.phase != Phase::Play {
+            return Err(GameError::WrongPhase);
+        }
+        if player != self.turn {
+            return Err(GameError::NotYourTurn);
+        }
+        let mut piece = self.board[mv.from.slot()].ok_or(GameError::NoPieceThere)?;
+        if piece.owner != player {
+            return Err(GameError::NotYourPiece);
+        }
+        if !self.destinations_of(mv.from, &piece).contains(&mv.to) {
+            return Err(GameError::IllegalMove);
+        }
+
+        self.board[mv.from.slot()] = None;
+        let mut combat = None;
+        let mut flag_lost = false;
+        match self.board[mv.to.slot()].take() {
+            None => {
+                self.board[mv.to.slot()] = Some(piece);
+                self.idle_plies += 1;
+            }
+            Some(mut defender) => {
+                let outcome = self.fight(&piece, mv.to, &defender);
+                combat = Some(CombatReport {
+                    attacker: PieceRef::from(&piece),
+                    defender: PieceRef::from(&defender),
+                    outcome,
+                });
+                piece.revealed = true;
+                defender.revealed = true;
+                let mut survivor = None;
+                match outcome {
+                    Outcome::AttackerWins => {
+                        self.captured[defender.owner].push(defender);
+                        flag_lost = defender.kind == PieceKind::Flag;
+                        survivor = Some(piece);
+                    }
+                    Outcome::DefenderWins => {
+                        self.captured[piece.owner].push(piece);
+                        survivor = Some(defender);
+                    }
+                    Outcome::BothRemoved => {
+                        flag_lost = defender.kind == PieceKind::Flag;
+                        self.captured[defender.owner].push(defender);
+                        self.captured[piece.owner].push(piece);
+                    }
+                }
+                if let Some(mut winner) = survivor {
+                    winner.revealed = self.rules.winner_stays_revealed;
+                    self.board[mv.to.slot()] = Some(winner);
+                }
+                self.idle_plies = 0;
+            }
+        }
+
+        let report = MoveReport {
+            mover: player,
+            piece_id: piece.id,
+            from: mv.from,
+            to: mv.to,
+            combat,
+        };
+        self.last_move = Some(report);
+        self.actions.push(Action::Move { player, mv });
+        self.ply += 1;
+        self.turn = player.opponent();
+
+        if flag_lost && self.rules.victory.flag_capture_wins {
+            self.finish(Some(player), EndReason::FlagCaptured);
+        } else {
+            let entered = self.board[mv.to.slot()]
+                .filter(|p| p.owner == player && mv.to == player.opponent().hq());
+            let hq_win = entered.is_some_and(|p| match self.rules.victory.hq_entry {
+                HqEntry::Off => false,
+                HqEntry::TopSixOfficers => p.kind.can_capture_hq(),
+                HqEntry::AnyMovablePiece => !p.kind.is_immobile(),
+            });
+            self.evaluate_end(player, hq_win);
+        }
+        Ok(report)
+    }
+
+    fn finish(&mut self, winner: Option<Player>, reason: EndReason) {
+        self.result = Some(GameResult { winner, reason });
+        self.phase = Phase::Over;
+    }
+
+    /// Checks the end conditions after `mover` completed a ply (or, at the
+    /// start of play, after the player who is not on the move).
+    fn evaluate_end(&mut self, mover: Player, hq_win: bool) {
+        if hq_win {
+            self.finish(Some(mover), EndReason::HeadquartersEntered);
+            return;
+        }
+        let other = mover.opponent();
+        let mover_has = self.pieces(mover).next().is_some();
+        let other_has = self.pieces(other).next().is_some();
+        match (mover_has, other_has) {
+            (false, false) => return self.finish(None, EndReason::MutualAnnihilation),
+            (true, false) => return self.finish(Some(mover), EndReason::NoPieces),
+            (false, true) => return self.finish(Some(other), EndReason::NoPieces),
+            (true, true) => {}
+        }
+        if self.legal_moves(other).is_empty() {
+            let winner = if self.legal_moves(mover).is_empty() {
+                None
+            } else {
+                Some(mover)
+            };
+            return self.finish(winner, EndReason::NoMoves);
+        }
+        if self
+            .rules
+            .idle_plies_draw
+            .is_some_and(|limit| self.idle_plies >= limit)
+        {
+            self.finish(None, EndReason::IdleLimit);
+        }
+    }
+
+    pub fn resign(&mut self, player: Player) -> Result<(), GameError> {
+        if self.phase != Phase::Play {
+            return Err(GameError::WrongPhase);
+        }
+        self.actions.push(Action::Resign { player });
+        self.finish(Some(player.opponent()), EndReason::Resigned);
+        Ok(())
+    }
+
+    /// For servers enforcing a turn timer: `player` ran out of time.
+    pub fn end_by_timeout(&mut self, player: Player) -> Result<(), GameError> {
+        if self.phase != Phase::Play {
+            return Err(GameError::WrongPhase);
+        }
+        self.actions.push(Action::Timeout { player });
+        self.finish(Some(player.opponent()), EndReason::Timeout);
+        Ok(())
+    }
+}

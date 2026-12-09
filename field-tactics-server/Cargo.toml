@@ -1,0 +1,21 @@
+[package]
+name = "field-tactics-server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "HTTP and WebSocket server for online Field Tactics"
+
+[dependencies]
+field-tactics-core = { path = "../field-tactics-core" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
