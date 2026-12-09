@@ -1,0 +1,795 @@
+<script lang="ts">
+	import { onDestroy, tick, untrack } from 'svelte';
+	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
+	import { paintFor } from '$lib/colours';
+	import { colours } from '$lib/colours.svelte';
+	import { combatChart } from '$lib/engine/game';
+	import { opponent, type PieceKind, type Player, type PlayerView, type Pos } from '$lib/engine/types';
+	import { canonical, destinationsFrom, samePos } from '$lib/geometry';
+	import { motion } from '$lib/motion.svelte';
+	import { PIECES } from '$lib/pieces';
+	import { boardPieces, replayPlan, type ReplayPlan } from '$lib/play/frames';
+	import { enemyLeft, inspectCell, stampCounts, type CellInfo } from '$lib/play/inspect';
+	import { resultText } from '$lib/play/result';
+	import { placeableCells } from '$lib/play/setup';
+	import type { PlaySession } from '$lib/play/types';
+	import { style } from '$lib/style.svelte';
+	import { TEAM } from '$lib/themes';
+	import CapturedBank from './CapturedBank.svelte';
+	import Curtain from './Curtain.svelte';
+	import MatchupChart from './MatchupChart.svelte';
+	import Modal from './Modal.svelte';
+	import PieceInfoCard from './PieceInfoCard.svelte';
+	import PlayBoard from './PlayBoard.svelte';
+	import PoolPanel from './PoolPanel.svelte';
+	import ResultDialog from './ResultDialog.svelte';
+	import RulesContent from './RulesContent.svelte';
+	import StampTray from './StampTray.svelte';
+	import StylePicker from './StylePicker.svelte';
+
+	let {
+		session,
+		onexit,
+		onrematch = null
+	}: {
+		session: PlaySession;
+		onexit: () => void;
+		/** Offered on the result screen when a fresh game can be started from here. */
+		onrematch?: (() => void) | null;
+	} = $props();
+
+	const chart = combatChart();
+
+	const view = $derived(session.view);
+	const seat = $derived<Player>(session.viewer ?? 'south');
+	const enemy = $derived(opponent(seat));
+	const phase = $derived(view.phase);
+	const covered = $derived(session.curtain !== null);
+	const stamps = $derived(session.stamps());
+	const setup = $derived(view.setup);
+	const mine = $derived(setup?.yours ?? null);
+	const ready = $derived(setup?.ready[seat] ?? false);
+	const myTurn = $derived(phase === 'play' && !covered && view.turn === session.viewer);
+
+	let armedPool = $state<PieceKind | null>(null);
+	let armedStamp = $state<PieceKind | null>(null);
+	let selected = $state<Pos | null>(null);
+	let inspected = $state<Pos | null>(null);
+	let cursor = $state<Pos | null>(null);
+	let showRules = $state(false);
+	let showStrength = $state(false);
+	let showStyle = $state(false);
+	let showResign = $state(false);
+	let showResult = $state(false);
+	let trayOpen = $state(typeof matchMedia !== 'undefined' && matchMedia('(min-width: 960px)').matches);
+
+	// A replay of the last move, or null while the live position is on show.
+	let anim = $state<BoardPiece[] | null>(null);
+	let snap = $state(false);
+	let narration = $state(untrack(() => replayPlan(session.view)?.text ?? ''));
+	let runId = 0;
+	let seenPly = untrack(() => session.view.ply);
+
+	const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+	onDestroy(() => {
+		runId++;
+	});
+
+	// During setup the engine reports your pieces as placements, not as pieces on the board.
+	const livePieces = $derived<BoardPiece[]>(
+		phase === 'setup'
+			? (mine?.placements ?? []).map((placed) => ({
+					id: -(placed.pos.row * 10 + placed.pos.col + 1),
+					owner: seat,
+					kind: placed.kind,
+					pos: placed.pos
+				}))
+			: boardPieces(view)
+	);
+	const pieces = $derived(anim ?? livePieces);
+	const infoView = $derived<PlayerView>(
+		phase === 'setup'
+			? {
+					...view,
+					pieces: livePieces.map((piece) => ({ id: piece.id, owner: piece.owner, kind: piece.kind, pos: piece.pos }))
+				}
+			: view
+	);
+	const lastMove = $derived(
+		phase !== 'setup' && view.last_move ? { from: view.last_move.from, to: view.last_move.to } : null
+	);
+
+	const infoAt = (pos: Pos): CellInfo => inspectCell(infoView, stamps, pos);
+	const target = $derived(cursor ?? inspected);
+	const info = $derived(target ? infoAt(target) : null);
+	const selectedKind = $derived.by(() => {
+		if (!selected) return null;
+		return infoView.pieces.find((piece) => samePos(piece.pos, selected!))?.kind ?? null;
+	});
+	const chartAttacker = $derived(selectedKind ?? (info?.mine ? info.kind : null));
+	const chartDefenders = $derived<PieceKind[]>(info && !info.mine && (info.kind ?? info.stamp) ? [(info.kind ?? info.stamp)!] : []);
+
+	const remaining = (kind: PieceKind) => mine?.pool.find((entry) => entry.kind === kind)?.remaining ?? 0;
+	const enemyAt = (pos: Pos) => view.pieces.some((piece) => piece.owner !== seat && samePos(piece.pos, pos));
+
+	const marks = $derived.by<BoardMark[]>(() => {
+		const out: BoardMark[] = [];
+		if (covered) return out;
+		if (phase === 'setup' && mine && !ready) {
+			const kind = armedPool ?? (selected ? mine.placements.find((placed) => samePos(placed.pos, selected!))?.kind : null);
+			if (kind) {
+				for (const pos of placeableCells(seat, mine.placements, mine.no_immovables, kind)) out.push({ pos, kind: 'place' });
+			}
+			if (selected) out.push({ pos: selected, kind: 'selected' });
+		} else if (myTurn && selected) {
+			out.push({ pos: selected, kind: 'selected' });
+			for (const to of destinationsFrom(view.legal_moves, selected)) {
+				out.push({ pos: to, kind: enemyAt(to) ? 'attack' : 'move' });
+			}
+		}
+		return out;
+	});
+
+	function cancelAnimation() {
+		runId++;
+		anim = null;
+		snap = false;
+	}
+
+	async function run(plan: ReplayPlan) {
+		const id = ++runId;
+		narration = '';
+		await tick();
+		narration = plan.text;
+		if (motion.reduced) {
+			anim = null;
+			return;
+		}
+		snap = true;
+		anim = plan.before;
+		await tick();
+		await frame();
+		if (id !== runId) return;
+		snap = false;
+		await frame();
+		if (id !== runId) return;
+		anim = plan.after;
+		await wait(1500);
+		if (id !== runId) return;
+		snap = true;
+		anim = null;
+		await tick();
+		await frame();
+		if (id === runId) snap = false;
+	}
+
+	// The opponent's move is played out on the board; your own just lands, with its highlight.
+	$effect(() => {
+		const ply = session.view.ply;
+		const hidden = session.curtain !== null;
+		untrack(() => {
+			if (hidden || ply === seenPly) return;
+			seenPly = ply;
+			selected = null;
+			const plan = replayPlan(session.view);
+			if (!plan) return;
+			if (plan.report.mover !== session.viewer) void run(plan);
+			else narration = plan.text;
+		});
+	});
+
+	$effect(() => {
+		if (!session.curtain) return;
+		untrack(() => {
+			selected = inspected = cursor = null;
+			armedPool = armedStamp = null;
+			showRules = showStrength = showStyle = showResign = false;
+			cancelAnimation();
+		});
+	});
+
+	$effect(() => {
+		const kind = armedPool;
+		if (kind && remaining(kind) === 0) armedPool = null;
+	});
+
+	$effect(() => {
+		if (phase === 'over') untrack(() => (showResult = true));
+	});
+
+	function replay() {
+		const plan = replayPlan(view);
+		if (plan) void run(plan);
+	}
+
+	function disarm() {
+		armedPool = null;
+		armedStamp = null;
+		selected = null;
+	}
+
+	function activate(raw: Pos) {
+		const pos = canonical(raw);
+		cancelAnimation();
+		inspected = pos;
+		const here = infoAt(pos);
+		if (phase === 'setup') return tapSetup(pos);
+		if (phase !== 'play') {
+			selected = null;
+			return;
+		}
+		if (armedStamp) {
+			if (here.id !== null && !here.mine && here.kind === null) {
+				session.stamp(here.id, stamps[here.id] === armedStamp ? null : armedStamp);
+				return;
+			}
+			if (!(here.mine && view.legal_moves.some((move) => samePos(move.from, pos)))) return;
+			armedStamp = null;
+		}
+		tapPlay(pos, here);
+	}
+
+	function tapSetup(pos: Pos) {
+		if (ready || !mine) return;
+		const placed = mine.placements.find((entry) => samePos(entry.pos, pos));
+		if (armedPool) {
+			if (!placed) {
+				session.place(armedPool, pos);
+				return;
+			}
+			armedPool = null;
+			selected = pos;
+			return;
+		}
+		if (selected) {
+			if (samePos(selected, pos)) {
+				selected = null;
+				return;
+			}
+			if (session.moveSetup(selected, pos)) selected = null;
+			return;
+		}
+		if (placed) selected = pos;
+	}
+
+	function tapPlay(pos: Pos, here: CellInfo) {
+		if (myTurn && selected) {
+			const move = view.legal_moves.find((entry) => samePos(entry.from, selected!) && samePos(entry.to, pos));
+			if (move) {
+				selected = null;
+				void session.move(move);
+				return;
+			}
+		}
+		if (myTurn && here.mine && view.legal_moves.some((move) => samePos(move.from, pos))) {
+			selected = selected && samePos(selected, pos) ? null : pos;
+			return;
+		}
+		selected = null;
+	}
+
+	function drop(raw: Pos, data: string) {
+		const pos = canonical(raw);
+		if (phase === 'setup' && data.startsWith('place:')) {
+			if (!ready) session.place(data.slice(6) as PieceKind, pos);
+			return;
+		}
+		if (phase !== 'play' || data.startsWith('place:') || !(data in PIECES)) return;
+		const here = infoAt(pos);
+		if (here.id !== null && !here.mine && here.kind === null) session.stamp(here.id, data as PieceKind);
+	}
+
+	function remove(pos: Pos) {
+		if (phase !== 'setup' || ready) return;
+		if (session.remove(pos) && selected && samePos(selected, pos)) selected = null;
+	}
+
+	const you = $derived(session.kind === 'hotseat' ? session.names[seat] : 'you');
+	const status = $derived.by(() => {
+		if (phase === 'over') return 'Game over';
+		if (phase === 'setup') {
+			if (!ready) return 'Place your pieces';
+			return session.kind === 'online' ? `Waiting for ${session.names[enemy]} to finish placing` : 'Ready';
+		}
+		if (session.thinking) return `${session.names[enemy]} is thinking…`;
+		if (myTurn) return session.kind === 'hotseat' ? `${session.names[seat]}, your move` : 'Your move';
+		const next = view.turn;
+		return next ? `Waiting for ${session.names[next]}` : '';
+	});
+
+	const result = $derived(view.result ? resultText(view.result, session.viewer, session.names, session.kind) : null);
+	const flatVariant = $derived(style.theme === '3d' ? style.choices['2d'].piece : style.choice.piece);
+	const model = $derived(style.theme === '3d' ? style.choice.piece : null);
+	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode));
+	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode));
+	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode));
+	const canStamp = $derived(phase === 'play' && !covered);
+	const stampTarget = $derived(canStamp && info && info.id !== null && !info.mine && info.kind === null ? info.id : null);
+	const taken = $derived(view.captured[enemy]);
+	const lost = $derived(view.captured[seat]);
+	const placedCount = (player: Player) => setup?.placed[player] ?? 0;
+
+	const help =
+		'Arrow keys move around the board. Enter selects a piece, places one or moves it. Escape cancels. Delete takes a piece back during setup.';
+</script>
+
+{#snippet strip(player: Player)}
+	{@const paint = paintFor(player, session.viewer, colours.mode)}
+	<div class="strip" class:turn={phase === 'play' && view.turn === player} data-player={player}>
+		<span class="dot" style={`background: ${TEAM[paint].main}`} aria-hidden="true"></span>
+		<span class="name">{session.names[player]}</span>
+		{#if phase === 'setup'}
+			<span class="tag">{setup?.ready[player] ? 'Ready' : `Placing ${placedCount(player)}/23`}</span>
+		{:else if phase === 'play' && view.turn === player}
+			<span class="tag on">{player === enemy && session.thinking ? 'Thinking…' : 'To move'}</span>
+		{/if}
+	</div>
+{/snippet}
+
+<div class="game" inert={covered} data-phase={phase}>
+	<header class="bar">
+		<button type="button" class="quiet" onclick={onexit}>← Menu</button>
+		<h1>Field Tactics</h1>
+		<div class="tools">
+			<button type="button" onclick={() => (showStyle = true)}>Style</button>
+			<button type="button" onclick={() => (showStrength = true)}>Strength</button>
+			<button type="button" onclick={() => (showRules = true)}>Rules</button>
+		</div>
+	</header>
+
+	<div class="layout" class:setup={phase === 'setup'}>
+		<div class="board-col">
+			{@render strip(enemy)}
+			<PlayBoard
+				perspective={seat}
+				viewer={session.viewer}
+				{pieces}
+				revealed={phase === 'over'}
+				{stamps}
+				{marks}
+				{lastMove}
+				{snap}
+				inspect={infoAt}
+				bind:cursor
+				oncell={activate}
+				ondropcell={drop}
+				onescape={disarm}
+				ondelete={remove}
+				{help}
+			/>
+			{@render strip(seat)}
+		</div>
+
+		<aside class="side" aria-label="Game panel">
+			<p class="status" role="status">{status}</p>
+			{#if session.notice}<p class="notice" role="alert">{session.notice}</p>{/if}
+			<p class="sr-only" aria-live="polite">{narration}</p>
+
+			<div class="info">
+				<PieceInfoCard
+					{info}
+					{chart}
+					behind={view.your_flag ? view.your_flag.behind : undefined}
+					paint={infoPaint}
+					style={style.flat}
+					variant={flatVariant}
+					{model}
+					hint={phase === 'setup' ? 'Tap a piece to read about it.' : 'Tap a piece to read about it and see where it can go.'}
+					onstamp={stampTarget !== null ? (kind) => session.stamp(stampTarget, kind) : null}
+				/>
+			</div>
+
+			{#if phase === 'play' && narration}
+				<p class="last"><span>Last move</span> {narration}</p>
+			{/if}
+
+			{#if phase === 'setup'}
+				{#if ready}
+					<div class="actions">
+						<button type="button" onclick={() => session.unready()}>Change my setup</button>
+					</div>
+				{:else if mine}
+					<PoolPanel
+						pool={mine.pool}
+						armed={armedPool}
+						onarm={(kind) => {
+							armedPool = kind;
+							selected = null;
+						}}
+						owner={ownPaint}
+						style={style.flat}
+						variant={flatVariant}
+					/>
+					<div class="actions">
+						<button type="button" onclick={() => session.randomFill()}>Random fill</button>
+						<button type="button" onclick={() => session.chance()}>Chance</button>
+						<button type="button" onclick={() => session.clear()}>Clear</button>
+						{#if selected}
+							<button type="button" onclick={() => remove(selected!)}>Take back</button>
+						{/if}
+						<button type="button" class="primary" onclick={() => void session.ready()}>Ready</button>
+					</div>
+					<p class="small">Anything you leave in the tray is dealt at random when you press Ready.</p>
+				{/if}
+			{:else if phase === 'play'}
+				<div class="actions">
+					<button type="button" onclick={replay} disabled={!view.last_move || covered}>Replay last move</button>
+					<button type="button" class="danger" onclick={() => (showResign = true)}>Resign</button>
+				</div>
+				<details bind:open={trayOpen} class="trayBox">
+					<summary>Stamps</summary>
+					<StampTray
+						armed={armedStamp}
+						onarm={(kind) => {
+							armedStamp = kind;
+							selected = null;
+						}}
+						placed={stampCounts(stamps, view)}
+						left={enemyLeft(view, seat)}
+						onclear={() => {
+							for (const id of Object.keys(stamps)) session.stamp(Number(id), null);
+						}}
+						owner={enemyPaint}
+						style={style.flat}
+						variant={flatVariant}
+						{model}
+					/>
+				</details>
+			{:else if result}
+				<div class="over" data-outcome={result.outcome ?? 'none'}>
+					<p class="headline">{result.headline}</p>
+					<p>{result.reason}</p>
+					<div class="actions">
+						<button type="button" onclick={() => (showResult = true)}>Show result</button>
+						<button type="button" onclick={replay} disabled={!view.last_move}>Replay last move</button>
+						{#if onrematch}<button type="button" class="primary" onclick={onrematch}>Play again</button>{/if}
+					</div>
+				</div>
+			{/if}
+
+			<div class="banks">
+				<CapturedBank
+					title={`Taken by ${you}`}
+					owner={enemy}
+					viewer={session.viewer}
+					pieces={taken}
+					showKinds={view.rules.captured_enemy_visible}
+					style={style.flat}
+					variant={flatVariant}
+				/>
+				<CapturedBank
+					title={session.kind === 'hotseat' ? `Lost by ${you}` : 'Your lost pieces'}
+					owner={seat}
+					viewer={session.viewer}
+					pieces={lost}
+					showKinds={view.rules.captured_enemy_visible}
+					style={style.flat}
+					variant={flatVariant}
+				/>
+			</div>
+		</aside>
+	</div>
+</div>
+
+{#if session.curtain}
+	<Curtain next={session.curtain} name={session.names[session.curtain]} ondone={() => session.dismissCurtain()} />
+{/if}
+
+<Modal open={showRules} title="How to play" onclose={() => (showRules = false)}>
+	<RulesContent />
+</Modal>
+
+<Modal open={showStrength} title="Strength" wide onclose={() => (showStrength = false)}>
+	<MatchupChart
+		{chart}
+		behind={view.your_flag ? view.your_flag.behind : undefined}
+		attacker={chartAttacker}
+		defenders={chartDefenders}
+	/>
+</Modal>
+
+<Modal open={showStyle} title="Style" onclose={() => (showStyle = false)}>
+	<StylePicker />
+</Modal>
+
+<Modal open={showResign} title="Resign this game?" onclose={() => (showResign = false)}>
+	<p class="confirm">You will lose the game. Every piece is then turned face-up.</p>
+	<div class="actions">
+		<button type="button" onclick={() => (showResign = false)}>Keep playing</button>
+		<button
+			type="button"
+			class="danger"
+			onclick={() => {
+				showResign = false;
+				void session.resign();
+			}}>Resign</button
+		>
+	</div>
+</Modal>
+
+{#if result}
+	<ResultDialog
+		open={showResult}
+		text={result}
+		onreview={() => (showResult = false)}
+		onrematch={onrematch
+			? () => {
+					showResult = false;
+					onrematch();
+				}
+			: null}
+		{onexit}
+	/>
+{/if}
+
+<style>
+	.game {
+		display: flex;
+		flex-direction: column;
+		min-height: 100dvh;
+	}
+
+	.bar {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		border-bottom: 1px solid var(--line);
+		background: var(--panel);
+	}
+
+	h1 {
+		flex: 1;
+		margin: 0;
+		font-size: 1rem;
+		font-weight: 700;
+		letter-spacing: 0.02em;
+	}
+
+	.tools {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	button {
+		min-height: 2.5rem;
+		padding: 0 0.85rem;
+		white-space: nowrap;
+		border: 1px solid var(--line);
+		border-radius: 9px;
+		background: var(--panel-2);
+		color: var(--text);
+		font-size: 0.9rem;
+		cursor: pointer;
+	}
+
+	button:hover:not(:disabled) {
+		border-color: #46607b;
+	}
+
+	button:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+
+	.quiet {
+		border-color: transparent;
+		background: none;
+		color: var(--muted);
+	}
+
+	.primary {
+		border-color: transparent;
+		background: var(--accent);
+		color: #1b1405;
+		font-weight: 700;
+	}
+
+	.danger {
+		color: #f0a29a;
+	}
+
+	.layout {
+		--reserve: 15rem;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		justify-items: center;
+		gap: 0.75rem;
+		padding: 0.75rem;
+	}
+
+	.layout.setup {
+		--reserve: 24rem;
+	}
+
+	.board-col {
+		display: grid;
+		gap: 0.4rem;
+		width: min(100%, max(15rem, calc((100dvh - var(--reserve)) * 0.714)));
+		min-width: 0;
+	}
+
+	.side {
+		display: grid;
+		align-content: start;
+		gap: 0.7rem;
+		width: min(100%, 36rem);
+		min-width: 0;
+	}
+
+	.strip {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-height: 2rem;
+		padding: 0 0.2rem;
+		font-size: 0.92rem;
+	}
+
+	.dot {
+		width: 0.8rem;
+		height: 0.8rem;
+		border-radius: 50%;
+		box-shadow: 0 0 0 2px var(--bg);
+	}
+
+	.name {
+		font-weight: 650;
+	}
+
+	.tag {
+		padding: 0.05rem 0.5rem;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		color: var(--muted);
+		font-size: 0.78rem;
+	}
+
+	.tag.on {
+		border-color: var(--accent);
+		color: var(--accent);
+	}
+
+	.status {
+		margin: 0;
+		font-size: 1.05rem;
+		font-weight: 700;
+	}
+
+	.notice {
+		margin: 0;
+		padding: 0.5rem 0.7rem;
+		border: 1px solid #7a4a2d;
+		border-radius: 10px;
+		background: #2a1c14;
+		color: #f3c9a8;
+		font-size: 0.9rem;
+	}
+
+	.last {
+		margin: 0;
+		color: var(--muted);
+		font-size: 0.88rem;
+	}
+
+	.last span {
+		margin-right: 0.35rem;
+		color: var(--text);
+		font-weight: 650;
+	}
+
+	.small {
+		margin: 0;
+		color: var(--muted);
+		font-size: 0.82rem;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.trayBox {
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+		padding: 0.5rem 0.7rem 0.7rem;
+	}
+
+	.trayBox summary {
+		min-height: 2rem;
+		display: flex;
+		align-items: center;
+		cursor: pointer;
+		font-weight: 650;
+	}
+
+	.over {
+		display: grid;
+		gap: 0.4rem;
+		padding: 0.7rem 0.8rem;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+	}
+
+	.over p {
+		margin: 0;
+	}
+
+	.headline {
+		font-size: 1.2rem;
+		font-weight: 750;
+	}
+
+	.banks {
+		display: grid;
+		gap: 0.7rem;
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.confirm {
+		margin: 0 0 1rem;
+	}
+
+	@media (min-width: 960px) {
+		.layout,
+		.layout.setup {
+			--reserve: 9rem;
+			grid-template-columns: auto minmax(20rem, 26rem);
+			justify-content: center;
+			align-items: start;
+			gap: 1.5rem;
+			padding: 1rem;
+		}
+
+		.board-col {
+			width: clamp(20rem, calc((100dvh - var(--reserve)) * 0.714), 46rem);
+		}
+
+		.side {
+			width: auto;
+		}
+	}
+
+	@media (max-width: 959px) {
+		/* While placing on a phone the pool comes first: the card only repeats what a tap shows. */
+		.layout.setup .info {
+			order: 1;
+		}
+
+		.layout.setup .banks {
+			order: 2;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.bar {
+			padding: 0.4rem 0.5rem;
+			gap: 0.25rem;
+		}
+
+		/* The page already has a title; the bar keeps room for the three tools. */
+		h1 {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		.bar .quiet {
+			margin-right: auto;
+			padding: 0 0.5rem;
+		}
+
+		.tools button {
+			padding: 0 0.65rem;
+			font-size: 0.85rem;
+		}
+	}
+</style>

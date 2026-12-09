@@ -1,13 +1,113 @@
+<script lang="ts">
+	import StylePicker from '$lib/components/StylePicker.svelte';
+</script>
+
+<svelte:head>
+	<title>Field Tactics</title>
+</svelte:head>
+
 <main class="home">
-	<h1>Field Tactics</h1>
-	<p>A hidden-information board game of armies, bridges and a river. The game is under construction.</p>
-	<p><a href="/themes">See the board styles (theme preview)</a></p>
+	<header>
+		<p class="eyebrow">A hidden-information board game</p>
+		<h1>Field Tactics</h1>
+		<p class="lede">
+			Two armies, a river and two bridges. You can see your pieces; your opponent’s stay face-down. Break through to the
+			enemy base camp with one of your six senior officers.
+		</p>
+	</header>
+
+	<nav class="menu" aria-label="Game menu">
+		<a class="card primary" href="/play">
+			<strong>Play the computer</strong>
+			<span>Four strengths, from Recruit to General.</span>
+		</a>
+		<a class="card" href="/play?mode=hotseat">
+			<strong>Pass and play</strong>
+			<span>Two people, one device, with a screen between turns.</span>
+		</a>
+		<a class="card" href="/rules">
+			<strong>How to play</strong>
+			<span>Pieces, movement, battles and how a game is won.</span>
+		</a>
+		<a class="card" href="/themes">
+			<strong>Board styles</strong>
+			<span>Minimal, 2D, 8-bit and 3D, with variants of each.</span>
+		</a>
+	</nav>
+
+	<section class="style" aria-labelledby="style-head">
+		<h2 id="style-head">Your style</h2>
+		<StylePicker />
+	</section>
 </main>
 
 <style>
 	.home {
-		max-width: 38rem;
+		max-width: 40rem;
 		margin: 0 auto;
-		padding: 4rem 1.25rem;
+		padding: 2rem 1rem 3rem;
+	}
+
+	.eyebrow {
+		margin: 0;
+		color: var(--accent);
+		font-size: 0.8rem;
+		font-weight: 700;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+	}
+
+	h1 {
+		margin: 0.2rem 0 0.6rem;
+		font-size: 2.4rem;
+	}
+
+	.lede {
+		margin: 0;
+		color: var(--muted);
+	}
+
+	.menu {
+		display: grid;
+		gap: 0.6rem;
+		margin: 1.5rem 0 2rem;
+	}
+
+	.card {
+		display: grid;
+		gap: 0.15rem;
+		padding: 0.9rem 1rem;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+		color: var(--text);
+		text-decoration: none;
+	}
+
+	.card:hover {
+		border-color: #46607b;
+	}
+
+	.card.primary {
+		border-color: transparent;
+		background: var(--accent);
+		color: #1b1405;
+	}
+
+	.card span {
+		font-size: 0.9rem;
+		opacity: 0.8;
+	}
+
+	.style {
+		padding: 1rem;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+	}
+
+	h2 {
+		margin: 0 0 0.6rem;
+		font-size: 1rem;
 	}
 </style>
