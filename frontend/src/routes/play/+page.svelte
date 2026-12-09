@@ -1,27 +1,40 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
+	import GamePicker from '$lib/components/GamePicker.svelte';
 	import GameScreen from '$lib/components/GameScreen.svelte';
-	import type { Difficulty, LateralMovement } from '$lib/engine/types';
+	import type { Difficulty, LateralMovement, Variant } from '$lib/engine/types';
+	import { gameChoice } from '$lib/game.svelte';
 	import { LocalSession, reasonFor, type LocalOptions } from '$lib/play/local.svelte';
 
 	type Mode = LocalOptions['kind'];
 
-	const LEVELS: { id: Difficulty; label: string; blurb: string }[] = [
-		{ id: 'recruit', label: 'Recruit', blurb: 'Plays almost at random. A gentle first game.' },
-		{ id: 'sergeant', label: 'Sergeant', blurb: 'Easy. Sensible, but readable.' },
-		{ id: 'commander', label: 'Commander', blurb: 'Normal. Guards its Regiment and probes yours.' },
-		{ id: 'general', label: 'General', blurb: 'Hard. Thinks a few moves ahead.' }
-	];
+	const LEVELS: Record<Variant, { id: Difficulty; label: string; blurb: string }[]> = {
+		field_tactics: [
+			{ id: 'recruit', label: 'Recruit', blurb: 'Plays almost at random. A gentle first game.' },
+			{ id: 'sergeant', label: 'Sergeant', blurb: 'Easy. Sensible, but readable.' },
+			{ id: 'commander', label: 'Commander', blurb: 'Normal. Guards its Regiment and probes yours.' },
+			{ id: 'general', label: 'General', blurb: 'Hard. Thinks a few moves ahead.' }
+		],
+		stratego: [
+			{ id: 'recruit', label: 'Recruit', blurb: 'Plays almost at random. A gentle first game.' },
+			{ id: 'sergeant', label: 'Sergeant', blurb: 'Easy. Sensible, but readable.' },
+			{ id: 'commander', label: 'Commander', blurb: 'Normal. Remembers every piece it has seen and plays the odds.' },
+			{ id: 'general', label: 'General', blurb: 'Hard. Weighs risk and progress most carefully.' }
+		]
+	};
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
 
 	let mode = $state<Mode>(params.get('mode') === 'hotseat' ? 'hotseat' : 'bot');
+	let game = $state<Variant>(gameChoice.variant);
 	let difficulty = $state<Difficulty>('commander');
 	let lateral = $state<LateralMovement>('one_space');
 	let session = $state.raw<LocalSession | null>(null);
 	let starting = $state(false);
 	let failure = $state<string | null>(null);
+
+	const levels = $derived(LEVELS[game]);
 
 	async function start() {
 		if (starting) return;
@@ -30,8 +43,10 @@
 		try {
 			const next = await LocalSession.create({
 				kind: mode,
+				variant: game,
 				difficulty,
-				rules: { lateral_movement: lateral }
+				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
+				rules: game === 'field_tactics' ? { lateral_movement: lateral } : {}
 			});
 			session?.dispose();
 			session = next;
@@ -52,7 +67,7 @@
 </script>
 
 <svelte:head>
-	<title>Play · Field Tactics</title>
+	<title>Play · Stratego</title>
 </svelte:head>
 
 {#if session}
@@ -68,6 +83,8 @@
 				void start();
 			}}
 		>
+			<GamePicker value={game} onchange={(next) => (game = next)} />
+
 			<fieldset>
 				<legend>Opponent</legend>
 				<div class="row">
@@ -91,31 +108,35 @@
 				<fieldset>
 					<legend>Computer strength</legend>
 					<div class="row">
-						{#each LEVELS as level (level.id)}
+						{#each levels as level (level.id)}
 							<label class="chip" class:on={difficulty === level.id} title={level.blurb}>
 								<input type="radio" name="difficulty" value={level.id} bind:group={difficulty} />
 								{level.label}
 							</label>
 						{/each}
 					</div>
-					<p class="hint">{LEVELS.find((level) => level.id === difficulty)?.blurb}</p>
+					<p class="hint">{levels.find((level) => level.id === difficulty)?.blurb}</p>
 				</fieldset>
 			{/if}
 
-			<fieldset>
-				<legend>Airplane sideways move</legend>
-				<div class="row">
-					<label class="chip" class:on={lateral === 'one_space'}>
-						<input type="radio" name="lateral" value="one_space" bind:group={lateral} />
-						1 space
-					</label>
-					<label class="chip" class:on={lateral === 'unlimited'}>
-						<input type="radio" name="lateral" value="unlimited" bind:group={lateral} />
-						Unlimited
-					</label>
-				</div>
-				<p class="hint">How far an Airplane may slide left or right. It always flies any distance forward or back.</p>
-			</fieldset>
+			{#if game === 'field_tactics'}
+				<fieldset>
+					<legend>Airplane sideways move</legend>
+					<div class="row">
+						<label class="chip" class:on={lateral === 'one_space'}>
+							<input type="radio" name="lateral" value="one_space" bind:group={lateral} />
+							1 space
+						</label>
+						<label class="chip" class:on={lateral === 'unlimited'}>
+							<input type="radio" name="lateral" value="unlimited" bind:group={lateral} />
+							Unlimited
+						</label>
+					</div>
+					<p class="hint">How far an Airplane may slide left or right. It always flies any distance forward or back.</p>
+				</fieldset>
+			{:else}
+				<p class="note">Classic Stratego has no rule options. This follows Hasbro’s 1999 rules.</p>
+			{/if}
 
 			{#if failure}<p class="error" role="alert">{failure}</p>{/if}
 			<button type="submit" class="start" disabled={starting}>{starting ? 'Starting…' : 'Start game'}</button>
@@ -199,6 +220,12 @@
 
 	.hint {
 		margin: 0.6rem 0 0;
+		color: var(--muted);
+		font-size: 0.88rem;
+	}
+
+	.note {
+		margin: 0;
 		color: var(--muted);
 		font-size: 0.88rem;
 	}

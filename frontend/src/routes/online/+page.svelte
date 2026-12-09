@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy, onMount } from 'svelte';
+	import GamePicker from '$lib/components/GamePicker.svelte';
 	import GameScreen from '$lib/components/GameScreen.svelte';
 	import Modal from '$lib/components/Modal.svelte';
-	import { type LateralMovement, type Player } from '$lib/engine/types';
+	import { type LateralMovement, type Player, type Variant } from '$lib/engine/types';
 	import { loadEngine } from '$lib/engine/wasm';
+	import { gameChoice } from '$lib/game.svelte';
+	import { gameInfo } from '$lib/games';
 	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, spectateRoom } from '$lib/online/api';
 	import { formatClock, inviteLink, parseInvite, timerLabel, type Entered, type Role, type ServerMeta } from '$lib/online/protocol';
 	import { presence, rematchOffer, remaining, shortTimer } from '$lib/online/room';
@@ -16,6 +19,7 @@
 	const DEFAULT_TIMERS = [30, 60, 120, 300];
 
 	let name = $state(loadName());
+	let game = $state<Variant>(gameChoice.variant);
 	let lateral = $state<LateralMovement>('one_space');
 	let timer = $state<number | null>(null);
 	let joinText = $state(invited ?? '');
@@ -48,6 +52,7 @@
 	const connection = $derived(session?.connection ?? 'connecting');
 	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
 	const link = $derived(session ? inviteLink(location.origin, session.code) : '');
+	const roomGame = $derived(gameInfo(room?.variant ?? 'field_tactics'));
 	const absent = $derived.by(() => {
 		const away = session?.abandon;
 		if (!away || away.player === viewer) return null;
@@ -106,7 +111,14 @@
 		if (!who) return;
 		busy = true;
 		try {
-			const entered = await createRoom({ name: who, seat: 'random', rules: { lateral_movement: lateral }, timerSeconds: timer });
+			const entered = await createRoom({
+				name: who,
+				seat: 'random',
+				variant: game,
+				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
+				rules: game === 'field_tactics' ? { lateral_movement: lateral } : undefined,
+				timerSeconds: timer
+			});
 			enter(entered, entered.seat ?? 'south');
 		} catch (error) {
 			failure = message(error);
@@ -217,7 +229,7 @@
 	async function share() {
 		if (!session) return;
 		try {
-			await navigator.share({ title: 'Field Tactics', text: `Join my Field Tactics game, room ${session.code}`, url: link });
+			await navigator.share({ title: roomGame.label, text: `Join my ${roomGame.label} game, room ${session.code}`, url: link });
 		} catch {
 			// the share sheet was dismissed
 		}
@@ -249,7 +261,7 @@
 </script>
 
 <svelte:head>
-	<title>Play with a friend · Field Tactics</title>
+	<title>Play with a friend · Stratego</title>
 </svelte:head>
 
 <svelte:window
@@ -285,6 +297,7 @@
 			<div class="row">
 				<span class="label">{spectating ? 'Watching room' : 'Room'}</span>
 				<code class="code">{session.code}</code>
+				<span class="pill game">{roomGame.label}</span>
 				{#if !spectating}
 					<button type="button" onclick={() => copy(session!.code, 'code')}>{copied === 'code' ? 'Copied' : 'Copy code'}</button>
 					<button type="button" onclick={() => copy(link, 'link')}>{copied === 'link' ? 'Copied' : 'Copy invite link'}</button>
@@ -398,19 +411,22 @@
 			}}
 		>
 			<h2>Create a room</h2>
-			<fieldset>
-				<legend>Airplane sideways move</legend>
-				<div class="row">
-					<label class="chip" class:on={lateral === 'one_space'}>
-						<input type="radio" name="lateral" value="one_space" bind:group={lateral} />
-						1 space
-					</label>
-					<label class="chip" class:on={lateral === 'unlimited'}>
-						<input type="radio" name="lateral" value="unlimited" bind:group={lateral} />
-						Unlimited
-					</label>
-				</div>
-			</fieldset>
+			<GamePicker value={game} onchange={(next) => (game = next)} />
+			{#if game === 'field_tactics'}
+				<fieldset>
+					<legend>Airplane sideways move</legend>
+					<div class="row">
+						<label class="chip" class:on={lateral === 'one_space'}>
+							<input type="radio" name="lateral" value="one_space" bind:group={lateral} />
+							1 space
+						</label>
+						<label class="chip" class:on={lateral === 'unlimited'}>
+							<input type="radio" name="lateral" value="unlimited" bind:group={lateral} />
+							Unlimited
+						</label>
+					</div>
+				</fieldset>
+			{/if}
 			<fieldset>
 				<legend>Turn timer</legend>
 				<div class="row">

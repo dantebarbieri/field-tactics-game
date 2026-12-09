@@ -7,7 +7,7 @@
 	import { COLOUR_MODES, colourName, isColourMode, paintFor } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
 	import type { PieceKind, Player } from '$lib/engine/types';
-	import { cellName, posKey } from '$lib/geometry';
+	import { geometryFor, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
 	import { PIECES } from '$lib/pieces';
 	import { inventory, previewState, type PreviewPiece } from '$lib/preview';
@@ -18,6 +18,8 @@
 	type Board3DComponent = typeof import('$lib/components/Board3D.svelte').default;
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
+	// The theme preview is Field Tactics only.
+	const { cellName } = geometryFor('field_tactics');
 	function read(key: string): string | null {
 		try {
 			return localStorage.getItem(key);

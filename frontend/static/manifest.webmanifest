@@ -1,8 +1,8 @@
 {
 	"id": "/",
-	"name": "Field Tactics",
-	"short_name": "Field Tactics",
-	"description": "A hidden-information tactical board game. Play the computer, a friend on one device, or online.",
+	"name": "Stratego",
+	"short_name": "Stratego",
+	"description": "Hidden-army board games: Classic Stratego and Field Tactics. Play the computer, a friend on one device, or online.",
 	"start_url": "/",
 	"scope": "/",
 	"display": "standalone",

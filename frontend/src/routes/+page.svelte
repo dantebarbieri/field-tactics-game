@@ -1,24 +1,30 @@
 <script lang="ts">
+	import GamePicker from '$lib/components/GamePicker.svelte';
 	import StylePicker from '$lib/components/StylePicker.svelte';
+	import { gameChoice } from '$lib/game.svelte';
+	import { gameInfo } from '$lib/games';
 	import { loadSaved } from '$lib/online/saved';
 	import { pwa } from '$lib/pwa/pwa.svelte';
 
 	const saved = loadSaved();
+	const game = $derived(gameChoice.variant);
+	const info = $derived(gameInfo(game));
 </script>
 
 <svelte:head>
-	<title>Field Tactics</title>
+	<title>Stratego</title>
 </svelte:head>
 
 <main class="home">
 	<header>
-		<p class="eyebrow">A hidden-information board game</p>
-		<h1>Field Tactics</h1>
-		<p class="lede">
-			Two armies, a river and two bridges. You can see your pieces; your opponent’s stay face-down. Break through to the
-			enemy base camp with one of your six senior officers.
-		</p>
+		<p class="eyebrow">Hidden-army board games</p>
+		<h1>Stratego</h1>
+		<p class="lede">{info.lede}</p>
 	</header>
+
+	<div class="pick">
+		<GamePicker value={game} />
+	</div>
 
 	<nav class="menu" aria-label="Game menu">
 		{#if saved}
@@ -29,7 +35,7 @@
 		{/if}
 		<a class="card primary" href="/play">
 			<strong>Play the computer</strong>
-			<span>Four strengths, from Recruit to General.</span>
+			<span>{info.computer}</span>
 		</a>
 		<a class="card" href="/online">
 			<strong>Play with a friend</strong>
@@ -39,19 +45,21 @@
 			<strong>Pass and play</strong>
 			<span>Two people, one device, with a screen between turns.</span>
 		</a>
-		<a class="card" href="/rules">
+		<a class="card" href={`/rules?game=${game}`}>
 			<strong>How to play</strong>
 			<span>Pieces, movement, battles and how a game is won.</span>
 		</a>
-		<a class="card" href="/themes">
-			<strong>Board styles</strong>
-			<span>Minimal, 2D, 8-bit and 3D, with variants of each.</span>
-		</a>
+		{#if game === 'field_tactics'}
+			<a class="card" href="/themes">
+				<strong>Board styles</strong>
+				<span>Minimal, 2D, 8-bit and 3D, with variants of each.</span>
+			</a>
+		{/if}
 	</nav>
 
 	<section class="style" aria-labelledby="style-head">
 		<h2 id="style-head">Your style</h2>
-		<StylePicker />
+		<StylePicker {game} />
 	</section>
 
 	{#if pwa.installable || pwa.offlineReady}
@@ -95,7 +103,11 @@
 	.menu {
 		display: grid;
 		gap: 0.6rem;
-		margin: 1.5rem 0 2rem;
+		margin: 1rem 0 2rem;
+	}
+
+	.pick {
+		margin-top: 1.25rem;
 	}
 
 	.card {
