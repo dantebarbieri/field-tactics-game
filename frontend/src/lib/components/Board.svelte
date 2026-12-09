@@ -68,7 +68,8 @@
 
 	function label(piece: BoardPiece, shown: boolean): string {
 		const side = piece.owner === perspective ? 'Your' : 'Enemy';
-		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${cellName(piece.pos)}`;
+		const stamp = !shown && seals[piece.id] ? `, stamped as ${pieceName(seals[piece.id])} (your guess)` : '';
+		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${cellName(piece.pos)}${stamp}`;
 	}
 
 	function place(piece: BoardPiece, kind?: PieceKind) {
@@ -163,8 +164,13 @@
 				owner={paintFor(piece.owner, viewer, colours.mode)}
 				{style}
 				{variant}
-				seal={shown ? null : (seals[piece.id] ?? null)}
 			/>
+			{#if !shown && seals[piece.id]}
+				<!-- The viewer's private guess: the same art as a real piece, in gold, sitting on the still-hidden one. -->
+				<g class="stamp" transform="translate(11 11) scale(0.78)">
+					<PieceToken kind={seals[piece.id]} owner={paintFor(piece.owner, viewer, colours.mode)} {style} {variant} stamped />
+				</g>
+			{/if}
 		</g>
 	{/each}
 

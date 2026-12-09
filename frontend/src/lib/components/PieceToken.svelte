@@ -12,7 +12,7 @@
 		owner,
 		style,
 		variant,
-		seal = null,
+		stamped = false,
 		selected = false
 	}: {
 		/** `null` for a piece whose identity the viewer cannot see. */
@@ -21,8 +21,8 @@
 		style: Style;
 		/** How the piece is drawn within its style; see `PIECE_VARIANTS`. */
 		variant?: string;
-		/** The viewer's own private guess, shown as a sticker. */
-		seal?: PieceKind | null;
+		/** Draw the piece as one of the viewer's private stamps: the same art in gold, inside a dashed ring. */
+		stamped?: boolean;
 		selected?: boolean;
 	} = $props();
 
@@ -58,7 +58,7 @@
 	const centred = (scale: number) => `translate(50 50) scale(${scale}) translate(-50 -${GLYPH_MID})`;
 </script>
 
-<g class="token" class:selected>
+<g class="token" class:selected class:stamped filter={stamped ? 'url(#stamp-tint)' : undefined}>
 	{#if style === 'minimal' && design === 'disc'}
 		<circle cx="50" cy="50" r="44" fill={team.main} stroke={team.dark} stroke-width="2.5" />
 		{#if kind}
@@ -154,11 +154,14 @@
 		</g>
 	{/if}
 
-	{#if seal}
-		<g class="seal">
-			<circle cx="82" cy="18" r="15" fill="#ffd84d" stroke="#2b2200" stroke-width="2.5" />
-			<g transform="translate(58 -7) scale(0.48)" style="color:#2b2200;--plate:#ffd84d"><PieceGlyph kind={seal} /></g>
-		</g>
+	{#if stamped}
+		{#if style === '8bit'}
+			<rect x="1.5" y="1.5" width="97" height="97" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="9 6" />
+		{:else if design === 'disc' || design === 'badge'}
+			<circle cx="50" cy="50" r="48" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="9 6" />
+		{:else}
+			<rect x="2" y="2" width="96" height="96" rx="20" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="9 6" />
+		{/if}
 	{/if}
 	{#if selected}
 		<rect x="2" y="2" width="96" height="96" rx={style === '8bit' ? 0 : 20} fill="none" stroke={PIXEL.accent} stroke-width="5" />

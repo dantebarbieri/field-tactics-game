@@ -4,7 +4,7 @@
 	import CapturedBank from '$lib/components/CapturedBank.svelte';
 	import NoJumpDemo from '$lib/components/NoJumpDemo.svelte';
 	import SealTray from '$lib/components/SealTray.svelte';
-	import { COLOUR_MODES, colourName, isColourMode } from '$lib/colours';
+	import { COLOUR_MODES, colourName, isColourMode, paintFor } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
 	import type { PieceKind, Player } from '$lib/engine/types';
 	import { cellName, posKey } from '$lib/geometry';
@@ -352,7 +352,14 @@
 
 			{#if !revealed}
 				<section class="card">
-					<SealTray {armed} onarm={(kind) => (armed = kind)} />
+					<SealTray
+						{armed}
+						onarm={(kind) => (armed = kind)}
+						owner={paintFor(enemy, seat, colours.mode)}
+						style={flatStyle}
+						variant={theme === '3d' ? choices['2d'].piece : choice.piece}
+						model={theme === '3d' ? choice.piece : null}
+					/>
 					<p class="small">
 						Stamps are your own memos on hidden enemy pieces. They never leave this screen and have no effect on the
 						rules. A few examples are already stuck on the board.

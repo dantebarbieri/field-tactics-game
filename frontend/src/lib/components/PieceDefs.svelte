@@ -14,5 +14,18 @@
 				<rect width="6" height="12" fill="#fff" fill-opacity="0.12" />
 			</pattern>
 		{/each}
+		<!--
+			A stamp is a copy of the piece's own art in gold: every colour is mapped by its brightness
+			onto a dark-brown to bright-gold ramp, so the details stay legible on any ground.
+		-->
+		<filter id="stamp-tint" filterUnits="userSpaceOnUse" x="-10" y="-10" width="120" height="120" color-interpolation-filters="sRGB">
+			<feColorMatrix
+				type="matrix"
+				values="0.232 0.456 0.085 0 0.227
+				        0.214 0.421 0.078 0 0.165
+				        0.075 0.148 0.028 0 0
+				        0     0     0     1 0"
+			/>
+		</filter>
 	</defs>
 </svg>

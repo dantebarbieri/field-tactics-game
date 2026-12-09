@@ -1,14 +1,23 @@
 <script lang="ts">
-	import type { PieceKind } from '$lib/engine/types';
+	import type { PieceKind, Player } from '$lib/engine/types';
 	import { PIECE_ORDER, PIECES } from '$lib/pieces';
-	import PieceGlyph from './PieceGlyph.svelte';
+	import StampFace from './StampFace.svelte';
 
 	let {
 		armed = null,
-		onarm
+		onarm,
+		owner,
+		style,
+		variant,
+		model = null
 	}: {
 		armed?: PieceKind | null;
 		onarm: (kind: PieceKind | null) => void;
+		/** The enemy's army colour as the viewer sees it. */
+		owner: Player;
+		style: 'minimal' | '2d' | '8bit';
+		variant?: string;
+		model?: string | null;
 	} = $props();
 
 	let strip: HTMLUListElement | undefined = $state();
@@ -39,10 +48,7 @@
 						}}
 						onclick={() => onarm(armed === kind ? null : kind)}
 					>
-						<svg viewBox="0 0 100 100" aria-hidden="true">
-							<circle cx="50" cy="50" r="46" fill="#ffd84d" stroke="#2b2200" stroke-width="5" />
-							<g transform="translate(0 6)" style="color:#2b2200;--plate:#ffd84d"><PieceGlyph {kind} /></g>
-						</svg>
+						<StampFace {kind} {owner} {style} {variant} {model} />
 					</button>
 				</li>
 			{/each}
@@ -102,7 +108,7 @@
 		height: 46px;
 		padding: 0;
 		border: 0;
-		border-radius: 50%;
+		border-radius: 10px;
 		background: none;
 		cursor: grab;
 	}
@@ -127,11 +133,5 @@
 		margin: 0.35rem 0 0;
 		font-size: 0.85rem;
 		color: var(--muted);
-	}
-
-	svg {
-		display: block;
-		width: 100%;
-		height: 100%;
 	}
 </style>

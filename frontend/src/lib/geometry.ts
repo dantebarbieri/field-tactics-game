@@ -89,11 +89,32 @@ export function bridgeRect(col: number): Rect {
 	return { x: col * CELL - 9, y: (ROWS / 2) * CELL - 4, width: CELL + 18, height: RIVER + 8 };
 }
 
-/** A short name for a cell such as `c4`, or `HQ`; ranks count from South's back row. */
+/** A short name for a cell such as `c4`, or `North base camp`; ranks count from South's back row. */
 export function cellName(pos: Pos): string {
 	const cell = canonical(pos);
-	if (isHq(cell)) return cell.row === 0 ? 'North HQ' : 'South HQ';
+	if (isHq(cell)) return cell.row === 0 ? 'North base camp' : 'South base camp';
 	return `${String.fromCharCode(97 + cell.col)}${ROWS - cell.row}`;
+}
+
+export type Direction = 'up' | 'down' | 'left' | 'right';
+
+/**
+ * The cell one step away as the board is drawn, so the arrow keys follow the screen whichever
+ * side the viewer plays. A base camp is two cells wide, so stepping sideways out of it jumps both.
+ */
+export function stepCell(pos: Pos, direction: Direction, perspective: Player): Pos {
+	const cell = canonical(pos);
+	const flip = perspective === 'north';
+	const shownRow = flip ? ROWS - 1 - cell.row : cell.row;
+	const shownCol = flip ? COLS - 1 - (isHq(cell) ? cell.col + 1 : cell.col) : cell.col;
+	let row = shownRow;
+	let col = shownCol;
+	if (direction === 'up') row = Math.max(0, row - 1);
+	if (direction === 'down') row = Math.min(ROWS - 1, row + 1);
+	if (direction === 'left') col = Math.max(0, col - 1);
+	if (direction === 'right') col = Math.min(COLS - 1, col + (isHq(cell) ? 2 : 1));
+	const nextRow = flip ? ROWS - 1 - row : row;
+	return canonical({ row: nextRow, col: flip ? COLS - 1 - col : col });
 }
 
 export function destinationsFrom(moves: readonly Move[], from: Pos): Pos[] {
