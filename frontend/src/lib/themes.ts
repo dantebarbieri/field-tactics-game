@@ -73,9 +73,9 @@ export interface StyleChoice {
 }
 
 export const DEFAULT_CHOICES: Record<ThemeId, StyleChoice> = {
-	minimal: { piece: 'tile', board: 'night' },
+	minimal: { piece: 'tile', board: 'paper' },
 	'2d': { piece: 'sticker', board: 'meadow' },
-	'8bit': { piece: 'plate', board: 'grass' },
+	'8bit': { piece: 'bare', board: 'grass' },
 	'3d': { piece: 'toy', board: 'meadow' }
 };
 

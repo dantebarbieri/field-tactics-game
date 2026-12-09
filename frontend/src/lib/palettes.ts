@@ -123,7 +123,7 @@ export function paletteFor(style: BoardStyle, id: string | undefined): BoardPale
 	return PALETTES[`${style}:${id}`] ?? PALETTES[`${style}:${DEFAULT_BOARD[style]}`];
 }
 
-const DEFAULT_BOARD: Record<BoardStyle, string> = { minimal: 'night', '2d': 'meadow', '8bit': 'grass' };
+const DEFAULT_BOARD: Record<BoardStyle, string> = { minimal: 'paper', '2d': 'meadow', '8bit': 'grass' };
 
 /** A stable pseudo-random number in [0, 1), so scenery does not move between renders. */
 export function noise(row: number, col: number, salt: number): number {
