@@ -18,19 +18,22 @@ pub fn build_info() -> String {
     serde_json::to_string(&field_tactics_core::build_info()).expect("build info serializes")
 }
 
-/// The default rules as JSON, so the UI can show and edit them.
+/// The default rules of a mode (`"field_tactics"` or `"stratego"`) as JSON, so
+/// the UI can show and edit them.
 #[wasm_bindgen]
-pub fn default_rules() -> String {
-    serde_json::to_string(&field_tactics_core::RuleSet::default()).expect("rules serialize")
+pub fn default_rules(variant: &str) -> Result<String, JsError> {
+    session::default_rules(variant).map_err(js)
 }
 
-/// The combat table (`kinds` plus one row per piece that can attack) as JSON.
+/// A mode's combat table (`kinds`, one row per piece that can attack, and the
+/// starting roster) as JSON.
 #[wasm_bindgen]
-pub fn combat_chart() -> Result<String, JsError> {
-    session::combat_chart().map_err(js)
+pub fn combat_chart(variant: &str) -> Result<String, JsError> {
+    session::combat_chart(variant).map_err(js)
 }
 
-/// Bot-versus-bot statistics as JSON. Slow for many games; run it in a worker.
+/// Field Tactics bot-versus-bot statistics as JSON. Slow for many games; run it
+/// in a worker. Classic Stratego has its own bot and is not simulated here.
 #[wasm_bindgen]
 pub fn simulate(
     rules_json: &str,
@@ -43,6 +46,7 @@ pub fn simulate(
 }
 
 /// The view of a game record after `actions` actions, with every piece shown.
+/// The record names its own mode; one without a `variant` is Field Tactics.
 #[wasm_bindgen]
 pub fn replay_view(record_json: &str, actions: u32) -> Result<String, JsError> {
     session::replay_view(record_json, actions as usize).map_err(js)
@@ -56,10 +60,11 @@ pub struct WasmGame {
 
 #[wasm_bindgen]
 impl WasmGame {
+    /// `variant` is `"field_tactics"` or `"stratego"`; empty rules mean the defaults.
     #[wasm_bindgen(constructor)]
-    pub fn new(rules_json: &str, seed: f64) -> Result<WasmGame, JsError> {
+    pub fn new(variant: &str, rules_json: &str, seed: f64) -> Result<WasmGame, JsError> {
         Ok(WasmGame {
-            inner: Session::new(rules_json, seed as u64).map_err(js)?,
+            inner: Session::new(variant, rules_json, seed as u64).map_err(js)?,
         })
     }
 
@@ -131,7 +136,8 @@ impl WasmGame {
     }
 }
 
-/// A computer opponent. It is handed only its own `PlayerView`.
+/// A computer opponent. It is handed only its own `PlayerView`. Keep one
+/// instance for a whole game: the Stratego bot remembers what it has seen.
 #[wasm_bindgen]
 pub struct WasmBot {
     inner: BotSession,
@@ -139,11 +145,17 @@ pub struct WasmBot {
 
 #[wasm_bindgen]
 impl WasmBot {
-    /// `difficulty` is `"recruit"`, `"sergeant"`, `"commander"` or `"general"`.
+    /// `variant` is `"field_tactics"` or `"stratego"`; `difficulty` is
+    /// `"recruit"`, `"sergeant"`, `"commander"` or `"general"`.
     #[wasm_bindgen(constructor)]
-    pub fn new(difficulty: &str, player: &str, seed: f64) -> Result<WasmBot, JsError> {
+    pub fn new(
+        variant: &str,
+        difficulty: &str,
+        player: &str,
+        seed: f64,
+    ) -> Result<WasmBot, JsError> {
         Ok(WasmBot {
-            inner: BotSession::new(difficulty, player, seed as u64).map_err(js)?,
+            inner: BotSession::new(variant, difficulty, player, seed as u64).map_err(js)?,
         })
     }
 
@@ -166,7 +178,8 @@ mod tests {
 
     #[test]
     fn default_rules_round_trip() {
-        let rules: field_tactics_core::RuleSet = serde_json::from_str(&default_rules()).unwrap();
+        let json = session::default_rules("field_tactics").unwrap();
+        let rules: field_tactics_core::RuleSet = serde_json::from_str(&json).unwrap();
         assert_eq!(rules, field_tactics_core::RuleSet::default());
     }
 }
