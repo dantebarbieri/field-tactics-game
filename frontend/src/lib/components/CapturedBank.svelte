@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { PieceKind, Player, Variant } from '$lib/engine/types';
-	import { paintFor } from '$lib/colours';
-	import { colours } from '$lib/colours.svelte';
-	import { pieceName } from '$lib/pieces';
+	import type { PieceKind, Player, Variant } from '#lib/engine/types.ts';
+	import { paintFor } from '#lib/colours.ts';
+	import { colours } from '#lib/colours.svelte.ts';
+	import { pieceName } from '#lib/pieces.ts';
 	import PieceToken from './PieceToken.svelte';
 
 	let {

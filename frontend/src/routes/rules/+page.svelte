@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import RulesContent from '$lib/components/RulesContent.svelte';
-	import type { Variant } from '$lib/engine/types';
-	import { gameChoice } from '$lib/game.svelte';
-	import { isVariant } from '$lib/games';
+	import RulesContent from '#lib/components/RulesContent.svelte';
+	import type { Variant } from '#lib/engine/types.ts';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { isVariant } from '#lib/games.ts';
 
 	const asked = page.url.searchParams.get('game');
 	let game = $state<Variant>(isVariant(asked) ? asked : gameChoice.variant);

@@ -1,4 +1,4 @@
-import type { EndReason, GameResult, Player } from '$lib/engine/types';
+import type { EndReason, GameResult, Player } from '#lib/engine/types.ts';
 import type { SessionNames } from './types';
 
 export interface ResultText {

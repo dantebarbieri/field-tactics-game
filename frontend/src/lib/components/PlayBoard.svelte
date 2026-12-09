@@ -1,9 +1,9 @@
 <script lang="ts">
-	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
-	import type { PieceKind, Player, Pos, Variant } from '$lib/engine/types';
-	import { geometryFor, type Direction } from '$lib/geometry';
-	import type { CellInfo } from '$lib/play/inspect';
-	import { style } from '$lib/style.svelte';
+	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
+	import type { PieceKind, Player, Pos, Variant } from '#lib/engine/types.ts';
+	import { geometryFor, type Direction } from '#lib/geometry.ts';
+	import type { CellInfo } from '#lib/play/inspect.ts';
+	import { style } from '#lib/style.svelte.ts';
 	import Board from './Board.svelte';
 
 	type Board3DComponent = typeof import('./Board3D.svelte').default;

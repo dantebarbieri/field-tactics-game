@@ -2,7 +2,7 @@
 // Runs computer opponents and bot-versus-bot simulations off the main thread.
 // A bot is only ever handed its own `PlayerView`, so it cannot see hidden pieces.
 
-import * as wasm from '$lib/pkg/field_tactics_wasm.js';
+import * as wasm from '#lib/pkg/field_tactics_wasm.js';
 import { loadEngine, toEngineError } from './wasm';
 import type { Difficulty, Move, Player, Variant } from './types';
 

@@ -1,10 +1,10 @@
 <script lang="ts">
-	import GamePicker from '$lib/components/GamePicker.svelte';
-	import StylePicker from '$lib/components/StylePicker.svelte';
-	import { gameChoice } from '$lib/game.svelte';
-	import { gameInfo } from '$lib/games';
-	import { loadSaved } from '$lib/online/saved';
-	import { pwa } from '$lib/pwa/pwa.svelte';
+	import GamePicker from '#lib/components/GamePicker.svelte';
+	import StylePicker from '#lib/components/StylePicker.svelte';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { gameInfo } from '#lib/games.ts';
+	import { loadSaved } from '#lib/online/saved.ts';
+	import { pwa } from '#lib/pwa/pwa.svelte.ts';
 
 	const saved = loadSaved();
 	const game = $derived(gameChoice.variant);

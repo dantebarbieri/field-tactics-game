@@ -6,10 +6,10 @@
 // is down `live` is false, nothing is queued or retried for the player, and the screen says
 // the position may be out of date; the next `welcome` replaces everything with fresh state.
 
-import type { GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '$lib/engine/types';
-import { REASONS } from '$lib/play/reasons';
-import { planRearrange } from '$lib/play/setup';
-import type { PlaySession, SessionNames } from '$lib/play/types';
+import type { GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
+import { REASONS } from '#lib/play/reasons.ts';
+import { planRearrange } from '#lib/play/setup.ts';
+import type { PlaySession, SessionNames } from '#lib/play/types.ts';
 import {
 	REASONS as ONLINE_REASONS,
 	backoffMs,

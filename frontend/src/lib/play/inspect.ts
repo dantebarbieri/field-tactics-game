@@ -1,6 +1,6 @@
-import type { PieceKind, Player, PlayerView, Pos } from '$lib/engine/types';
-import { geometryFor, samePos } from '$lib/geometry';
-import { movementText, pieceName, rosterFor, roleText } from '$lib/pieces';
+import type { PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
+import { geometryFor, samePos } from '#lib/geometry.ts';
+import { movementText, pieceName, rosterFor, roleText } from '#lib/pieces.ts';
 import { describePiece } from './frames';
 
 export interface CellInfo {

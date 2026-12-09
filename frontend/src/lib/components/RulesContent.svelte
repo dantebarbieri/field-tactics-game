@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Variant } from '$lib/engine/types';
-	import { orderFor, PIECES, rosterFor } from '$lib/pieces';
+	import type { Variant } from '#lib/engine/types.ts';
+	import { orderFor, PIECES, rosterFor } from '#lib/pieces.ts';
 	import RankIcon from './RankIcon.svelte';
 
 	let { game = 'field_tactics' }: { game?: Variant } = $props();

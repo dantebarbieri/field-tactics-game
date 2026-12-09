@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { STAR_LAYOUT, STRIPES, starPoints, starRadius, stripeOffsets } from '$lib/glyphs';
-	import { TEAM } from '$lib/themes';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { STAR_LAYOUT, STRIPES, starPoints, starRadius, stripeOffsets } from '#lib/glyphs.ts';
+	import { TEAM } from '#lib/themes.ts';
 
 	let { kind, owner }: { kind: PieceKind; owner: Player } = $props();
 

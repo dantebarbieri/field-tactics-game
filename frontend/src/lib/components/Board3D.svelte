@@ -1,17 +1,17 @@
 <script lang="ts">
 	import * as THREE from 'three';
 	import { onMount } from 'svelte';
-	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
-	import { paintFor, type Paint } from '$lib/colours';
-	import { colours } from '$lib/colours.svelte';
-	import type { PieceKind, Player, Pos } from '$lib/engine/types';
-	import { CELL, geometryFor, posKey } from '$lib/geometry';
-	import { motion } from '$lib/motion.svelte';
-	import { pieceName } from '$lib/pieces';
-	import { TEAM } from '$lib/themes';
-	import { disposeAll, disposeObject, material, rankLabel, rippleCloth } from '$lib/three/models';
-	import { disposeGhosts, ghostify, stampPad } from '$lib/three/ghost';
-	import { getModelSet } from '$lib/three/sets';
+	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
+	import { paintFor, type Paint } from '#lib/colours.ts';
+	import { colours } from '#lib/colours.svelte.ts';
+	import type { PieceKind, Player, Pos } from '#lib/engine/types.ts';
+	import { CELL, geometryFor, posKey } from '#lib/geometry.ts';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { pieceName } from '#lib/pieces.ts';
+	import { TEAM } from '#lib/themes.ts';
+	import { disposeAll, disposeObject, material, rankLabel, rippleCloth } from '#lib/three/models.ts';
+	import { disposeGhosts, ghostify, stampPad } from '#lib/three/ghost.ts';
+	import { getModelSet } from '#lib/three/sets.ts';
 
 	// The 3D board is Field Tactics only.
 	const geometry = geometryFor('field_tactics');

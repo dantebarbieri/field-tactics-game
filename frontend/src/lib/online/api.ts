@@ -1,6 +1,6 @@
 // The REST side of the online protocol: meta, create, join, spectate and look up a room.
 
-import type { AnyRuleSet, Variant } from '$lib/engine/types';
+import type { AnyRuleSet, Variant } from '#lib/engine/types.ts';
 import { REASONS, type Entered, type RoomSummary, type ServerMeta } from './protocol';
 
 export class ApiError extends Error {

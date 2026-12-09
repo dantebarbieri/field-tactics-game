@@ -38,7 +38,7 @@ import type {
 	MoveReport, // Stratego reports also carry `revealed`
 	GameRecord, // carries `variant`
 	GameResult
-} from '$lib/engine/types';
+} from '#lib/engine/types.ts';
 
 /** Who a connection is. */
 export type Role = Player | 'spectator';

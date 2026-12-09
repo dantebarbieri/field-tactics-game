@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { isInsignia } from '$lib/glyphs';
-	import { DEFAULT_CHOICES, PIXEL, TEAM } from '$lib/themes';
-	import { PIXEL_FILL, QUESTION_W, SPRITE_W, questionRuns, spriteRuns, type PixelClass } from '$lib/sprites';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { isInsignia } from '#lib/glyphs.ts';
+	import { DEFAULT_CHOICES, PIXEL, TEAM } from '#lib/themes.ts';
+	import { PIXEL_FILL, QUESTION_W, SPRITE_W, questionRuns, spriteRuns, type PixelClass } from '#lib/sprites.ts';
 	import ClipartGlyph from './ClipartGlyph.svelte';
 	import PieceGlyph from './PieceGlyph.svelte';
 

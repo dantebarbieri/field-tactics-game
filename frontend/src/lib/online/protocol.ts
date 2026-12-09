@@ -1,7 +1,7 @@
 // The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
 // description; the Rust server types are the source of truth.
 
-import type { AnyRuleSet, GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, Variant } from '$lib/engine/types';
+import type { AnyRuleSet, GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
 
 export type Role = Player | 'spectator';
 export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';

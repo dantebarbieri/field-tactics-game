@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { CombatChart, Outcome, PieceKind } from '$lib/engine/types';
-	import { chartCell, OUTCOME_TEXT, regimentColumn } from '$lib/play/chart';
-	import { pieceName } from '$lib/pieces';
+	import type { CombatChart, Outcome, PieceKind } from '#lib/engine/types.ts';
+	import { chartCell, OUTCOME_TEXT, regimentColumn } from '#lib/play/chart.ts';
+	import { pieceName } from '#lib/pieces.ts';
 	import RankIcon from './RankIcon.svelte';
 
 	let {

@@ -1,9 +1,9 @@
 <script lang="ts">
 	// The Field Tactics board: merged base camps, a river and two bridges. Stratego has its own
 	// scenery (`StrategoScenery`), so everything here reads the Field Tactics geometry.
-	import type { Player } from '$lib/engine/types';
-	import { CELL, geometryFor, MARGIN } from '$lib/geometry';
-	import { type BoardStyle, noise, paletteFor } from '$lib/palettes';
+	import type { Player } from '#lib/engine/types.ts';
+	import { CELL, geometryFor, MARGIN } from '#lib/geometry.ts';
+	import { type BoardStyle, noise, paletteFor } from '#lib/palettes.ts';
 
 	let {
 		style,

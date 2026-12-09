@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { TEAM } from '$lib/themes';
+	import { TEAM } from '#lib/themes.ts';
 </script>
 
 <!-- Gradients and patterns shared by every piece token on the page. -->

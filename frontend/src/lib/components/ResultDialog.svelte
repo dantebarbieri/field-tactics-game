@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ResultText } from '$lib/play/result';
+	import type { ResultText } from '#lib/play/result.ts';
 	import Modal from './Modal.svelte';
 
 	let {

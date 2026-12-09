@@ -1,8 +1,24 @@
+import adapter from '@sveltejs/adapter-static';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-	plugins: [sveltekit()],
+	plugins: [
+		// Pure SPA: every route is client-rendered and `index.html` is the shell that
+		// nginx serves for any unknown path so client-side routing can take over.
+		sveltekit({
+			preprocess: vitePreprocess(),
+			// src/service-worker/index.ts is registered by src/lib/pwa/pwa.svelte.ts, which also handles updates.
+			serviceWorker: { register: false },
+			adapter: adapter({
+				pages: 'build',
+				assets: 'build',
+				fallback: 'index.html',
+				strict: true
+			})
+		})
+	],
 	server: {
 		fs: {
 			// The generated WASM package lives under src/lib/pkg; allow the

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { PieceKind, Player, PoolEntry, Variant } from '$lib/engine/types';
-	import { orderFor, PIECES } from '$lib/pieces';
+	import type { PieceKind, Player, PoolEntry, Variant } from '#lib/engine/types.ts';
+	import { orderFor, PIECES } from '#lib/pieces.ts';
 	import PieceToken from './PieceToken.svelte';
 
 	let {

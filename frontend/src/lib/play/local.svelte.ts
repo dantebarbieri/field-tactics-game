@@ -1,10 +1,10 @@
 // A game that runs on this page: against a computer opponent in a worker, or pass-and-play.
 // The rules core owns the truth; this class only decides whose view to show and when.
 
-import { EngineError, loadEngine } from '$lib/engine/wasm';
-import { LocalGame } from '$lib/engine/game';
-import { EngineWorker } from '$lib/engine/worker-client';
-import { opponent } from '$lib/engine/types';
+import { EngineError, loadEngine } from '#lib/engine/wasm.ts';
+import { LocalGame } from '#lib/engine/game.ts';
+import { EngineWorker } from '#lib/engine/worker-client.ts';
+import { opponent } from '#lib/engine/types.ts';
 import type {
 	AnyRuleSet,
 	Difficulty,
@@ -15,7 +15,7 @@ import type {
 	PlayerView,
 	Pos,
 	Variant
-} from '$lib/engine/types';
+} from '#lib/engine/types.ts';
 import { REASONS } from './reasons';
 import { planRearrange, undoSteps, type SetupStep } from './setup';
 import type { PlaySession, SessionKind, SessionNames } from './types';

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { colours } from '$lib/colours.svelte';
-	import { paintFor } from '$lib/colours';
+	import { colours } from '#lib/colours.svelte.ts';
+	import { paintFor } from '#lib/colours.ts';
 	import PieceToken from './PieceToken.svelte';
 
 	let { style = '2d', variant }: { style?: 'minimal' | '2d' | '8bit'; variant?: string } = $props();

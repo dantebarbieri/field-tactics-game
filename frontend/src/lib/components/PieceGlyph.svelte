@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { PieceKind } from '$lib/engine/types';
-	import { STAR_LAYOUT, STRIPES, starPoints, starRadius, stripeOffsets } from '$lib/glyphs';
+	import type { PieceKind } from '#lib/engine/types.ts';
+	import { STAR_LAYOUT, STRIPES, starPoints, starRadius, stripeOffsets } from '#lib/glyphs.ts';
 
 	let { kind }: { kind: PieceKind } = $props();
 

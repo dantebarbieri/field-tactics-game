@@ -2,7 +2,7 @@
 // the install prompt. Nothing here queues or replays game actions; when the network is gone the
 // online screens say so and stop accepting moves.
 
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 
 interface InstallPromptEvent extends Event {
 	prompt(): Promise<void>;
@@ -57,7 +57,7 @@ class Pwa {
 	async #register(): Promise<void> {
 		const container = navigator.serviceWorker;
 		try {
-			const registration = await container.register(`${base}/service-worker.js`, { scope: `${base}/` });
+			const registration = await container.register(`${resolve('/')}service-worker.js`, { scope: resolve('/') });
 			this.offlineReady = container.controller !== null;
 			void container.ready.then(() => (this.offlineReady = true));
 

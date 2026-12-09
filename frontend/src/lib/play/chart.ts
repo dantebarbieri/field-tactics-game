@@ -1,4 +1,4 @@
-import type { CombatChart, Outcome, PieceKind } from '$lib/engine/types';
+import type { CombatChart, Outcome, PieceKind } from '#lib/engine/types.ts';
 
 /**
  * The Regiment fights as the piece directly behind it, so its chart column is not fixed: it
