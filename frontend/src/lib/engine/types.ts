@@ -27,6 +27,7 @@ export type PieceKind =
 	| 'engineer'
 	| 'spy'
 	| 'mine'
+	/** The Regiment. Its id stays `flag` in the engine and in saved games; players only ever see "Regiment". */
 	| 'flag';
 
 export interface Pos {
@@ -42,7 +43,6 @@ export interface Move {
 export type Phase = 'setup' | 'play' | 'over';
 
 export type EndReason =
-	| 'flag_captured'
 	| 'headquarters_entered'
 	| 'no_pieces'
 	| 'no_moves'
@@ -54,14 +54,17 @@ export type EndReason =
 export type HqEntry = 'off' | 'top_six_officers' | 'any_movable_piece';
 
 export interface VictoryRules {
-	flag_capture_wins: boolean;
 	hq_entry: HqEntry;
 }
 
+export type LateralMovement = 'one_space' | 'unlimited';
+
 export interface RuleSet {
 	engineer_long_move: boolean;
-	flag_copies_piece_behind: boolean;
-	winner_stays_revealed: boolean;
+	/** How far an Airplane may fly left or right (the DS "Lateral Movement" setting). */
+	lateral_movement: LateralMovement;
+	/** Show captured pieces face-up in the capture banks. On, as in the DS. */
+	captured_enemy_visible: boolean;
 	victory: VictoryRules;
 	idle_plies_draw: number | null;
 	immovables_may_start_on_bridge_fronts: boolean;
@@ -74,10 +77,10 @@ export interface GameResult {
 
 export type Outcome = 'attacker_wins' | 'defender_wins' | 'both_removed';
 
+/** A piece named in a public report. Identities stay hidden during play, so there is no kind. */
 export interface PieceRef {
 	id: number;
 	owner: Player;
-	kind: PieceKind;
 }
 
 export interface CombatReport {
@@ -98,16 +101,14 @@ export interface BoardPiece {
 	pos: Pos;
 	id: number;
 	owner: Player;
-	/** Absent while the piece is hidden from the viewer. */
+	/** Null while the piece is hidden from the viewer: only your own pieces show until the game ends. */
 	kind: PieceKind | null;
-	revealed: boolean;
 }
 
 export interface CapturedPiece {
 	id: number;
 	owner: Player;
 	kind: PieceKind | null;
-	revealed: boolean;
 }
 
 export interface PerPlayer<T> {
@@ -137,6 +138,13 @@ export interface SetupView {
 	yours: YourSetup | null;
 }
 
+/** The viewer's own Regiment (`your_flag` on the wire). It fights as the piece directly behind it, so the chart's Regiment column comes from `behind`. */
+export interface YourFlag {
+	pos: Pos;
+	/** Null means nothing stands behind the Regiment, so it loses any fight. */
+	behind: PieceKind | null;
+}
+
 export interface PlayerView {
 	viewer: Player | null;
 	phase: Phase;
@@ -149,6 +157,10 @@ export interface PlayerView {
 	captured: PerPlayer<CapturedPiece[]>;
 	legal_moves: Move[];
 	last_move: MoveReport | null;
+	/** The move before `last_move`; how a player learns how their own last fight ended. */
+	prior_move: MoveReport | null;
+	/** Absent for spectators and once the Regiment is lost. */
+	your_flag: YourFlag | null;
 	result: GameResult | null;
 	setup: SetupView | null;
 }
@@ -184,7 +196,8 @@ export interface BuildInfo {
 
 export interface CombatChart {
 	kinds: PieceKind[];
-	rows: { attacker: PieceKind; results: Outcome[] }[];
+	/** Only movable pieces attack. A null result is the Regiment column, which depends on the layout. */
+	rows: { attacker: PieceKind; results: (Outcome | null)[] }[];
 }
 
 export interface MatchStats {

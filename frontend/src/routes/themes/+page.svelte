@@ -7,24 +7,48 @@
 	import type { PieceKind, Player } from '$lib/engine/types';
 	import { cellName, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
-	import { previewState, type PreviewPiece } from '$lib/preview';
-	import { isThemeId, THEMES, type ThemeId } from '$lib/themes';
+	import { PIECES } from '$lib/pieces';
+	import { inventory, previewState, type PreviewPiece } from '$lib/preview';
+	import { BOARD_PALETTES, DEFAULT_CHOICES, isThemeId, PIECE_VARIANTS, resolveChoice, THEMES, type StyleChoice, type ThemeId } from '$lib/themes';
 
 	type BoardPiece = PreviewPiece & { fading?: boolean; raised?: boolean };
 	type Phase = 'rest' | 'before' | 'after';
 	type Board3DComponent = typeof import('$lib/components/Board3D.svelte').default;
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
-	const stored = (() => {
+	function read(key: string): string | null {
 		try {
-			return localStorage.getItem('ft.theme');
+			return localStorage.getItem(key);
 		} catch {
 			return null;
 		}
-	})();
+	}
+	const stored = read('ft.theme');
 	const wanted = params.get('theme') ?? stored;
 
-	let theme = $state<ThemeId>(isThemeId(wanted) ? wanted : '2d');
+	function storedChoices(): Partial<Record<ThemeId, StyleChoice>> {
+		try {
+			return JSON.parse(read('ft.style') ?? '{}') ?? {};
+		} catch {
+			return {};
+		}
+	}
+
+	const initialTheme: ThemeId = isThemeId(wanted) ? wanted : '2d';
+	let theme = $state<ThemeId>(initialTheme);
+	// Each style remembers its own piece design and board colours.
+	const saved = storedChoices();
+	const choices = $state<Record<ThemeId, StyleChoice>>({
+		minimal: resolveChoice('minimal', saved.minimal?.piece, saved.minimal?.board),
+		'2d': resolveChoice('2d', saved['2d']?.piece, saved['2d']?.board),
+		'8bit': resolveChoice('8bit', saved['8bit']?.piece, saved['8bit']?.board),
+		'3d': resolveChoice('3d', saved['3d']?.piece, saved['3d']?.board)
+	});
+	{
+		const asked = resolveChoice(initialTheme, params.get('piece'), params.get('board'));
+		if (params.has('piece')) choices[initialTheme].piece = asked.piece;
+		if (params.has('board')) choices[initialTheme].board = asked.board;
+	}
 	let revealed = $state(params.get('view') === 'revealed');
 	let seat = $state<Player>(params.get('seat') === 'north' ? 'north' : 'south');
 	if (params.get('motion') === 'reduce') motion.setting = 'reduce';
@@ -52,6 +76,10 @@
 	const enemy = $derived<Player>(seat === 'south' ? 'north' : 'south');
 	const themeInfo = $derived(THEMES.find((entry) => entry.id === theme)!);
 	const flatStyle = $derived<'minimal' | '2d' | '8bit'>(theme === '3d' ? '2d' : theme);
+	const choice = $derived(choices[theme]);
+	const pieceInfo = $derived(PIECE_VARIANTS[theme].find((entry) => entry.id === choice.piece));
+	const boardInfo = $derived(BOARD_PALETTES[theme].find((entry) => entry.id === choice.board));
+	const armies = $derived((['south', 'north'] as const).map((owner) => ({ owner, rows: inventory(base, owner) })));
 
 	const pieces = $derived.by<BoardPiece[]>(() => {
 		if (phase === 'rest') return base.pieces;
@@ -122,6 +150,15 @@
 		}
 	}
 
+	function pickChoice(part: keyof StyleChoice, id: string) {
+		choices[theme][part] = id;
+		try {
+			localStorage.setItem('ft.style', JSON.stringify($state.snapshot(choices)));
+		} catch {
+			/* storage may be unavailable */
+		}
+	}
+
 	$effect(() => {
 		if (theme !== '3d' || Board3D || board3dFailed) return;
 		import('$lib/components/Board3D.svelte').then(
@@ -166,7 +203,29 @@
 			</div>
 		</div>
 		<div class="group">
-			<span class="label" id="view-label">Pieces</span>
+			<span class="label" id="piece-label">Pieces look</span>
+			<div class="tabs" role="group" aria-labelledby="piece-label">
+				{#each PIECE_VARIANTS[theme] as entry (entry.id)}
+					<button type="button" class="tab" aria-pressed={choice.piece === entry.id} title={entry.blurb} onclick={() => pickChoice('piece', entry.id)}>
+						{entry.label}
+					</button>
+				{/each}
+			</div>
+		</div>
+		{#if BOARD_PALETTES[theme].length > 1}
+			<div class="group">
+				<span class="label" id="ground-label">Ground</span>
+				<div class="tabs" role="group" aria-labelledby="ground-label">
+					{#each BOARD_PALETTES[theme] as entry (entry.id)}
+						<button type="button" class="tab" aria-pressed={choice.board === entry.id} title={entry.blurb} onclick={() => pickChoice('board', entry.id)}>
+							{entry.label}
+						</button>
+					{/each}
+				</div>
+			</div>
+		{/if}
+		<div class="group">
+			<span class="label" id="view-label">Identities</span>
 			<div class="tabs" role="group" aria-labelledby="view-label">
 				<button type="button" class="tab" aria-pressed={!revealed} onclick={() => (revealed = false)}>Hidden</button>
 				<button type="button" class="tab" aria-pressed={revealed} onclick={() => (revealed = true)}>Revealed (game over)</button>
@@ -202,8 +261,9 @@
 					title={`Captured by ${seat === 'south' ? 'blue' : 'red'}`}
 					owner={enemy}
 					pieces={base.captured[enemy]}
-					showKinds={revealed}
+					showKinds={true}
 					style={flatStyle}
+					variant={choice.piece}
 				/>
 				<CapturedBank
 					title={`Lost by ${seat === 'south' ? 'blue' : 'red'}`}
@@ -211,6 +271,7 @@
 					pieces={base.captured[seat]}
 					showKinds={true}
 					style={flatStyle}
+					variant={choice.piece}
 				/>
 			</div>
 
@@ -218,6 +279,7 @@
 				{#if theme === '3d'}
 					{#if Board3D}
 						<Board3D
+							variant={choice.piece}
 							perspective={seat}
 							{pieces}
 							{revealed}
@@ -235,6 +297,8 @@
 				{:else}
 					<Board
 						style={flatStyle}
+						variant={choice.piece}
+						palette={choice.board}
 						perspective={seat}
 						{pieces}
 						{revealed}
@@ -260,11 +324,13 @@
 			<section class="card">
 				<h2>{themeInfo.label}</h2>
 				<p>{themeInfo.blurb}</p>
+				<p class="small"><strong>{pieceInfo?.label}</strong>: {pieceInfo?.blurb}{#if BOARD_PALETTES[theme].length > 1} <strong>{boardInfo?.label}</strong>: {boardInfo?.blurb}{/if}</p>
 				<ul class="notes">
-					<li>River and both bridges are drawn per style. Pieces never stop on a bridge.</li>
-					<li>The river flows and each Regiment flag flaps. Both stop under reduced motion.</li>
+					<li>River and both bridges are drawn per style, with railed bridges about as wide as the DS ones. Each camp is one merged cell.</li>
+					<li>The river is the main animation{theme === '2d' || theme === '8bit' ? ', with a very gentle grass sway' : ''}; the Regiment's banner ripples. All of it stops under reduced motion.</li>
 					<li>{theme === '3d' ? 'Fixed camera, no panning.' : 'Same layout and tap targets in every style.'}</li>
 				</ul>
+				<p class="small"><a href="/themes/variants">Compare every piece design and ground side by side →</a></p>
 			</section>
 
 			{#if !revealed}
@@ -297,7 +363,41 @@
 					They move up to two cells forward but never jump. A piece in the first cell blocks the second, and an enemy
 					there can only be attacked. A bridge crossing counts as one step.
 				</p>
-				<NoJumpDemo />
+				<NoJumpDemo style={flatStyle} variant={choice.piece} />
+			</section>
+
+			<section class="card" aria-labelledby="army-heading">
+				<h2 id="army-heading">Army check</h2>
+				<p class="small">
+					Each side starts with 23 pieces (two Engineers). On board plus lost always add up to the starting roster.
+				</p>
+				<table class="army">
+					<thead>
+						<tr>
+							<th scope="col">Piece</th>
+							<th scope="col">Start</th>
+							<th scope="col" class="blue">Blue on board / lost</th>
+							<th scope="col" class="red">Red on board / lost</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each armies[0].rows as row, index (row.kind)}
+							{@const other = armies[1].rows[index]}
+							<tr>
+								<th scope="row">{PIECES[row.kind].name}</th>
+								<td>{row.start}</td>
+								<td>{row.onBoard} / {row.lost}</td>
+								<td>{other.onBoard} / {other.lost}</td>
+							</tr>
+						{/each}
+						<tr class="sum">
+							<th scope="row">Total</th>
+							<td>{armies[0].rows.reduce((n, row) => n + row.start, 0)}</td>
+							<td>{armies[0].rows.reduce((n, row) => n + row.onBoard, 0)} / {armies[0].rows.reduce((n, row) => n + row.lost, 0)}</td>
+							<td>{armies[1].rows.reduce((n, row) => n + row.onBoard, 0)} / {armies[1].rows.reduce((n, row) => n + row.lost, 0)}</td>
+						</tr>
+					</tbody>
+				</table>
 			</section>
 		</aside>
 	</div>
@@ -523,5 +623,45 @@
 
 	.card :global(.demo) {
 		max-width: 26rem;
+	}
+
+	.army {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 0.82rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.army th,
+	.army td {
+		padding: 0.2rem 0.4rem;
+		border-bottom: 1px solid var(--line);
+		text-align: right;
+	}
+
+	.army th:first-child,
+	.army tbody th {
+		text-align: left;
+		font-weight: 500;
+	}
+
+	.army thead th {
+		font-size: 0.7rem;
+		letter-spacing: 0.04em;
+		color: var(--muted);
+	}
+
+	.army .blue {
+		color: #6fa8e0;
+	}
+
+	.army .red {
+		color: #ee8d74;
+	}
+
+	.army .sum th,
+	.army .sum td {
+		border-bottom: 0;
+		font-weight: 700;
 	}
 </style>

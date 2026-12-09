@@ -80,9 +80,13 @@ export function cellCenter(pos: Pos, perspective: Player): { x: number; y: numbe
 	return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 }
 
-/** Rect of one bridge across the river, in display coordinates. */
+/**
+ * Rect of one bridge across the river, in display coordinates. It is a little
+ * wider than a cell, as on the DS, and sits over the river with a short
+ * landing on each bank.
+ */
 export function bridgeRect(col: number): Rect {
-	return { x: col * CELL + 14, y: (ROWS / 2) * CELL - 2, width: CELL - 28, height: RIVER + 4 };
+	return { x: col * CELL - 9, y: (ROWS / 2) * CELL - 4, width: CELL + 18, height: RIVER + 8 };
 }
 
 /** A short name for a cell such as `c4`, or `HQ`; ranks count from South's back row. */

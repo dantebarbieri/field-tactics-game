@@ -196,23 +196,35 @@ function cavalry(owner: Player): THREE.Group {
 	return g;
 }
 
+/**
+ * A combination spanner lying along x: a ring end on the left, an open jaw on the
+ * right. It is the Engineer's mark in every style, so it never reads as a Mine.
+ * `length` is the overall length; the group is tilted 45 degrees.
+ */
+export function wrench(length = 0.34, color: THREE.ColorRepresentation = GOLD): THREE.Group {
+	const g = new THREE.Group();
+	const mat = material(color, { rough: 0.35, metal: 0.6 });
+	const head = length * 0.17;
+	const tube = length * 0.075;
+	const reach = length / 2 - head - tube;
+	g.add(mesh(new THREE.BoxGeometry(reach * 2, tube * 1.7, tube * 1.2), mat));
+	g.add(mesh(new THREE.TorusGeometry(head * 0.9, tube, 6, 12), mat, -reach, 0, 0));
+	const jaw = mesh(new THREE.TorusGeometry(head, tube, 6, 12, Math.PI * 1.5), mat, reach, 0, 0);
+	jaw.rotation.z = Math.PI / 4;
+	g.add(jaw);
+	g.rotation.z = Math.PI / 4;
+	return g;
+}
+
 function engineer(owner: Player): THREE.Group {
 	const g = soldier('second_lieutenant', owner, true);
 	const body = g.children[0] as THREE.Group;
 	const hat = material(0xf6c026);
 	body.add(mesh(dome(0.2), hat, 0, 0.72, 0), mesh(cylinder(0.24, 0.24, 0.025), hat, 0, 0.72, 0));
 	body.add(mesh(new THREE.BoxGeometry(0.05, 0.05, 0.3), hat, 0, 0.93, 0));
-	const gear = new THREE.Group();
-	gear.position.set(0, 0.4, -0.245);
-	gear.add(mesh(new THREE.TorusGeometry(0.07, 0.028, 6, 8), gold()));
-	for (let i = 0; i < 8; i++) {
-		const tooth = mesh(new THREE.BoxGeometry(0.035, 0.05, 0.03), gold());
-		const angle = (i / 8) * Math.PI * 2;
-		tooth.position.set(Math.cos(angle) * 0.11, Math.sin(angle) * 0.11, 0);
-		tooth.rotation.z = angle - Math.PI / 2;
-		gear.add(tooth);
-	}
-	body.add(gear);
+	const tool = wrench(0.4);
+	tool.position.set(0, 0.4, -0.245);
+	body.add(tool);
 	return g;
 }
 

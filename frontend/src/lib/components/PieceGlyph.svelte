@@ -46,11 +46,14 @@
 		<circle cx="35" cy="50" r="2.6" class="cut" stroke="none" />
 		<circle cx="65" cy="50" r="2.6" class="cut" stroke="none" />
 	{:else if kind === 'engineer'}
-		<circle cx="50" cy="40" r="17" fill="none" stroke-width="8" />
-		{#each [0, 45, 90, 135] as angle}
-			<rect x="45" y="10" width="10" height="60" rx="2" stroke="none" transform={`rotate(${angle} 50 40)`} />
-		{/each}
-		<circle cx="50" cy="40" r="6" class="cut" stroke="none" />
+		<!-- A spanner: ring end below left, open jaw above right. -->
+		<g transform="rotate(-45 50 40)">
+			<rect x="28" y="35.5" width="44" height="9" rx="2" stroke="none" />
+			<circle cx="24" cy="40" r="13.5" stroke="none" />
+			<circle cx="24" cy="40" r="5.5" class="cut" stroke="none" />
+			<circle cx="76" cy="40" r="13.5" stroke="none" />
+			<rect x="76" y="33" width="20" height="14" class="cut" stroke="none" />
+		</g>
 	{:else if kind === 'spy'}
 		<path d="M14 40 Q50 8 86 40 Q50 72 14 40 Z" fill="none" stroke-width="6" />
 		<circle cx="50" cy="40" r="13" stroke="none" />

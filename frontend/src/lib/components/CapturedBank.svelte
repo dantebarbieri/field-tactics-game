@@ -9,14 +9,16 @@
 		owner,
 		pieces,
 		showKinds,
-		style
+		style,
+		variant
 	}: {
 		title: string;
 		owner: Player;
 		pieces: PreviewPiece[];
-		/** Whether the viewer may see what these pieces were. */
+		/** Whether the viewer may see what these pieces were (captured pieces are face-up in the DS). */
 		showKinds: boolean;
 		style: 'minimal' | '2d' | '8bit';
+		variant?: string;
 	} = $props();
 
 	const sorted = $derived([...pieces].sort((a, b) => a.id - b.id));
@@ -28,7 +30,7 @@
 		{#each sorted as piece (piece.id)}
 			<li title={showKinds ? pieceName(piece.kind) : 'Hidden piece'}>
 				<svg viewBox="0 0 100 100" role="img" aria-label={showKinds ? pieceName(piece.kind) : 'Hidden piece'}>
-					<PieceToken kind={showKinds ? (piece.kind as PieceKind) : null} {owner} {style} />
+					<PieceToken kind={showKinds ? (piece.kind as PieceKind) : null} {owner} {style} {variant} />
 				</svg>
 			</li>
 		{:else}

@@ -1,4 +1,5 @@
 import type { PieceKind } from './engine/types';
+import { PIXEL } from './themes';
 
 /** Width and height of every sprite grid, in sprite pixels. */
 export const SPRITE_W = 15;
@@ -6,89 +7,91 @@ export const SPRITE_H = 11;
 
 /**
  * Original 15x11 pixel pictures for the 8-bit style, drawn for this project.
- * `#` is the main colour, `o` the accent, `x` the cut-out colour and `f` the
- * Flag cloth, which animates on its own.
+ * Each letter is a colour from the 16-colour palette:
+ * `#` white, `o` gold, `x` dark, `f` the Regiment's cloth (animated),
+ * `s` steel, `S` dark steel, `g` green, `G` teal, `r` orange, `R` red, `b` brown.
  */
 const ART: Partial<Record<PieceKind, string[]>> = {
 	airplane: [
-		'...............',
-		'.......#.......',
-		'......###......',
-		'......###......',
-		'..#...###...#..',
-		'.####.###.####.',
-		'###############',
-		'.....#####.....',
-		'......###......',
-		'....#######....',
-		'...............'
+		'.......o.......',
+		'......s#s......',
+		'......s#s......',
+		'......s#s......',
+		'..s...sxs...s..',
+		'.sss..s#s..sss.',
+		'sssssssxsssssss',
+		'SSSSSSS#SSSSSSS',
+		'.....ss#ss.....',
+		'....sss#sss....',
+		'.....S...S.....'
 	],
 	tank: [
 		'...............',
 		'...............',
-		'.....#####.....',
-		'....###########',
-		'..###########..',
-		'.#############.',
-		'.#xoxoxoxoxo#..',
-		'..###########..',
-		'...............',
+		'......GGGG.....',
+		'.....GggggGssss',
+		'....GggggggG...',
+		'..GGggggoggggGG',
+		'.xxxxxxxxxxxxx.',
+		'.xSxSxSxSxSxSx.',
+		'..xxxxxxxxxxx..',
 		'...............',
 		'...............'
 	],
 	cavalry: [
 		'...............',
-		'...##.....##...',
-		'...##.....##...',
-		'...##.....##...',
-		'...##.....##...',
-		'...###...###...',
-		'....#######....',
-		'.....#####.....',
-		'...............',
+		'..sss.....sss..',
+		'..s#s.....s#s..',
+		'..sxs.....sxs..',
+		'..s#s.....s#s..',
+		'..sxss...ssxs..',
+		'...s#sssss#s...',
+		'....sssSsss....',
+		'.....SSSSS.....',
 		'...............',
 		'...............'
 	],
 	engineer: [
 		'...............',
-		'.......#.......',
-		'..#...###...#..',
-		'...#########...',
-		'...###...###...',
-		'.#####...#####.',
-		'...###...###...',
-		'...#########...',
-		'..#...###...#..',
-		'.......#.......',
+		'.SSSSS.........',
+		'S#sssSS........',
+		'S#ssSSS........',
+		'.....SSssssssss',
+		'.....SSssssxsss',
+		'.....SSSSSSSSSS',
+		'SsssSSS........',
+		'SsssssS........',
+		'.SSSSS.........',
 		'...............'
 	],
 	spy: [
 		'...............',
-		'...............',
-		'.....#####.....',
-		'...##.....##...',
-		'.##...###...##.',
-		'#.....#o#.....#',
-		'.##...###...##.',
-		'...##.....##...',
-		'.....#####.....',
-		'...............',
+		'......xxx......',
+		'.....xxxxx.....',
+		'.....rrrrr.....',
+		'..xxxxxxxxxxx..',
+		'....ooooooo....',
+		'....xxxxxxx....',
+		'....ooooooo....',
+		'.....ooooo.....',
+		'...xxx###xxx...',
 		'...............'
 	],
 	mine: [
-		'.......#.......',
-		'..#....#....#..',
-		'...#..###..#...',
-		'....#######....',
-		'#.###oo######.#',
-		'#.###########.#',
-		'....#######....',
-		'...#..###..#...',
-		'..#....#....#..',
-		'.......#.......',
-		'...............'
+		'.......S.......',
+		'..S....S....S..',
+		'...S.xxxxx.S...',
+		'....xx#xxxx....',
+		'S..xxxxxxxxx..S',
+		'SSSxxxxrxxxxSSS',
+		'S..xxxxxxxxx..S',
+		'....xxxxxxx....',
+		'...S.xxxxx.S...',
+		'..S....S....S..',
+		'.......S.......'
 	],
 	flag: [
+		'.....o.........',
 		'.....#ffffff...',
 		'.....#fffffff..',
 		'.....#ffffff...',
@@ -97,8 +100,7 @@ const ART: Partial<Record<PieceKind, string[]>> = {
 		'.....#.........',
 		'.....#.........',
 		'.....#.........',
-		'...#####.......',
-		'...............',
+		'..bbbbbbbbb....',
 		'...............'
 	]
 };
@@ -116,7 +118,7 @@ function plus(cx: number, cy: number): [number, number][] {
 
 function grid(cells: [number, number][]): string[] {
 	const rows = Array.from({ length: SPRITE_H }, () => Array<string>(SPRITE_W).fill('.'));
-	for (const [x, y] of cells) rows[y][x] = '#';
+	for (const [x, y] of cells) rows[y][x] = 'o';
 	return rows.map((row) => row.join(''));
 }
 
@@ -157,7 +159,33 @@ const SPRITES: Record<PieceKind, string[]> = {
 	flag: ART.flag!
 };
 
-export type PixelClass = 'main' | 'accent' | 'cut' | 'cloth';
+export type PixelClass =
+	| 'main'
+	| 'accent'
+	| 'cut'
+	| 'cloth'
+	| 'steel'
+	| 'steelDark'
+	| 'green'
+	| 'teal'
+	| 'orange'
+	| 'red'
+	| 'brown';
+
+/** Palette colour of each sprite class. The Regiment's cloth is white. */
+export const PIXEL_FILL: Record<PixelClass, string> = {
+	main: PIXEL.ink,
+	accent: PIXEL.accent,
+	cut: PIXEL.cut,
+	cloth: PIXEL.ink,
+	steel: '#94b0c2',
+	steelDark: '#566c86',
+	green: '#38b764',
+	teal: '#257179',
+	orange: '#ef7d57',
+	red: '#b13e53',
+	brown: '#8a4b2c'
+};
 
 export interface PixelRun {
 	x: number;
@@ -166,7 +194,19 @@ export interface PixelRun {
 	kind: PixelClass;
 }
 
-const CLASSES: Record<string, PixelClass> = { '#': 'main', o: 'accent', x: 'cut', f: 'cloth' };
+const CLASSES: Record<string, PixelClass> = {
+	'#': 'main',
+	o: 'accent',
+	x: 'cut',
+	f: 'cloth',
+	s: 'steel',
+	S: 'steelDark',
+	g: 'green',
+	G: 'teal',
+	r: 'orange',
+	R: 'red',
+	b: 'brown'
+};
 
 /** Horizontal runs of equal pixels, so a sprite is a few dozen rects rather than hundreds. */
 export function spriteRuns(kind: PieceKind): PixelRun[] {

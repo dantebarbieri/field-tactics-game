@@ -56,7 +56,8 @@ export const PIECES: Record<PieceKind, PieceInfo> = {
 	engineer: info('engineer', 'Engineer', 'ENG', 'special'),
 	spy: info('spy', 'Spy', 'SPY', 'special'),
 	mine: info('mine', 'Mine', 'MINE', 'immobile'),
-	flag: info('flag', 'Flag', 'FLAG', 'immobile')
+	// The kind id stays `flag` in the engine and on the wire; players only ever see "Regiment".
+	flag: info('flag', 'Regiment', 'REG', 'immobile')
 };
 
 /** Copies of each piece one side starts with (23 in total, filling a half-board). */
@@ -84,19 +85,22 @@ export function pieceName(kind: PieceKind | null | undefined): string {
 }
 
 /** How a piece moves, in plain words, for the rules the game is using. */
-export function movementText(kind: PieceKind, rules: Pick<RuleSet, 'engineer_long_move'>): string {
+export function movementText(
+	kind: PieceKind,
+	rules: Pick<RuleSet, 'engineer_long_move' | 'lateral_movement'>
+): string {
 	switch (kind) {
 		case 'mine':
 		case 'flag':
 			return 'Never moves.';
 		case 'airplane':
-			return 'Flies any distance along its column, over pieces and across the river, or steps one cell sideways.';
+			return `Flies any distance forward or back along its column, over pieces and across the river, or ${rules.lateral_movement === 'unlimited' ? 'any distance' : 'one cell'} sideways.`;
 		case 'tank':
 		case 'cavalry':
-			return 'Steps one cell sideways or back, or up to two cells forward. Either step may be a fight.';
+			return 'Up to two cells forward, or one cell sideways or back. It cannot jump: if the first cell is occupied it can only attack that piece.';
 		case 'engineer':
 			return rules.engineer_long_move
-				? 'Slides any distance along open cells in a straight line (a fight ends the slide).'
+				? 'Slides any distance up, down, left or right along open cells. It cannot jump, and it crosses the river only on a bridge.'
 				: 'Steps one cell up, down, left or right.';
 		default:
 			return 'Steps one cell up, down, left or right.';
@@ -107,30 +111,31 @@ export function movementText(kind: PieceKind, rules: Pick<RuleSet, 'engineer_lon
 export function roleText(kind: PieceKind): string {
 	switch (kind) {
 		case 'general':
-			return 'The strongest officer. Only the Spy can take it down.';
+			return 'The strongest rank. Only the Spy beats it, and a Mine takes it out along with itself.';
 		case 'lt_general':
 		case 'major_general':
-			return 'A senior officer that outranks every lower officer.';
+			return 'A senior officer that outranks every lower officer, and beats the Airplane and Tank.';
 		case 'colonel':
 		case 'lt_colonel':
 		case 'major':
+			return 'A field officer. Can take the enemy base camp. Cannot beat a General, Tank or Airplane.';
 		case 'captain':
 		case 'first_lieutenant':
 		case 'second_lieutenant':
-			return 'Outranks every officer below it; equal ranks trade off.';
+			return 'A company officer. Beats the Cavalry, Engineer and Spy; equal ranks trade off.';
 		case 'airplane':
-			return 'Fast and hard to catch, but vulnerable to the top officers.';
+			return 'Fast and hard to catch. Only a General beats it, and it clears Mines.';
 		case 'tank':
-			return 'Hits hard on the move; the top three officers and the Airplane can still stop it.';
+			return 'Hits hard on the move, but cannot beat a Mine or an Airplane.';
 		case 'cavalry':
-			return 'Quick, but only beats the Engineer and the Spy.';
+			return 'Quick, but it only beats the Engineer and the Spy.';
 		case 'engineer':
-			return 'Defuses Mines and beats the Spy.';
+			return 'Clears Mines and beats the Spy, but loses to the Cavalry.';
 		case 'spy':
-			return 'Weak on its own, but it defeats the General.';
+			return 'Weak on its own, but it defeats a General.';
 		case 'mine':
-			return 'Sits still. Whatever attacks it is lost along with it, unless it is an Airplane or an Engineer, which clear it.';
+			return 'Sits still and always disappears in a fight. It ties most pieces, but loses to the Airplane and the Engineer.';
 		case 'flag':
-			return 'Cannot move. When it is attacked it fights as a General.';
+			return 'Cannot move. In a fight it is as strong as your piece directly behind it; with nothing behind it, it loses.';
 	}
 }

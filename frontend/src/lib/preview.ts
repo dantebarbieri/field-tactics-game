@@ -72,9 +72,31 @@ export function randomSetup(player: Player, rand: () => number, firstId: number)
 	return pieces;
 }
 
+/** One line of a side's army sheet: how many it started with and where they are now. */
+export interface InventoryRow {
+	kind: PieceKind;
+	start: number;
+	onBoard: number;
+	lost: number;
+}
+
+/**
+ * Reconciles a position against the starting roster, so on-board plus lost
+ * always add up to what each side began with.
+ */
+export function inventory(state: PreviewState, player: Player): InventoryRow[] {
+	return (Object.keys(ROSTER) as PieceKind[]).map((kind) => ({
+		kind,
+		start: ROSTER[kind],
+		onBoard: state.pieces.filter((piece) => piece.owner === player && piece.kind === kind).length,
+		lost: state.captured[player].filter((piece) => piece.kind === kind).length
+	}));
+}
+
 /**
  * A believable mid-game snapshot: both armies are dealt at random, a few pieces
  * have been lost on each side, and South's last move captured a North piece.
+ * Every piece is either on the board or in `captured`, never both and never neither.
  */
 export function previewState(seed = 7): PreviewState {
 	const rand = mulberry32(seed);

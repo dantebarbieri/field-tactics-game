@@ -7,22 +7,11 @@
 	import { pieceName, PIECES } from '$lib/pieces';
 	import type { PreviewPiece } from '$lib/preview';
 	import { TEAM } from '$lib/themes';
-	import {
-		buildHidden,
-		buildModel,
-		disposeAll,
-		disposeObject,
-		hiddenHeight,
-		labelSprite,
-		labelTexture,
-		makeCloth,
-		material,
-		modelHeight,
-		rankLabel,
-		rippleCloth
-	} from '$lib/three/models';
+	import { disposeAll, disposeObject, labelSprite, labelTexture, material, rankLabel, rippleCloth } from '$lib/three/models';
+	import { getModelSet } from '$lib/three/sets';
 
 	let {
+		variant,
 		perspective = 'south',
 		pieces,
 		revealed = false,
@@ -32,6 +21,8 @@
 		armedSeal = null,
 		onplaceseal
 	}: {
+		/** A model set id from `MODEL_SETS`. */
+		variant?: string;
 		perspective?: Player;
 		pieces: (PreviewPiece & { fading?: boolean; raised?: boolean })[];
 		revealed?: boolean;
@@ -52,6 +43,7 @@
 		sealKind: PieceKind | null;
 		/** `undefined` until the first model is built; `null` is a hidden piece. */
 		shown: PieceKind | null | undefined;
+		setId: string;
 		start: THREE.Vector3;
 		target: THREE.Vector3;
 		travel: number;
@@ -81,9 +73,8 @@
 	const marksGroup = new THREE.Group();
 	const piecesGroup = new THREE.Group();
 	const entries = new Map<number, Entry>();
-	let cloths: { mesh: THREE.Mesh; phase: number }[] = [];
-	let boardTextures: THREE.Texture[] = [];
 	let waterTexture: THREE.CanvasTexture | null = null;
+	let foamTexture: THREE.CanvasTexture | null = null;
 	let ring: THREE.Mesh;
 	let raf = 0;
 	let lastTime = 0;
@@ -114,64 +105,70 @@
 		}
 	}
 
-	function waterMap() {
-		const canvas = document.createElement('canvas');
-		canvas.width = 256;
-		canvas.height = 64;
-		const ctx = canvas.getContext('2d')!;
+	/** Two seamless layers: the water body, and foam streaks that flow faster over it. */
+	function waterMaps() {
+		const body = document.createElement('canvas');
+		body.width = 256;
+		body.height = 64;
+		const ctx = body.getContext('2d')!;
 		const fill = ctx.createLinearGradient(0, 0, 0, 64);
 		fill.addColorStop(0, '#4aa8e0');
-		fill.addColorStop(1, '#2f7fbf');
+		fill.addColorStop(0.5, '#3a92d0');
+		fill.addColorStop(1, '#2a74b4');
 		ctx.fillStyle = fill;
 		ctx.fillRect(0, 0, 256, 64);
 		ctx.lineCap = 'round';
-		for (const [y, alpha, width] of [
-			[16, 0.7, 3],
-			[44, 0.45, 3]
+		// Whole numbers of waves per tile, so the tile repeats without a seam.
+		for (const [y, alpha, width, waves, amplitude] of [
+			[14, 0.5, 3, 3, 4],
+			[32, 0.75, 3.5, 4, 5],
+			[50, 0.4, 3, 6, 3.5]
 		]) {
 			ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
 			ctx.lineWidth = width;
 			ctx.beginPath();
 			for (let x = 0; x <= 256; x += 4) {
-				const yy = y + Math.sin((x / 64) * Math.PI * 2) * 4;
+				const yy = y + Math.sin((x / 256) * Math.PI * 2 * waves) * amplitude;
 				if (x === 0) ctx.moveTo(x, yy);
 				else ctx.lineTo(x, yy);
 			}
 			ctx.stroke();
 		}
-		const texture = new THREE.CanvasTexture(canvas);
-		texture.colorSpace = THREE.SRGBColorSpace;
-		texture.wrapS = THREE.RepeatWrapping;
-		texture.repeat.set(2.4, 1);
-		return texture;
-	}
+		const base = new THREE.CanvasTexture(body);
+		base.colorSpace = THREE.SRGBColorSpace;
+		base.wrapS = THREE.RepeatWrapping;
+		base.repeat.set(2.4, 1);
 
-	function flatLabel(text: string, color: string, width: number, height: number) {
-		const canvas = document.createElement('canvas');
-		canvas.width = 512;
-		canvas.height = Math.round((512 * height) / width);
-		const ctx = canvas.getContext('2d')!;
-		ctx.fillStyle = color;
-		ctx.font = `700 ${canvas.height * 0.7}px system-ui, sans-serif`;
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'middle';
-		ctx.fillText(text.split('').join(' '), canvas.width / 2, canvas.height / 2);
-		const texture = new THREE.CanvasTexture(canvas);
-		texture.colorSpace = THREE.SRGBColorSpace;
-		boardTextures.push(texture);
-		const plane = new THREE.Mesh(
-			new THREE.PlaneGeometry(width, height),
-			new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false })
-		);
-		plane.rotation.x = -Math.PI / 2;
-		return plane;
+		const foam = document.createElement('canvas');
+		foam.width = 256;
+		foam.height = 64;
+		const fx = foam.getContext('2d')!;
+		fx.lineCap = 'round';
+		fx.strokeStyle = 'rgba(255,255,255,0.9)';
+		fx.lineWidth = 4;
+		for (const [x, y, length] of [
+			[20, 22, 38],
+			[110, 40, 26],
+			[170, 14, 44],
+			[226, 48, 22],
+			[70, 54, 18]
+		]) {
+			for (const shift of [-256, 0, 256]) {
+				fx.beginPath();
+				fx.moveTo(x + shift, y);
+				fx.lineTo(x + shift + length, y);
+				fx.stroke();
+			}
+		}
+		const overlay = new THREE.CanvasTexture(foam);
+		overlay.colorSpace = THREE.SRGBColorSpace;
+		overlay.wrapS = THREE.RepeatWrapping;
+		overlay.repeat.set(1.6, 1);
+		return { base, overlay };
 	}
 
 	function buildBoard() {
 		clear(boardGroup);
-		for (const texture of boardTextures) texture.dispose();
-		boardTextures = [];
-		cloths = [];
 
 		const wood = material(0x7a5230);
 		const woodDark = material(0x4f3320);
@@ -189,6 +186,7 @@
 			const hq = isHq(cell);
 			boardGroup.add(box(rect.width / CELL - 0.03, 0.15, rect.height / CELL - 0.03, hq ? sand : grass[(cell.row + cell.col) % 2], x, -0.075, z));
 			if (hq) {
+				// One continuous camp: a single raised pad with a team-coloured border.
 				const owner: Player = cell.row === 0 ? 'north' : 'south';
 				const trim = material(TEAM[owner].main);
 				const w = rect.width / CELL - 0.16;
@@ -201,24 +199,14 @@
 				]) {
 					boardGroup.add(box(tw, 0.012, td, trim, x + tx, 0.006, z + tz));
 				}
-				const name = flatLabel('HEADQUARTERS', '#7a5a22', 1.7, 0.15);
-				name.position.set(x, 0.014, z + 0.38);
-				boardGroup.add(name);
-				for (const side of [-1, 1]) {
-					const pole = new THREE.Group();
-					pole.position.set(x + side * 0.78, 0, z - 0.25);
-					pole.add(box(0.035, 0.85, 0.035, material(0xe8e8e8, { metal: 0.4 }), 0, 0.425, 0));
-					const cloth = makeCloth(TEAM[owner].main, 0.34, 0.2);
-					cloth.position.set(0.02, 0.72, 0);
-					pole.add(cloth);
-					boardGroup.add(pole);
-					cloths.push({ mesh: cloth, phase: side });
-				}
 			}
 		}
 
 		waterTexture?.dispose();
-		waterTexture = waterMap();
+		foamTexture?.dispose();
+		const maps = waterMaps();
+		waterTexture = maps.base;
+		foamTexture = maps.overlay;
 		const water = new THREE.Mesh(
 			new THREE.PlaneGeometry(6, 0.4),
 			new THREE.MeshStandardMaterial({ map: waterTexture, roughness: 0.25, emissive: 0x0d3556, emissiveIntensity: 0.5 })
@@ -227,18 +215,37 @@
 		water.position.y = -0.07;
 		water.receiveShadow = true;
 		boardGroup.add(water);
+		const foam = new THREE.Mesh(
+			new THREE.PlaneGeometry(6, 0.4),
+			new THREE.MeshBasicMaterial({ map: foamTexture, transparent: true, opacity: 0.8, depthWrite: false })
+		);
+		foam.rotation.x = -Math.PI / 2;
+		foam.position.y = -0.062;
+		boardGroup.add(foam);
+		const bank = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 });
+		for (const side of [-1, 1]) {
+			const edge = new THREE.Mesh(new THREE.PlaneGeometry(6, 0.035), bank);
+			edge.rotation.x = -Math.PI / 2;
+			edge.position.set(0, -0.058, side * 0.183);
+			boardGroup.add(edge);
+		}
 
+		// Bridges are about as wide as the DS ones (1.18 cells) with a rail down each side.
 		const plank = material(0xb07a45);
 		const beam = material(0x6f4a28);
+		const rail = material(0xd29a5c);
+		const width = (CELL + 18) / CELL;
+		const edge = width / 2 - 0.05;
 		for (const col of BRIDGE_COLS) {
 			const x = ((perspective === 'north' ? 5 - col : col) * CELL + CELL / 2 - BOARD_WIDTH / 2) / CELL;
 			const bridge = new THREE.Group();
 			bridge.position.x = x;
-			for (let i = 0; i < 6; i++) bridge.add(box(0.72, 0.05, 0.095, plank, 0, 0.03, -0.25 + i * 0.1));
+			for (let i = 0; i < 7; i++) bridge.add(box(width - 0.14, 0.05, 0.082, plank, 0, 0.03, -0.27 + i * 0.09));
 			for (const side of [-1, 1]) {
-				bridge.add(box(0.06, 0.05, 0.7, beam, side * 0.3, 0.0, 0));
-				bridge.add(box(0.04, 0.09, 0.7, beam, side * 0.36, 0.1, 0));
-				for (const end of [-1, 1]) bridge.add(box(0.07, 0.2, 0.07, woodDark, side * 0.36, 0.1, end * 0.33));
+				bridge.add(box(0.09, 0.07, 0.66, beam, side * edge, 0.005, 0));
+				bridge.add(box(0.055, 0.05, 0.66, rail, side * edge, 0.23, 0));
+				bridge.add(box(0.03, 0.03, 0.66, beam, side * edge, 0.14, 0));
+				for (const z of [-0.3, -0.1, 0.1, 0.3]) bridge.add(box(0.07, 0.26, 0.07, woodDark, side * edge, 0.13, z));
 			}
 			boardGroup.add(bridge);
 		}
@@ -300,15 +307,17 @@
 			entry.group.remove(entry.label);
 			disposeObject(entry.label);
 		}
-		const model = kind ? buildModel(kind, entry.owner) : buildHidden(entry.owner);
+		const models = getModelSet(variant);
+		const model = kind ? models.build(kind, entry.owner) : models.buildHidden(entry.owner);
 		entry.model = model;
 		entry.shown = kind;
+		entry.setId = models.id;
 		entry.cloth = (model.getObjectByName('cloth') as THREE.Mesh | undefined) ?? null;
 		entry.hover = model.getObjectByName('hover') ?? null;
 		entry.prop = model.getObjectByName('prop') ?? null;
 		entry.group.add(model);
 		const label = rankLabel(kind, kind ? 0.24 : 0.26);
-		label.position.set(0, (kind ? modelHeight(kind) : hiddenHeight()) + 0.2, 0);
+		label.position.set(0, (kind ? models.height(kind) : models.hiddenHeight()) + 0.2, 0);
 		entry.label = label;
 		entry.group.add(label);
 	}
@@ -352,6 +361,7 @@
 					seal: null,
 					sealKind: null,
 					shown: undefined,
+					setId: '',
 					start: target.clone(),
 					target: target.clone(),
 					travel: 1,
@@ -372,7 +382,7 @@
 
 			const shown = revealed || piece.owner === perspective;
 			const kind = shown ? piece.kind : null;
-			if (entry.shown !== kind) rebuild(entry, kind);
+			if (entry.shown !== kind || entry.setId !== getModelSet(variant).id) rebuild(entry, kind);
 			entry.model!.rotation.y = yawFor(kind, piece.owner);
 			entry.sealable = !shown;
 			setSeal(entry, shown ? null : (sealMap[piece.id] ?? null));
@@ -448,8 +458,8 @@
 		}
 
 		if (!still) {
-			if (waterTexture) waterTexture.offset.x = (clock * 0.05) % 1;
-			for (const item of cloths) rippleCloth(item.mesh, clock + item.phase, 0.05);
+			if (waterTexture) waterTexture.offset.x = (clock * 0.06) % 1;
+			if (foamTexture) foamTexture.offset.x = (clock * 0.14) % 1;
 			for (const entry of entries.values()) {
 				if (entry.cloth) rippleCloth(entry.cloth, clock + entry.id, 0.08);
 				if (entry.hover) entry.hover.position.y = 0.62 + Math.sin(clock * 2 + entry.id) * 0.04;
@@ -489,7 +499,7 @@
 		renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 		renderer.setClearColor(0x0e1319, 1);
 		renderer.shadowMap.enabled = true;
-		renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		renderer.shadowMap.type = THREE.PCFShadowMap;
 
 		scene = new THREE.Scene();
 		camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
@@ -529,8 +539,8 @@
 			clear(marksGroup);
 			clear(piecesGroup);
 			entries.clear();
-			for (const texture of boardTextures) texture.dispose();
 			waterTexture?.dispose();
+			foamTexture?.dispose();
 			ring.geometry.dispose();
 			(ring.material as THREE.Material).dispose();
 			disposeAll();
@@ -553,6 +563,7 @@
 		void seals;
 		void snap;
 		void perspective;
+		void variant;
 		syncPieces();
 	});
 
