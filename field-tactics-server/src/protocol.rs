@@ -1,7 +1,7 @@
 //! The wire types. docs/PROTOCOL.md is the authoritative description.
 
 use field_tactics_core::{
-    GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, RuleSet,
+    AnyRecord, AnyReport, AnyRules, AnyView, GameResult, PerPlayer, Player, Variant,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,7 +45,10 @@ pub struct RoomSummary {
     pub names: PerPlayer<Option<String>>,
     pub connected: PerPlayer<bool>,
     pub spectators: usize,
-    pub rules: RuleSet,
+    /// Which game the room plays. Fixed for the room's lifetime.
+    pub variant: Variant,
+    /// The rules of that game, as the core serializes them (no tag; see `variant`).
+    pub rules: AnyRules,
     pub timer_seconds: Option<u32>,
     pub rematch: PerPlayer<bool>,
     pub games: u32,
@@ -86,31 +89,31 @@ pub struct Deadline {
 }
 
 /// Frames sent to a connection. Borrowed so a view is serialized straight from
-/// the core's redacted `PlayerView` with no extra copy that could drift.
+/// the core's redacted `AnyView` with no extra copy that could drift.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage<'a> {
     Welcome {
         role: Role,
         room: &'a RoomSummary,
-        view: &'a PlayerView,
+        view: &'a AnyView,
         deadline: Option<Deadline>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        record: Option<&'a GameRecord>,
+        record: Option<&'a AnyRecord>,
     },
     Room {
         room: &'a RoomSummary,
     },
     View {
         game: u32,
-        view: &'a PlayerView,
-        report: Option<&'a MoveReport>,
+        view: &'a AnyView,
+        report: Option<&'a AnyReport>,
         deadline: Option<Deadline>,
     },
     GameOver {
         game: u32,
-        view: &'a PlayerView,
-        record: &'a GameRecord,
+        view: &'a AnyView,
+        record: &'a AnyRecord,
         result: &'a GameResult,
     },
     Error {
@@ -157,8 +160,10 @@ pub enum ClientMessage {
     Ping,
     Setup {
         action: SetupAction,
+        /// A piece type's wire name (`mine`, `st_marshal`, ...). The room's
+        /// variant decides whether the name exists.
         #[serde(default)]
-        kind: Option<PieceKind>,
+        kind: Option<String>,
         #[serde(default)]
         row: Option<i64>,
         #[serde(default)]
@@ -181,6 +186,9 @@ pub struct CreateRoomRequest {
     pub name: String,
     #[serde(default)]
     pub seat: Option<String>,
+    /// `field_tactics` (default) or `stratego`.
+    #[serde(default)]
+    pub variant: Option<String>,
     #[serde(default)]
     pub rules: Option<Value>,
     #[serde(default)]
@@ -230,10 +238,10 @@ mod tests {
             m,
             ClientMessage::Setup {
                 action: SetupAction::Place,
-                kind: Some(PieceKind::Mine),
+                kind: Some(ref kind),
                 row: Some(5),
                 col: Some(1)
-            }
+            } if kind == "mine"
         ));
         let m: ClientMessage = serde_json::from_str(
             r#"{"type":"move","from":{"row":5,"col":1},"to":{"row":4,"col":1},"extra":1}"#,
@@ -252,13 +260,25 @@ mod tests {
             r#"{"type":"nope"}"#,
             r#"{"type":"setup","action":"explode"}"#,
             r#"{"type":"move","from":"a","to":{"row":1,"col":1}}"#,
-            r#"{"type":"setup","action":"place","kind":"dragon","row":5,"col":1}"#,
+            r#"{"type":"setup","action":"place","kind":7,"row":5,"col":1}"#,
         ] {
             assert!(
                 serde_json::from_str::<ClientMessage>(text).is_err(),
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_kind_name_the_room_does_not_know_is_not_a_malformed_message() {
+        let m: ClientMessage = serde_json::from_str(
+            r#"{"type":"setup","action":"place","kind":"dragon","row":5,"col":1}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            m,
+            ClientMessage::Setup { kind: Some(ref kind), .. } if kind == "dragon"
+        ));
     }
 
     #[test]

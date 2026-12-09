@@ -356,6 +356,66 @@ pub async fn start_game(south: &mut Client, north: &mut Client) -> (Value, Value
     (south_view, north_view)
 }
 
+/// One legal random move by whoever is on turn, taken from that player's own
+/// `legal_moves`; then every connection reads the resulting view. Returns the
+/// new (south, north) views.
+async fn step(
+    south: &mut Client,
+    north: &mut Client,
+    watchers: &mut [&mut Client],
+    views: (Value, Value),
+    rng: &mut Rng,
+) -> (Value, Value) {
+    let (south_view, north_view) = views;
+    let turn = south_view["view"]["turn"].as_str().unwrap().to_string();
+    let mover_view = if turn == "south" {
+        &south_view
+    } else {
+        &north_view
+    };
+    let moves = mover_view["view"]["legal_moves"].as_array().unwrap();
+    assert!(!moves.is_empty(), "the player on turn has no legal moves");
+    let choice = moves[rng.below(moves.len())].clone();
+    let ply = south_view["view"]["ply"].as_u64().unwrap() + 1;
+    let mover = if turn == "south" {
+        &mut *south
+    } else {
+        &mut *north
+    };
+    mover
+        .send(json!({ "type": "move", "from": choice["from"], "to": choice["to"] }))
+        .await;
+
+    let at_ply = move |f: &Value| f["view"]["ply"].as_u64() == Some(ply);
+    let south_view = south.view_where("the next ply", at_ply).await;
+    let north_view = north.view_where("the next ply", at_ply).await;
+    for watcher in watchers.iter_mut() {
+        watcher.view_where("the next ply", at_ply).await;
+    }
+    (south_view, north_view)
+}
+
+/// Plays `plies` legal random moves of a game that must still be running
+/// afterwards. Returns the latest (south, north) views.
+pub async fn play_plies(
+    south: &mut Client,
+    north: &mut Client,
+    watchers: &mut [&mut Client],
+    first_views: (Value, Value),
+    rng: &mut Rng,
+    plies: usize,
+) -> (Value, Value) {
+    let mut views = first_views;
+    for _ in 0..plies {
+        views = step(south, north, watchers, views, rng).await;
+        assert!(
+            views.0["view"]["phase"] != "over",
+            "the game ended before {plies} plies"
+        );
+    }
+    views
+}
+
 /// Plays legal random moves, taken from each mover's own `legal_moves`, until
 /// the game ends. Every connection in `watchers` is read in step so its log is
 /// complete. Returns the `game_over` frame the south player received.
@@ -366,34 +426,10 @@ pub async fn play_out(
     first_views: (Value, Value),
     rng: &mut Rng,
 ) -> Value {
-    let (mut south_view, mut north_view) = first_views;
+    let mut views = first_views;
     for _ in 0..5000 {
-        let turn = south_view["view"]["turn"].as_str().unwrap().to_string();
-        let mover_view = if turn == "south" {
-            &south_view
-        } else {
-            &north_view
-        };
-        let moves = mover_view["view"]["legal_moves"].as_array().unwrap();
-        assert!(!moves.is_empty(), "the player on turn has no legal moves");
-        let choice = moves[rng.below(moves.len())].clone();
-        let ply = south_view["view"]["ply"].as_u64().unwrap() + 1;
-        let mover = if turn == "south" {
-            &mut *south
-        } else {
-            &mut *north
-        };
-        mover
-            .send(json!({ "type": "move", "from": choice["from"], "to": choice["to"] }))
-            .await;
-
-        let at_ply = move |f: &Value| f["view"]["ply"].as_u64() == Some(ply);
-        south_view = south.view_where("the next ply", at_ply).await;
-        north_view = north.view_where("the next ply", at_ply).await;
-        for watcher in watchers.iter_mut() {
-            watcher.view_where("the next ply", at_ply).await;
-        }
-        if south_view["view"]["phase"] == "over" {
+        views = step(south, north, watchers, views, rng).await;
+        if views.0["view"]["phase"] == "over" {
             let over = south.until("game_over").await;
             north.until("game_over").await;
             for watcher in watchers.iter_mut() {

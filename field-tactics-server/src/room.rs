@@ -1,4 +1,4 @@
-//! One room: two seats, spectators, one `Game`, its timers and everyone's
+//! One room: two seats, spectators, one game, its timers and everyone's
 //! connections.
 //!
 //! A room lives behind a `std::sync::Mutex` and never awaits while the lock
@@ -6,16 +6,17 @@
 //! `try_send`; a connection whose queue is full or closed is dropped from the
 //! room (its player may reconnect with the same token).
 //!
-//! Hidden information: this file is the only place that reads the `Game` for
-//! outgoing data, and it does so through `view_for` (the core's redacted view)
-//! and `record_if_over`. Nothing here may use the revealed view.
+//! Hidden information: this file is the only place that reads the `AnyGame`
+//! for outgoing data, and it does so through `view_for` (the core's redacted
+//! view) and `record_if_over`. Nothing here may use the revealed view. Both
+//! variants go through the same two functions, so one redaction path covers
+//! both.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use field_tactics_core::{
-    Game, GameError, GameRecord, Move, MoveReport, PerPlayer, Phase, PieceKind, Player, PlayerView,
-    Pos, RuleSet,
+    AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, GameError, PerPlayer, Phase, Player,
 };
 use rand::Rng;
 use serde_json::Value;
@@ -88,9 +89,13 @@ impl RoomError {
 
 impl From<GameError> for RoomError {
     fn from(error: GameError) -> RoomError {
-        let code = match serde_json::to_value(&error) {
-            Ok(Value::String(code)) => code,
-            _ => "invalid_layout".to_string(),
+        let code = match &error {
+            // Bad data from the client, not a rules decision.
+            GameError::OffBoard | GameError::UnknownPiece => "bad_input".to_string(),
+            _ => match serde_json::to_value(&error) {
+                Ok(Value::String(code)) => code,
+                _ => "invalid_layout".to_string(),
+            },
         };
         RoomError {
             code,
@@ -116,17 +121,24 @@ struct Member {
     absent_since: Instant,
 }
 
-/// The redacted view a participant may see. The only way a `PlayerView` is built.
-fn view_for(game: &Game, who: Who) -> PlayerView {
+/// The redacted view a participant may see. The only way an `AnyView` is built.
+fn view_for(game: &AnyGame, who: Who) -> AnyView {
     game.view(who.viewer())
 }
 
 /// The replayable record (both layouts), but only once the game is over.
-fn record_if_over(game: &Game) -> Option<GameRecord> {
+fn record_if_over(game: &AnyGame) -> Option<AnyRecord> {
     if game.phase() == Phase::Over {
         game.record()
     } else {
         None
+    }
+}
+
+fn new_game(rules: AnyRules, seed: u64) -> AnyGame {
+    match rules {
+        AnyRules::Ds(rules) => AnyGame::new_ds(rules, seed),
+        AnyRules::Stratego(rules) => AnyGame::new_stratego(rules, seed),
     }
 }
 
@@ -150,30 +162,27 @@ fn members<'a>(
         .chain(spectators.iter_mut().map(|m| (Who::Spectator(m.id), m)))
 }
 
-fn cell(row: i64, col: i64) -> Result<Pos, RoomError> {
-    let row = u8::try_from(row).ok();
-    let col = u8::try_from(col).ok();
-    row.zip(col)
-        .and_then(|(row, col)| Pos::new(row, col))
-        .ok_or_else(|| RoomError::bad_input("that cell is off the board"))
+/// A board coordinate as the core takes it. Anything that does not fit a byte
+/// becomes 255, which is off every board, so the core answers `OffBoard`.
+fn coord(value: i64) -> u8 {
+    u8::try_from(value).unwrap_or(u8::MAX)
 }
 
-fn optional_cell(row: Option<i64>, col: Option<i64>) -> Result<Pos, RoomError> {
+fn optional_cell(row: Option<i64>, col: Option<i64>) -> Result<(u8, u8), RoomError> {
     match (row, col) {
-        (Some(row), Some(col)) => cell(row, col),
+        (Some(row), Some(col)) => Ok((coord(row), coord(col))),
         _ => Err(RoomError::bad_input("this action needs row and col")),
     }
 }
 
-fn raw_cell(raw: RawCell) -> Result<Pos, RoomError> {
-    cell(raw.row, raw.col)
+fn raw_cell(raw: RawCell) -> (u8, u8) {
+    (coord(raw.row), coord(raw.col))
 }
 
 pub struct Room {
     code: String,
     cfg: Arc<Config>,
-    game: Game,
-    rules: RuleSet,
+    game: AnyGame,
     timer_seconds: Option<u32>,
     seats: PerPlayer<Option<Member>>,
     spectators: Vec<Member>,
@@ -194,7 +203,7 @@ impl Room {
     pub fn new(
         code: String,
         cfg: Arc<Config>,
-        rules: RuleSet,
+        rules: AnyRules,
         timer_seconds: Option<u32>,
         now: Instant,
     ) -> Room {
@@ -202,8 +211,7 @@ impl Room {
         let mut room = Room {
             code,
             cfg,
-            game: Game::new(rules, seed),
-            rules,
+            game: new_game(rules, seed),
             timer_seconds,
             seats: PerPlayer {
                 south: None,
@@ -260,7 +268,8 @@ impl Room {
                 north: live(&self.seats.north),
             },
             spectators: self.spectators.iter().filter(|m| m.conn.is_some()).count(),
-            rules: self.rules,
+            variant: self.game.variant(),
+            rules: self.game.rules(),
             timer_seconds: self.timer_seconds,
             rematch: self.rematch,
             games: self.games,
@@ -438,11 +447,7 @@ impl Room {
                 Ok(())
             }
             ClientMessage::Move { from, to } => {
-                let mv = Move {
-                    from: raw_cell(from)?,
-                    to: raw_cell(to)?,
-                };
-                let report = self.game.play(seat, mv)?;
+                let report = self.game.play_cells(seat, raw_cell(from), raw_cell(to))?;
                 self.last_activity = now;
                 self.after_action(before, now, Some(report));
                 Ok(())
@@ -461,18 +466,19 @@ impl Room {
         &mut self,
         seat: Player,
         action: SetupAction,
-        kind: Option<PieceKind>,
+        kind: Option<String>,
         row: Option<i64>,
         col: Option<i64>,
     ) -> Result<(), RoomError> {
         match action {
             SetupAction::Place => {
                 let kind = kind.ok_or_else(|| RoomError::bad_input("place needs a kind"))?;
-                self.game
-                    .setup_place(seat, kind, optional_cell(row, col)?)?;
+                let (row, col) = optional_cell(row, col)?;
+                self.game.setup_place(seat, &kind, row, col)?;
             }
             SetupAction::Remove => {
-                self.game.setup_remove(seat, optional_cell(row, col)?)?;
+                let (row, col) = optional_cell(row, col)?;
+                self.game.setup_remove(seat, row, col)?;
             }
             SetupAction::Clear => self.game.setup_clear(seat)?,
             SetupAction::RandomFill => self.game.setup_random_fill(seat)?,
@@ -489,7 +495,7 @@ impl Room {
         self.rematch[seat] = vote;
         self.last_activity = now;
         if self.rematch.south && self.rematch.north {
-            self.game = Game::new(self.rules, rand::rng().random::<u64>());
+            self.game = self.game.rematch(rand::rng().random::<u64>());
             self.games += 1;
             self.rematch = PerPlayer::default();
             self.turn_deadline = None;
@@ -501,7 +507,7 @@ impl Room {
     }
 
     /// Runs after every accepted game action: timers and the state frames.
-    fn after_action(&mut self, before: Phase, now: Instant, report: Option<MoveReport>) {
+    fn after_action(&mut self, before: Phase, now: Instant, report: Option<AnyReport>) {
         let after = self.game.phase();
         match after {
             Phase::Play => {
@@ -669,7 +675,7 @@ impl Room {
 
     /// One `view` frame per connection, each built from that connection's own
     /// redacted view, then `game_over` when the game just ended.
-    fn broadcast_state(&mut self, now: Instant, report: Option<MoveReport>, ended: bool) {
+    fn broadcast_state(&mut self, now: Instant, report: Option<AnyReport>, ended: bool) {
         let deadline = self.deadline(now);
         let game_no = self.games;
         let record = if ended {
@@ -720,6 +726,14 @@ mod tests {
 
     type Rx = mpsc::Receiver<Outgoing>;
 
+    fn ds() -> AnyRules {
+        AnyRules::Ds(field_tactics_core::RuleSet::default())
+    }
+
+    fn stratego() -> AnyRules {
+        AnyRules::Stratego(field_tactics_core::stratego::RuleSet::default())
+    }
+
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
     }
@@ -767,14 +781,12 @@ mod tests {
 
     /// Two players seated and connected, both still in setup.
     fn fixture_with(cfg: Config, timer: Option<u32>) -> Fixture {
+        fixture_for(ds(), cfg, timer)
+    }
+
+    fn fixture_for(rules: AnyRules, cfg: Config, timer: Option<u32>) -> Fixture {
         let t0 = Instant::now();
-        let mut room = Room::new(
-            "ABCDE".to_string(),
-            Arc::new(cfg),
-            RuleSet::default(),
-            timer,
-            t0,
-        );
+        let mut room = Room::new("ABCDE".to_string(), Arc::new(cfg), rules, timer, t0);
         let south_token = room.seat_creator(Player::South, "Sam", t0);
         let (seat, north_token) = room.join("Nora", t0).expect("second seat is free");
         assert_eq!(seat, Player::North);
@@ -830,7 +842,7 @@ mod tests {
         let mut room = Room::new(
             "ABCDE".to_string(),
             Arc::new(Config::default()),
-            RuleSet::default(),
+            ds(),
             None,
             t0,
         );
@@ -935,16 +947,17 @@ mod tests {
         let mut f = fixture(Some(30));
         f.start_play();
         let mover = f.room.game.turn();
-        let legal = f.room.game.view(Some(mover)).legal_moves;
-        let mv = *legal.first().expect("a fresh game has moves");
+        let legal = f.room.game.view(Some(mover)).legal_cells();
+        let ((from_row, from_col), (to_row, to_col)) =
+            *legal.first().expect("a fresh game has moves");
         let message = ClientMessage::Move {
             from: RawCell {
-                row: i64::from(mv.from.row()),
-                col: i64::from(mv.from.col()),
+                row: i64::from(from_row),
+                col: i64::from(from_col),
             },
             to: RawCell {
-                row: i64::from(mv.to.row()),
-                col: i64::from(mv.to.col()),
+                row: i64::from(to_row),
+                col: i64::from(to_col),
             },
         };
         let at = f.t0 + secs(20);
@@ -1026,7 +1039,7 @@ mod tests {
         let mut room = Room::new(
             "ABCDE".to_string(),
             Arc::new(Config::default()),
-            RuleSet::default(),
+            ds(),
             None,
             t0,
         );
@@ -1160,7 +1173,7 @@ mod tests {
     fn rooms_expire_when_unclaimed_idle_or_empty() {
         let t0 = Instant::now();
         let cfg = Arc::new(Config::default());
-        let new_room = || Room::new("ABCDE".into(), cfg.clone(), RuleSet::default(), None, t0);
+        let new_room = || Room::new("ABCDE".into(), cfg.clone(), ds(), None, t0);
 
         // Never connected to.
         let mut room = new_room();
@@ -1242,6 +1255,75 @@ mod tests {
         assert_eq!(
             f.room.handle(who, early_move, f.t0).unwrap_err().code,
             "wrong_phase"
+        );
+    }
+
+    fn place(kind: &str, row: i64, col: i64) -> ClientMessage {
+        ClientMessage::Setup {
+            action: SetupAction::Place,
+            kind: Some(kind.to_string()),
+            row: Some(row),
+            col: Some(col),
+        }
+    }
+
+    #[test]
+    fn a_piece_name_from_the_other_game_is_bad_input() {
+        let who = Who::Seat(Player::South);
+        let mut ds_room = fixture(None);
+        for kind in ["st_scout", "dragon", ""] {
+            let error = ds_room.room.handle(who, place(kind, 5, 0), ds_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{kind}");
+        }
+        let mut st_room = fixture_for(stratego(), Config::default(), None);
+        for kind in ["flag", "mine", "dragon"] {
+            let error = st_room.room.handle(who, place(kind, 6, 0), st_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{kind}");
+        }
+        // Off the 10x10 board (and a number that is not even a byte).
+        for (row, col) in [(10, 0), (6, 10), (-1, 0), (6, 100_000)] {
+            let error = st_room
+                .room
+                .handle(who, place("st_scout", row, col), st_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{row},{col}");
+        }
+        // A real piece on a real cell is fine.
+        st_room
+            .room
+            .handle(who, place("st_scout", 6, 0), st_room.t0)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_stratego_room_reports_its_variant_and_keeps_it_across_a_rematch() {
+        let mut f = fixture_for(stratego(), Config::default(), None);
+        let summary = f.room.summary(f.t0);
+        assert_eq!(summary.variant, field_tactics_core::Variant::Stratego);
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["variant"], "stratego");
+        assert!(json["rules"]["idle_plies_draw"].is_number());
+
+        f.start_play();
+        f.resign(Player::South);
+        drain(&mut f.south_rx);
+        drain(&mut f.north_rx);
+        for seat in Player::BOTH {
+            f.room
+                .handle(
+                    Who::Seat(seat),
+                    ClientMessage::Rematch { vote: Some(true) },
+                    f.t0,
+                )
+                .unwrap();
+        }
+        let frames = drain(&mut f.south_rx);
+        let view = frames.iter().find(|f| f["type"] == "view").unwrap();
+        assert_eq!(view["game"], 2);
+        assert_eq!(view["view"]["variant"], "stratego");
+        assert_eq!(view["view"]["phase"], "setup");
+        assert_eq!(
+            f.room.summary(f.t0).variant,
+            field_tactics_core::Variant::Stratego
         );
     }
 }

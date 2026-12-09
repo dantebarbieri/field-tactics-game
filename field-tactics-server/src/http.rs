@@ -9,7 +9,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use field_tactics_core::BuildInfo;
+use field_tactics_core::{BuildInfo, Variant};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -111,6 +111,7 @@ struct Meta {
     #[serde(flatten)]
     build: BuildInfo,
     online: bool,
+    variants: [Variant; 2],
     timer_options: Vec<u32>,
     limits: Limits,
 }
@@ -120,6 +121,7 @@ async fn meta(State(state): State<Shared>) -> Json<Meta> {
     Json(Meta {
         build: field_tactics_core::build_info(),
         online: true,
+        variants: Variant::ALL,
         timer_options: c.timer_options.clone(),
         limits: Limits {
             room_code_len: CODE_LEN,

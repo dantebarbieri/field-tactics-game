@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use field_tactics_core::{Player, RuleSet};
+use field_tactics_core::stratego::RuleSet as StrategoRules;
+use field_tactics_core::{AnyRules, Player, RuleSet, Variant};
 use rand::Rng;
 use serde_json::Value;
 
@@ -150,17 +151,13 @@ impl AppState {
                 ));
             }
         };
-        let rules = match req.rules {
-            None | Some(Value::Null) => RuleSet::default(),
-            Some(value) => serde_json::from_value::<RuleSet>(value)
-                .map_err(|e| ApiError::bad_request("bad_rules", format!("invalid rules: {e}")))?,
+        let variant = match req.variant.as_deref() {
+            None => Variant::FieldTactics,
+            Some(name) => Variant::from_name(name).ok_or_else(|| {
+                ApiError::bad_request("bad_input", "variant must be field_tactics or stratego")
+            })?,
         };
-        if rules.idle_plies_draw == Some(0) {
-            return Err(ApiError::bad_request(
-                "bad_rules",
-                "idle_plies_draw must be at least 1 or null",
-            ));
-        }
+        let rules = parse_rules(variant, req.rules)?;
         if req
             .timer_seconds
             .is_some_and(|secs| !self.config.timer_options.contains(&secs))
@@ -309,6 +306,38 @@ impl AppState {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+/// The rules for a new room. Absent or null means the variant's defaults;
+/// fields the variant does not know are ignored, missing ones take defaults.
+fn parse_rules(variant: Variant, value: Option<Value>) -> Result<AnyRules, ApiError> {
+    let bad =
+        |e: serde_json::Error| ApiError::bad_request("bad_rules", format!("invalid rules: {e}"));
+    let (rules, idle_plies_draw) = match (variant, value) {
+        (Variant::FieldTactics, None | Some(Value::Null)) => {
+            let rules = RuleSet::default();
+            (AnyRules::Ds(rules), rules.idle_plies_draw)
+        }
+        (Variant::FieldTactics, Some(value)) => {
+            let rules = serde_json::from_value::<RuleSet>(value).map_err(bad)?;
+            (AnyRules::Ds(rules), rules.idle_plies_draw)
+        }
+        (Variant::Stratego, None | Some(Value::Null)) => {
+            let rules = StrategoRules::default();
+            (AnyRules::Stratego(rules), rules.idle_plies_draw)
+        }
+        (Variant::Stratego, Some(value)) => {
+            let rules = serde_json::from_value::<StrategoRules>(value).map_err(bad)?;
+            (AnyRules::Stratego(rules), rules.idle_plies_draw)
+        }
+    };
+    if idle_plies_draw == Some(0) {
+        return Err(ApiError::bad_request(
+            "bad_rules",
+            "idle_plies_draw must be at least 1 or null",
+        ));
+    }
+    Ok(rules)
 }
 
 fn room_not_found() -> ApiError {

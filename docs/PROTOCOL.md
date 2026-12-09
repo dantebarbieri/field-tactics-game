@@ -1,9 +1,14 @@
 # Field Tactics online protocol
 
 This is the contract between the browser client and `field-tactics-server`.
-The server is authoritative: it owns the `Game`, validates every action with
+The server is authoritative: it owns the game, validates every action with
 the rules core and tells each connection only what that connection may know.
 Clients never compute game state; they render the `view` they are given.
+
+A room plays one of two games, fixed when it is created: Field Tactics (the
+original, `variant: "field_tactics"`, the default) or classic Stratego
+(`variant: "stratego"`). Both use the same messages; only the piece names, the
+board and the rules object differ. See [Variants](#variants).
 
 Everything is JSON. REST lives under `/api` on the same origin as the site
 (nginx proxies `/api/` to the backend, WebSockets included). All game types
@@ -12,7 +17,8 @@ are exactly the JSON the WASM session already produces; the TypeScript
 mirrors live in `frontend/src/lib/engine/types.ts` and are imported below.
 
 Contents: [Types](#types) - [REST](#rest) - [WebSocket](#websocket) -
-[Semantics](#semantics) - [Errors and close codes](#errors-and-close-codes) -
+[Semantics](#semantics) - [Variants](#variants) -
+[Errors and close codes](#errors-and-close-codes) -
 [Limits](#limits) - [Hidden information](#hidden-information) -
 [Example exchange](#example-exchange) - [Client notes](#client-notes)
 
@@ -20,14 +26,17 @@ Contents: [Types](#types) - [REST](#rest) - [WebSocket](#websocket) -
 
 ```ts
 import type {
+	Variant, // 'field_tactics' | 'stratego'
 	Player, // 'south' | 'north'
-	Pos, // { row: 0..7, col: 0..5 }
+	Pos, // { row, col }: 8 rows x 6 cols (Field Tactics) or 10 x 10 (Stratego)
 	Move, // { from: Pos, to: Pos }
-	PieceKind, // 'general' | ... | 'mine' | 'flag' (the Regiment)
-	RuleSet,
-	PlayerView,
-	MoveReport,
-	GameRecord,
+	PieceKind, // DsKind ('general' | ... | 'mine' | 'flag') | StKind ('st_marshal' | ... | 'st_flag')
+	RuleSet, // Field Tactics rules
+	StrategoRuleSet, // { idle_plies_draw: number | null }
+	AnyRuleSet, // RuleSet | StrategoRuleSet
+	PlayerView, // carries `variant`
+	MoveReport, // Stratego reports also carry `revealed`
+	GameRecord, // carries `variant`
 	GameResult
 } from '$lib/engine/types';
 
@@ -42,6 +51,8 @@ export type SeatChoice = Player | 'random';
 /** Public facts about a room. Safe to show to anyone who has the code. Never holds tokens. */
 export interface RoomSummary {
 	code: string; // 5 characters, upper case
+	/** Which game the room plays. Fixed at creation; a rematch keeps it. */
+	variant: Variant;
 	phase: RoomPhase;
 	/** `null` while the seat is empty. Plain text: never render as HTML. */
 	names: { south: string | null; north: string | null };
@@ -49,8 +60,12 @@ export interface RoomSummary {
 	connected: { south: boolean; north: boolean };
 	/** Spectators with a live socket. */
 	spectators: number;
-	/** Rules the room was created with. They never change; a rematch reuses them. */
-	rules: RuleSet;
+	/**
+	 * Rules the room was created with, complete (defaults filled in): a
+	 * `RuleSet` for 'field_tactics', a `StrategoRuleSet` for 'stratego'. They
+	 * never change; a rematch reuses them. Read `variant` to tell which.
+	 */
+	rules: AnyRuleSet;
 	/** Per-turn time limit in seconds, or `null` for no timer. */
 	timer_seconds: number | null;
 	/** Rematch votes for the finished game. All false outside `over`. */
@@ -95,6 +110,8 @@ export interface Meta {
 	version: string;
 	rules_status: 'confirmed' | 'unconfirmed';
 	online: true; // lets a static client detect an online-capable backend
+	/** The games a room can play: the allowed values of `CreateRoomRequest.variant`. */
+	variants: Variant[]; // ['field_tactics', 'stratego']
 	/** Allowed values for `timer_seconds` when creating a room. */
 	timer_options: number[]; // [30, 60, 120, 300]
 	limits: {
@@ -122,7 +139,13 @@ export interface Meta {
 export interface CreateRoomRequest {
 	name: string;
 	seat?: SeatChoice; // default 'random'
-	rules?: Partial<RuleSet>; // missing fields take the DS defaults
+	/** Which game to play; absent = 'field_tactics'. Anything else is `400 bad_input`. */
+	variant?: Variant;
+	/**
+	 * Missing fields take the chosen variant's defaults; fields that variant
+	 * does not have are ignored. Parsed per `variant`.
+	 */
+	rules?: Partial<AnyRuleSet>;
 	timer_seconds?: number | null; // null/absent = no timer; else one of Meta.timer_options
 }
 export interface CreateRoomResponse {
@@ -133,8 +156,10 @@ export interface CreateRoomResponse {
 }
 ```
 
-`201` on success. Errors: `400 bad_request` (not JSON / wrong field types),
-`400 bad_rules` (`rules` is invalid), `400 bad_timer` (not in `timer_options`),
+`201` on success. Errors: `400 bad_request` (not JSON / wrong field types, for
+example a `variant` that is not a string), `400 bad_input` (`variant` is a
+string but not one of `Meta.variants`), `400 bad_rules` (`rules` is invalid for
+that variant), `400 bad_timer` (not in `timer_options`),
 `400 bad_seat`, `503 server_full` (room limit reached).
 
 ### `POST /api/rooms/{code}/join` - take the empty seat
@@ -193,7 +218,8 @@ are handled by the browser and the server and never reach your code.
 
 ```ts
 export type SetupAction =
-	| { type: 'setup'; action: 'place'; kind: PieceKind; row: number; col: number }
+	/** `kind` is the wire name of a piece of the room's own game (see Variants); the server parses it. */
+	| { type: 'setup'; action: 'place'; kind: string; row: number; col: number }
 	| { type: 'setup'; action: 'remove'; row: number; col: number }
 	| { type: 'setup'; action: 'clear' }
 	| { type: 'setup'; action: 'random_fill' } // fills every empty cell of your half
@@ -213,9 +239,13 @@ export type ClientMessage =
   spectator gets `not_a_player`. `ping` is allowed for everyone.
 - Setup changes need the setup phase. Placing or clearing while ready fails with
   `already_ready`; send `unready` first. When both players are ready the server
-  starts the game (random first player) on its own.
+  starts the game on its own (Field Tactics: random first player; Stratego:
+  South, the red army, always moves first).
 - `move` is checked against the rules core; use the `legal_moves` in your last
   `view` to offer only legal ones.
+- Cells are sent as plain numbers and checked by the room's game: a row or
+  column outside its board (including negative or huge numbers) is `bad_input`,
+  never a disconnect.
 - Every accepted action produces a new `view` for every connection. A rejected
   action produces one `error` to the sender only and changes nothing.
 
@@ -228,10 +258,10 @@ export type ServerMessage =
 			type: 'welcome';
 			role: Role;
 			room: RoomSummary;
-			view: PlayerView; // this connection's own redacted view
+			view: PlayerView; // this connection's own redacted view (`view.variant` = the room's variant)
 			deadline: Deadline | null;
 			/** Only when the game is already over: the replayable record. */
-			record?: GameRecord;
+			record?: GameRecord; // has `variant`
 	  }
 	/** Room facts changed: seats, names, presence, spectator count, votes, phase. */
 	| { type: 'room'; room: RoomSummary }
@@ -304,8 +334,9 @@ is simply removed after `room_empty_secs`.
 
 **Rematch.** After `game_over`, each seat holder may send `rematch`. When both
 have voted the server starts a fresh game in the same room: same seats, same
-rules and timer, new random seed and first player. Spectators cannot vote.
-Votes are visible to everyone in `room.rematch`.
+variant, rules and timer, and a new random seed (Field Tactics also draws a new
+random first player; Stratego always lets South move first). Spectators cannot
+vote. Votes are visible to everyone in `room.rematch`.
 
 **Spectators.** Read only; they get the redacted spectator view (no setup
 layouts, no hidden piece types) and `viewer: null`. They may join at any time,
@@ -329,6 +360,82 @@ probe; it does not count as room activity.
 collapsed, and the result is cut to `limits.max_name_chars` characters. An empty
 name becomes `Player` (seats) or `Spectator`. Treat names as plain text.
 
+## Variants
+
+A room plays exactly one game, chosen by `CreateRoomRequest.variant` when it is
+created and reported as `RoomSummary.variant` (and as `variant` inside every
+`view`, `PlayerView` and `GameRecord`, so a view can be rendered without the
+room summary). It never changes, and a rematch keeps it. Absent `variant` means
+`field_tactics`, so a client that predates the field keeps working. Everything
+else in this document (frames, setup flow, timer, reconnect, spectators,
+redaction) is the same for both games.
+
+| | `field_tactics` (default) | `stratego` (classic, 1999 rules) |
+|-|---------------------------|----------------------------------|
+| Board | 8 rows x 6 columns, river with two bridges | 10 x 10 with two 2x2 lakes (rows 4-5, columns 2-3 and 6-7); lake squares are on the grid but nothing may enter them |
+| Pieces a side | 23 | 40 (`view.setup.yours.pool` lists what is left to place) |
+| Setup half | South rows 4-7, North rows 0-3 | South rows 6-9, North rows 0-3 |
+| First mover | random each game | South (the red army) |
+| Piece names | `general`, `lt_general`, ..., `mine`, `flag` | `st_marshal`, `st_general`, `st_colonel`, `st_major`, `st_captain`, `st_lieutenant`, `st_sergeant`, `st_miner`, `st_scout`, `st_spy`, `st_bomb`, `st_flag` |
+| `rules` | `RuleSet` | `StrategoRuleSet = { idle_plies_draw: number \| null }` |
+| `MoveReport` | no piece names | adds `revealed` (below) |
+| Extra view fields | `your_flag`, `rules.captured_enemy_visible` | `repeat_banned` (moves barred by the three-in-a-row rule) |
+| End reasons | `headquarters_entered`, `no_pieces`, `no_moves`, `idle_limit`, `mutual_annihilation`, `resigned`, `timeout` | `flag_captured`, `no_moves`, `idle_limit`, `resigned`, `timeout` |
+
+**Rules.** `rules` in a create request is read by the room's variant; missing
+fields take that variant's defaults and fields it does not have are ignored
+(so Field Tactics options sent to a Stratego room are dropped, not an error).
+The summary always echoes the complete rules in force. Stratego has one option:
+`idle_plies_draw`, the number of plies without a fight after which the game is a
+draw (default 400, `null` switches it off, `0` is `400 bad_rules`).
+
+**Piece names.** A `setup` `place` carries the piece as a plain string. The room
+parses it as one of *its own* game's names, so a Field Tactics name in a
+Stratego room (`flag`, `spy`, ...) and a Stratego name in a Field Tactics room
+(`st_scout`) are both refused, exactly like a name that exists nowhere
+(`dragon`, an empty string, different capitalisation): `error` with code
+`bad_input` and a short message; nothing changes and the socket stays open. An
+unknown name is no longer a malformed message (`bad_message`), because the
+protocol layer does not know which names a room allows.
+
+**Board checks.** Rows and columns are accepted as any JSON integer; the room's
+game decides whether the cell exists on its board. Off the board (row 8 in Field
+Tactics, row 10 in Stratego, a negative number, a number that does not fit a
+byte) is `bad_input`. A cell on the board but not in your half is
+`outside_your_half`; lake squares are in nobody's half, so placing there is
+`outside_your_half` too, and moving into one is `illegal_move`.
+
+**Stratego `MoveReport.revealed`.** In Stratego a fight shows both pieces' types
+to everyone, and a Scout that moves more than one square shows its own:
+
+```ts
+export interface RevealedPiece {
+	id: number;
+	owner: Player;
+	kind: StKind; // always a name, never null
+}
+// MoveReport (Stratego): { mover, piece_id, from, to, combat, revealed: RevealedPiece[] }
+```
+
+`revealed` is `[]` for a quiet move and holds at most the two pieces that took
+part in the move (the attacker and, in a fight, the defender). It is **public**:
+both players and every spectator receive the same list, in `report`,
+`view.last_move` and `view.prior_move`, and it is the only place a Stratego
+piece's type appears before the game ends besides your own pieces and your own
+setup. The piece is hidden again afterwards (it is `kind: null` on the board
+from the other side's point of view) and `id` stays the same, so a client may
+remember what it was told. Field Tactics reports never carry `revealed` or any
+`kind`.
+
+Captured pieces: Field Tactics shows them face-up unless
+`rules.captured_enemy_visible` is off; Stratego has no such option and the
+banks are always face-up.
+
+**Records.** `game_over.record` (and `welcome.record`) is the variant's
+`GameRecord`: `{ variant, rules, first, layouts, actions }`. Parse it by
+`variant` (a record without one is Field Tactics). Stratego layouts hold 40
+entries a side.
+
 ## Errors and close codes
 
 An `error` frame never closes the socket by itself; only the cases marked
@@ -337,7 +444,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | Code | Where | Meaning |
 |------|-------|---------|
 | `bad_message` | WS | Not valid JSON, unknown `type`/`action`, or a wrong field type. The fifth one on a connection closes it (`4400`, without another `error`). A binary frame is fatal at once (`1003`). |
-| `bad_input` | WS | Well-formed but unusable: off-board cell, missing `kind`/`row`/`col`. |
+| `bad_input` | WS | Well-formed but unusable: a cell off the board (this includes negative or huge numbers), a piece name the room's game does not have (including the other game's names), missing `kind`/`row`/`col`. The `message` says which. |
 | `too_large` | WS, fatal | Text frame over `max_message_bytes` (close `1009`). A frame far over the limit (4x, at least 1 KiB) is dropped by the transport with no `error` first. |
 | `rate_limited` | WS | Message dropped: over the rate limit. 50 dropped messages in a row are fatal (`1008`); any accepted message resets the count. |
 | `not_a_player` | WS | A spectator tried a player action. |
@@ -345,8 +452,9 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `room_not_found` | WS, fatal | No such room (close `4404`). |
 | `room_expired` | WS, fatal | The room was removed while connected (close `4404`). |
 | `server_full` | WS, fatal | Connection limit reached (close `4503`). |
-| core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `immovable_on_bridge_front`, `needs_mobile_piece`, `setup_incomplete`, `no_piece_there`, `not_your_piece`, `illegal_move`, `invalid_layout` (the same `EngineErrorCode`s as the WASM session). |
+| core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
+| `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
 | `room_not_found` | REST 404 | |
 | `room_full`, `spectators_full` | REST 409 | |
 | `server_full` | REST 503 | Room limit reached. |
@@ -390,14 +498,20 @@ Defaults; the operator can change them with `FIELD_TACTICS_*` variables (see
 
 ## Hidden information
 
-Every game-state frame is built only from `Game::view(Some(seat))` for a
-player and `Game::view(None)` for a spectator. The server never builds a
-frame from the revealed view or the record while a game is running.
+Every game-state frame is built only from `AnyGame::view(Some(seat))` for a
+player and `AnyGame::view(None)` for a spectator (the same redaction rules for
+both variants). The server never builds a frame from the revealed view or the
+record while a game is running.
 
 - Until `phase` is `over`, an enemy piece's `kind` is `null` in every frame to
   a player and to a spectator. Captured pieces are face-up in the capture banks
   by default (`rules.captured_enemy_visible`); when that rule is off, the
-  other side's and every spectator's banks stay `null` as well.
+  other side's and every spectator's banks stay `null` as well. Stratego banks
+  are always face-up.
+- **Stratego exception, by design:** `MoveReport.revealed` names the pieces a
+  fight (or a Scout's long move) made public. It is the same for both players
+  and spectators and appears in `report`, `view.last_move` and
+  `view.prior_move`. Nothing else names an enemy piece's type.
 - `view.setup.yours` (a player's placements and remaining pool) appears only for
   that player; the opponent sees `placed` counts and `ready` flags, and a
   spectator never sees `yours`.
@@ -405,8 +519,8 @@ frame from the revealed view or the record while a game is running.
   in `game_over`, and in `welcome` for a connection made after the game ended.
 - Tokens, seeds and piece-id assignment inputs are never sent. A token is only
   ever returned by the REST call that issued it.
-- The integration tests play a full game and assert all of this on every frame
-  each seat and a spectator receive.
+- The integration tests play full games of both variants and assert all of this
+  on every frame each seat and a spectator receive.
 
 ## Example exchange
 
@@ -457,8 +571,40 @@ Bob   -> {"type":"rematch"}      both <- {"type":"view","game":2,"view":{"phase"
                                  both <- {"type":"room","room":{... "games":2,"phase":"setup","rematch":{...false} ...}}
 ```
 
+### The same flow in a Stratego room
+
+```text
+POST /api/rooms   {"name":"Alice","seat":"north","variant":"stratego","rules":{"idle_plies_draw":200}}
+ -> 201 {"code":"M3PZT","token":"...","seat":"north","room":{"code":"M3PZT","variant":"stratego",
+         "rules":{"idle_plies_draw":200},"phase":"waiting",...}}
+
+Alice -> {"type":"setup","action":"place","kind":"st_scout","row":2,"col":0}      accepted: a view with the placement
+Alice -> {"type":"setup","action":"place","kind":"flag","row":2,"col":1}
+Alice <- {"type":"error","code":"bad_input","message":"there is no such piece type in this game"}
+Alice -> {"type":"setup","action":"place","kind":"st_scout","row":10,"col":0}
+Alice <- {"type":"error","code":"bad_input","message":"that cell is off the board"}
+
+(both ready) both <- {"type":"view","game":1,"view":{"variant":"stratego","phase":"play","turn":"south",
+                      "pieces":[...80 entries; the enemy ones have "kind":null...]},"report":null,"deadline":null}
+
+South -> {"type":"move","from":{"row":6,"col":4},"to":{"row":5,"col":4}}
+both  <- {"type":"view","game":1,"view":{...},"report":{"mover":"south","piece_id":17,"from":{...},"to":{...},
+          "combat":null,"revealed":[]},"deadline":null}
+
+(later, a fight) both players and spectators <- "report":{"mover":"north","piece_id":61,...,
+          "combat":{"attacker":{"id":61,"owner":"north"},"defender":{"id":9,"owner":"south"},"outcome":"defender_wins"},
+          "revealed":[{"id":61,"owner":"north","kind":"st_captain"},{"id":9,"owner":"south","kind":"st_major"}]}
+
+(game ends) both <- {"type":"game_over","game":1,"view":{"variant":"stratego","phase":"over",...every kind shown...},
+                     "record":{"variant":"stratego","rules":{...},"first":"south","layouts":{...},"actions":[...]},
+                     "result":{"winner":"south","reason":"flag_captured"}}
+```
+
 ## Client notes
 
+- Branch on `room.variant` (or `view.variant`) for the board size, piece names
+  and rules; the transport is identical. Offer only the variant's piece names in
+  setup: the server rejects any other with `bad_input`.
 - Keep `{ code, token, seat }` in storage; on page load, `GET /api/rooms/{code}`
   (404 means forget it) and open the WebSocket with the saved token.
 - Drive the UI from `view` / `game_over`; use `room` for names, presence,
@@ -466,5 +612,9 @@ Bob   -> {"type":"rematch"}      both <- {"type":"view","game":2,"view":{"phase"
   your own actions: wait for the `view`.
 - Show the capture banks from `view.captured` as given; the server already
   hides them when the rule says so.
+- In Stratego, `revealed` entries are public facts: a client may remember "piece
+  id N of owner O is kind K" for the rest of the game, since piece ids never
+  change. The server only repeats them for the two most recent moves
+  (`last_move`, `prior_move`), so keep what you are told.
 - Seals and any other private notes are client-only and are never sent.
 - Pings are optional; if you send them, every 25 s is plenty.
