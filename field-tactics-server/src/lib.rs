@@ -1,44 +1,35 @@
-use axum::{Json, Router, routing::get};
-use serde_json::{Value, json};
-use tower_http::{
-    compression::CompressionLayer,
-    cors::{Any, CorsLayer},
-};
+//! Field Tactics online server: REST for rooms, one WebSocket per participant.
+//!
+//! docs/PROTOCOL.md describes the wire format; docs/DEPLOYMENT.md the
+//! operational contract.
 
-#[derive(Debug, Clone, Default)]
-pub struct Config {
-    /// Empty = no CORS headers, "*" = any origin, otherwise one exact origin.
-    pub cors_origin: String,
-}
+pub mod config;
+pub mod http;
+pub mod protocol;
+pub mod room;
+pub mod state;
+pub mod util;
+pub mod ws;
 
+use std::sync::Arc;
+
+use axum::Router;
+
+pub use config::Config;
+pub use state::AppState;
+
+/// Builds the application. Needs a running tokio runtime: it starts the
+/// background task that enforces turn timers and expires idle rooms.
 pub fn app(config: &Config) -> Router {
-    let mut router = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/meta", get(meta))
-        .layer(CompressionLayer::new());
-
-    match config.cors_origin.as_str() {
-        "" => {}
-        "*" => router = router.layer(CorsLayer::new().allow_origin(Any).allow_methods(Any)),
-        origin => {
-            if let Ok(value) = origin.parse() {
-                router = router.layer(
-                    CorsLayer::new()
-                        .allow_origin(tower_http::cors::AllowOrigin::exact(value))
-                        .allow_methods(Any),
-                );
-            }
-        }
-    }
-    router
+    app_with_state(config).0
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-async fn meta() -> Json<field_tactics_core::BuildInfo> {
-    Json(field_tactics_core::build_info())
+/// Like [`app`], and also hands back the shared state (for graceful shutdown
+/// and for tests that want to look inside).
+pub fn app_with_state(config: &Config) -> (Router, Arc<AppState>) {
+    let state = AppState::new(config);
+    state.spawn_janitor();
+    (http::router(state.clone(), config), state)
 }
 
 #[cfg(test)]
@@ -46,6 +37,7 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
+    use serde_json::Value;
     use tower::ServiceExt;
 
     async fn get_json(router: Router, path: &str) -> (u16, Value) {
@@ -69,15 +61,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn meta_reports_confirmed_rules() {
+    async fn meta_reports_confirmed_rules_and_limits() {
         let (status, body) = get_json(app(&Config::default()), "/api/meta").await;
         assert_eq!(status, 200);
         assert_eq!(body["rules_status"], "confirmed");
+        assert_eq!(body["online"], true);
+        assert_eq!(body["timer_options"], serde_json::json!([30, 60, 120, 300]));
+        assert_eq!(body["limits"]["room_code_len"], 5);
+        assert_eq!(body["limits"]["max_message_bytes"], 4096);
     }
 
     #[tokio::test]
-    async fn unknown_route_is_404() {
-        let (status, _) = get_json(app(&Config::default()), "/api/nope").await;
+    async fn unknown_route_is_a_json_404() {
+        let (status, body) = get_json(app(&Config::default()), "/api/nope").await;
         assert_eq!(status, 404);
+        assert_eq!(body["code"], "not_found");
+    }
+
+    #[tokio::test]
+    async fn unknown_room_is_404_and_bad_code_too() {
+        let (status, body) = get_json(app(&Config::default()), "/api/rooms/ABCDE").await;
+        assert_eq!(status, 404);
+        assert_eq!(body["code"], "room_not_found");
+        let (status, _) = get_json(app(&Config::default()), "/api/rooms/!!").await;
+        assert_eq!(status, 404);
+    }
+
+    /// The revealed view shows both armies; only a finished game may use it,
+    /// and the core already returns it from the ordinary view at that point.
+    /// So the server must never call it at all.
+    #[test]
+    fn server_never_asks_for_the_revealed_view() {
+        let needle = concat!("view_", "revealed");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(needle), "{} uses {needle}", path.display());
+        }
     }
 }

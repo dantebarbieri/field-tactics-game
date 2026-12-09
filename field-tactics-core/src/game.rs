@@ -206,7 +206,9 @@ impl fmt::Display for GameError {
             GameError::OutsideYourHalf => "pieces can only be placed in your own half",
             GameError::CellOccupied => "that cell already holds a piece",
             GameError::PoolEmpty => "you have no more pieces of that type to place",
-            GameError::ImmovableOnBridgeFront => "Mines and the Regiment cannot start beside a bridge",
+            GameError::ImmovableOnBridgeFront => {
+                "Mines and the Regiment cannot start beside a bridge"
+            }
             GameError::NeedsMobilePiece => "keep a movable piece for each cell beside a bridge",
             GameError::SetupIncomplete => "place every piece before getting ready",
             GameError::NoPieceThere => "there is no piece there",
