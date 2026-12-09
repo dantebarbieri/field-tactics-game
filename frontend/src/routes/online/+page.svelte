@@ -1,0 +1,802 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { onDestroy, onMount } from 'svelte';
+	import GamePicker from '$lib/components/GamePicker.svelte';
+	import GameScreen from '$lib/components/GameScreen.svelte';
+	import Modal from '$lib/components/Modal.svelte';
+	import { type LateralMovement, type Player, type Variant } from '$lib/engine/types';
+	import { loadEngine } from '$lib/engine/wasm';
+	import { gameChoice } from '$lib/game.svelte';
+	import { gameInfo } from '$lib/games';
+	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, spectateRoom } from '$lib/online/api';
+	import { formatClock, inviteLink, parseInvite, timerLabel, type Entered, type Role, type ServerMeta } from '$lib/online/protocol';
+	import { presence, rematchOffer, remaining, shortTimer } from '$lib/online/room';
+	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '$lib/online/saved';
+	import { OnlineSession } from '$lib/online/session.svelte';
+
+	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
+	const invited = parseInvite(params.get('code') ?? '');
+	const DEFAULT_TIMERS = [30, 60, 120, 300];
+
+	let name = $state(loadName());
+	let game = $state<Variant>(gameChoice.variant);
+	let lateral = $state<LateralMovement>('one_space');
+	let timer = $state<number | null>(null);
+	let joinText = $state(invited ?? '');
+	let spectate = $state(false);
+	let saved = $state<SavedRoom | null>(loadSaved());
+	let meta = $state<ServerMeta | null>(null);
+	let metaFailed = $state(false);
+	let session = $state.raw<OnlineSession | null>(null);
+	let busy = $state(false);
+	let failure = $state<string | null>(null);
+	let roomFull = $state(false);
+	let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine);
+	let confirmLeave = $state(false);
+	let copied = $state<'code' | 'link' | null>(null);
+	let copyFailed = $state(false);
+	let tick = $state(typeof performance === 'undefined' ? 0 : performance.now());
+	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const maxName = $derived(meta?.limits.max_name_chars ?? 24);
+	const timers = $derived<(number | null)[]>([null, ...(meta?.timer_options ?? DEFAULT_TIMERS)]);
+	const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+	const room = $derived(session?.room ?? null);
+	const viewer = $derived(session?.viewer ?? null);
+	const names = $derived(session?.names ?? { south: 'Opponent', north: 'Opponent' });
+	const spectating = $derived(session?.spectating ?? false);
+	const gameOver = $derived(session?.hasView ? session.view.phase === 'over' : false);
+	const inviting = $derived(!!session && !spectating && !session.opponentJoined && !gameOver);
+	const connection = $derived(session?.connection ?? 'connecting');
+	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
+	const link = $derived(session ? inviteLink(location.origin, session.code) : '');
+	const roomGame = $derived(gameInfo(room?.variant ?? 'field_tactics'));
+	const absent = $derived.by(() => {
+		const away = session?.abandon;
+		if (!away || away.player === viewer) return null;
+		return { name: names[away.player], left: formatClock(remaining(away.endsAt, tick)) };
+	});
+
+	const statusText = $derived.by(() => {
+		if (!session) return null;
+		if (connection === 'closed') return 'Disconnected';
+		if (connection !== 'live') return 'Reconnecting…';
+		if (inviting && session.view.phase === 'setup' && session.view.setup?.ready[viewer ?? 'south']) {
+			return 'Ready. Waiting for your opponent to join';
+		}
+		return null;
+	});
+
+	function message(error: unknown): string {
+		return error instanceof ApiError ? error.message : 'Something went wrong. Try again.';
+	}
+
+	function openSession(entry: SavedRoom) {
+		session?.dispose();
+		session = new OnlineSession({
+			code: entry.code,
+			token: entry.token,
+			role: entry.role,
+			onForget: () => {
+				forgetRoom();
+				saved = null;
+			}
+		});
+	}
+
+	function enter(entered: Entered, role: Role) {
+		const entry = { code: entered.code, token: entered.token, role, name: name.trim() };
+		saveRoom(entry);
+		saveName(entry.name);
+		saved = entry;
+		openSession(entry);
+	}
+
+	function cleanName(): string | null {
+		const trimmed = name.trim();
+		if (trimmed === '') {
+			failure = 'Enter a name so your opponent knows who they are playing.';
+			return null;
+		}
+		return trimmed;
+	}
+
+	async function create() {
+		if (busy) return;
+		failure = null;
+		roomFull = false;
+		const who = cleanName();
+		if (!who) return;
+		busy = true;
+		try {
+			const entered = await createRoom({
+				name: who,
+				seat: 'random',
+				variant: game,
+				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
+				rules: game === 'field_tactics' ? { lateral_movement: lateral } : undefined,
+				timerSeconds: timer
+			});
+			enter(entered, entered.seat ?? 'south');
+		} catch (error) {
+			failure = message(error);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function join(watch = spectate) {
+		if (busy) return;
+		failure = null;
+		roomFull = false;
+		const code = parseInvite(joinText);
+		if (!code) {
+			failure = 'Enter the 5-character room code, or paste the invitation link.';
+			return;
+		}
+		const who = cleanName();
+		if (!who) return;
+		busy = true;
+		try {
+			if (watch) {
+				enter(await spectateRoom(code, who), 'spectator');
+			} else {
+				const entered = await joinRoom(code, who);
+				enter(entered, entered.seat ?? 'north');
+			}
+		} catch (error) {
+			failure = message(error);
+			roomFull = error instanceof ApiError && error.code === 'room_full';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function resume() {
+		if (!saved || busy) return;
+		busy = true;
+		failure = null;
+		try {
+			await lookUpRoom(saved.code);
+			openSession(saved);
+		} catch (error) {
+			if (error instanceof ApiError && (error.status === 404 || error.code === 'room_not_found')) {
+				forgetRoom();
+				saved = null;
+				failure = 'That room has closed, so there is nothing to rejoin.';
+			} else {
+				failure = message(error);
+			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	function forget() {
+		forgetRoom();
+		saved = null;
+	}
+
+	async function loadMeta() {
+		try {
+			meta = await fetchMeta();
+			metaFailed = false;
+		} catch {
+			metaFailed = true;
+		}
+	}
+
+	function backToLobby() {
+		session?.dispose();
+		session = null;
+		confirmLeave = false;
+	}
+
+	function leaveRoom() {
+		forgetRoom();
+		saved = null;
+		backToLobby();
+	}
+
+	function askToLeave() {
+		if (!session || spectating || gameOver || !session.opponentJoined) leaveRoom();
+		else confirmLeave = true;
+	}
+
+	/** The menu button: a game in progress stays saved so this device can rejoin it. */
+	function exit() {
+		const finished = gameOver || spectating || session?.connection === 'closed';
+		if (finished) forgetRoom();
+		session?.dispose();
+		session = null;
+		void goto('/');
+	}
+
+	async function copy(text: string, what: 'code' | 'link') {
+		copyFailed = false;
+		try {
+			await navigator.clipboard.writeText(text);
+			copied = what;
+			if (copiedTimer) clearTimeout(copiedTimer);
+			copiedTimer = setTimeout(() => (copied = null), 2000);
+		} catch {
+			copyFailed = true;
+		}
+	}
+
+	async function share() {
+		if (!session) return;
+		try {
+			await navigator.share({ title: roomGame.label, text: `Join my ${roomGame.label} game, room ${session.code}`, url: link });
+		} catch {
+			// the share sheet was dismissed
+		}
+	}
+
+	function wake() {
+		if (typeof document !== 'undefined' && document.visibilityState === 'visible') session?.nudge();
+	}
+
+	$effect(() => {
+		if (!session) return;
+		const id = setInterval(() => (tick = performance.now()), 250);
+		return () => clearInterval(id);
+	});
+
+	onMount(() => {
+		loadEngine().then(
+			() => (engine = 'ready'),
+			() => (engine = 'failed')
+		);
+		void loadMeta();
+		if (saved && (!invited || invited === saved.code)) void resume();
+	});
+
+	onDestroy(() => {
+		session?.dispose();
+		if (copiedTimer) clearTimeout(copiedTimer);
+	});
+</script>
+
+<svelte:head>
+	<title>Play with a friend · Stratego</title>
+</svelte:head>
+
+<svelte:window
+	ononline={() => {
+		online = true;
+		wake();
+	}}
+	onoffline={() => {
+		online = false;
+		session?.offline();
+	}}
+/>
+<svelte:document onvisibilitychange={wake} />
+
+{#snippet seatExtra(player: Player)}
+	{#if session}
+		{@const here = presence(room, player)}
+		{#if here === 'empty'}
+			<span class="pill">Not joined yet</span>
+		{:else if here === 'offline'}
+			<span class="pill off">Offline</span>
+		{/if}
+		{#if session.clock?.player === player}
+			{@const left = remaining(session.clock.endsAt, tick)}
+			<span class="pill clock" class:low={left < 10_000} role="timer">{formatClock(left)}</span>
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet roomBar()}
+	{#if session}
+		<section class="roombar" aria-label="Room">
+			<div class="row">
+				<span class="label">{spectating ? 'Watching room' : 'Room'}</span>
+				<code class="code">{session.code}</code>
+				<span class="pill game">{roomGame.label}</span>
+				{#if !spectating}
+					<button type="button" onclick={() => copy(session!.code, 'code')}>{copied === 'code' ? 'Copied' : 'Copy code'}</button>
+					<button type="button" onclick={() => copy(link, 'link')}>{copied === 'link' ? 'Copied' : 'Copy invite link'}</button>
+					{#if canShare}<button type="button" onclick={share}>Share</button>{/if}
+				{/if}
+				<button type="button" class="leave" onclick={askToLeave}>Leave room</button>
+			</div>
+			{#if copyFailed}<p class="hint" role="status">Copying is blocked here. Select the link below and copy it by hand.</p>{/if}
+
+			{#if inviting}
+				<div class="invite">
+					<p><strong>Invite your opponent.</strong> Send them the code or this link; they do not need an account.</p>
+					<input type="text" readonly value={link} aria-label="Invitation link" onfocus={(event) => event.currentTarget.select()} />
+				</div>
+			{/if}
+
+			{#if connection === 'closed'}
+				<p class="alert" role="alert">
+					{session.closed?.message ?? 'The connection was closed.'}
+					<button type="button" onclick={backToLobby}>Back to the lobby</button>
+				</p>
+			{:else if connection !== 'live'}
+				<p class="alert" role="status">
+					Reconnecting… The board may be out of date, and moves cannot be made until you are back.
+					<button type="button" onclick={() => session?.nudge()}>Try now</button>
+				</p>
+			{:else if absent}
+				<p class="alert" role="status">{absent.name} has disconnected. Their game is forfeited in {absent.left} unless they return.</p>
+			{/if}
+			{#if !online}<p class="alert" role="status">You are offline. Online games need a connection.</p>{/if}
+		</section>
+	{/if}
+{/snippet}
+
+{#if session && session.hasView && engine === 'ready'}
+	<GameScreen
+		{session}
+		onexit={exit}
+		onrematch={viewer && offer ? () => session?.rematch(offer.vote) : null}
+		rematchLabel={offer?.label ?? 'Rematch'}
+		rematchNote={offer?.note ?? null}
+		{statusText}
+		banner={roomBar}
+		stripExtra={seatExtra}
+	/>
+{:else if session}
+	<main class="new">
+		<h1>Room {session.code}</h1>
+		{#if connection === 'closed'}
+			<p class="error" role="alert">{session.closed?.message ?? 'The connection was closed.'}</p>
+			<button type="button" class="start" onclick={backToLobby}>Back to the lobby</button>
+		{:else if engine === 'failed'}
+			<p class="error" role="alert">The game engine could not be loaded. Check your connection and reload the page.</p>
+			<button type="button" class="start" onclick={() => location.reload()}>Reload</button>
+		{:else}
+			<p class="hint" role="status">
+				{session.hasView ? 'Loading the game…' : `Connecting${session.attempts > 0 ? `… attempt ${session.attempts + 1}` : '…'}`}
+			</p>
+			<button type="button" class="plain" onclick={backToLobby}>Cancel</button>
+		{/if}
+	</main>
+{:else}
+	<main class="new">
+		<a class="back" href="/">← Menu</a>
+		<h1>Play with a friend</h1>
+		<p class="lede">
+			Make a private room, then send your friend the code or the link. No account is needed, and these games are not rated.
+		</p>
+
+		{#if !online}
+			<p class="notice" role="status">You are offline. Online games need a connection, but the computer and pass-and-play still work.</p>
+		{:else if metaFailed}
+			<p class="notice" role="status">
+				Cannot reach the game server right now.
+				<button type="button" class="plain" onclick={loadMeta}>Check again</button>
+			</p>
+		{/if}
+
+		{#if saved}
+			<section class="resume" aria-label="Your last room">
+				<div>
+					<strong>Your game in room <code>{saved.code}</code></strong>
+					<span>You can pick up where you left off.</span>
+				</div>
+				<div class="row">
+					<button type="button" class="start small" onclick={resume} disabled={busy}>Rejoin</button>
+					<button type="button" class="plain" onclick={forget}>Forget it</button>
+				</div>
+			</section>
+		{/if}
+
+		<fieldset class="who">
+			<legend>Your name</legend>
+			<input
+				type="text"
+				bind:value={name}
+				maxlength={maxName}
+				autocomplete="nickname"
+				autocapitalize="words"
+				spellcheck="false"
+				aria-label="Your name"
+				placeholder="What should your opponent call you?"
+			/>
+		</fieldset>
+
+		<form
+			class="block"
+			onsubmit={(event) => {
+				event.preventDefault();
+				void create();
+			}}
+		>
+			<h2>Create a room</h2>
+			<GamePicker value={game} onchange={(next) => (game = next)} />
+			{#if game === 'field_tactics'}
+				<fieldset>
+					<legend>Airplane sideways move</legend>
+					<div class="row">
+						<label class="chip" class:on={lateral === 'one_space'}>
+							<input type="radio" name="lateral" value="one_space" bind:group={lateral} />
+							1 space
+						</label>
+						<label class="chip" class:on={lateral === 'unlimited'}>
+							<input type="radio" name="lateral" value="unlimited" bind:group={lateral} />
+							Unlimited
+						</label>
+					</div>
+				</fieldset>
+			{/if}
+			<fieldset>
+				<legend>Turn timer</legend>
+				<div class="row">
+					{#each timers as option (option ?? 'none')}
+						<label class="chip" class:on={timer === option}>
+							<input type="radio" name="timer" value={option} bind:group={timer} />
+							{option === null ? 'None' : shortTimer(option)}
+						</label>
+					{/each}
+				</div>
+				<p class="hint">
+					{timer === null ? 'Take as long as you like.' : `${timerLabel(timer)}. If your time runs out, you lose the game.`}
+				</p>
+			</fieldset>
+			<button type="submit" class="start" disabled={busy}>{busy ? 'Working…' : 'Create room'}</button>
+		</form>
+
+		<form
+			class="block"
+			onsubmit={(event) => {
+				event.preventDefault();
+				void join();
+			}}
+		>
+			<h2>Join a room</h2>
+			<label class="field">
+				<span>Room code or invitation link</span>
+				<input
+					type="text"
+					bind:value={joinText}
+					autocapitalize="characters"
+					autocomplete="off"
+					spellcheck="false"
+					inputmode="text"
+					placeholder="K7QXD"
+				/>
+			</label>
+			<label class="check">
+				<input type="checkbox" bind:checked={spectate} />
+				Watch instead of playing
+			</label>
+			<button type="submit" class="start" disabled={busy}>{busy ? 'Working…' : spectate ? 'Watch room' : 'Join room'}</button>
+		</form>
+
+		{#if failure}
+			<p class="error" role="alert">
+				{failure}
+				{#if roomFull}<button type="button" class="plain" onclick={() => void join(true)}>Watch it instead</button>{/if}
+			</p>
+		{/if}
+	</main>
+{/if}
+
+<Modal open={confirmLeave} title="Leave this room?" onclose={() => (confirmLeave = false)}>
+	<p class="confirm">
+		Your game is still going. If you leave, your opponent is told you have gone
+		{#if meta}and you forfeit after {meta.limits.abandon_secs} seconds{:else}and you forfeit if you do not return in time{/if}.
+	</p>
+	<div class="row">
+		<button type="button" class="plain" onclick={() => (confirmLeave = false)}>Stay</button>
+		<button type="button" class="start small danger" onclick={leaveRoom}>Leave room</button>
+	</div>
+</Modal>
+
+<style>
+	.new {
+		max-width: 34rem;
+		margin: 0 auto;
+		padding: 1.25rem 1rem 3rem;
+		display: grid;
+		gap: 1rem;
+	}
+
+	.back {
+		color: var(--muted);
+		text-decoration: none;
+	}
+
+	h1 {
+		margin: 0;
+		font-size: 1.6rem;
+	}
+
+	h2 {
+		margin: 0;
+		font-size: 1.05rem;
+	}
+
+	.lede {
+		margin: 0;
+		color: var(--muted);
+	}
+
+	.block,
+	.who,
+	.resume {
+		display: grid;
+		gap: 0.8rem;
+		padding: 0.9rem;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+	}
+
+	.block fieldset,
+	.who {
+		margin: 0;
+		min-width: 0;
+	}
+
+	.block fieldset {
+		padding: 0.6rem 0.75rem 0.75rem;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--panel-2);
+	}
+
+	legend {
+		padding: 0 0.3rem;
+		color: var(--muted);
+		font-size: 0.78rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+	}
+
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		align-items: center;
+	}
+
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.6rem;
+		padding: 0 0.95rem;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		background: var(--panel);
+		cursor: pointer;
+	}
+
+	.chip.on {
+		border-color: var(--accent);
+		color: var(--accent);
+	}
+
+	.chip input {
+		position: absolute;
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.chip:has(input:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	.field {
+		display: grid;
+		gap: 0.3rem;
+		color: var(--muted);
+		font-size: 0.85rem;
+	}
+
+	input[type='text'] {
+		width: 100%;
+		min-height: 2.8rem;
+		padding: 0 0.8rem;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--panel-2);
+		color: var(--text);
+		font: inherit;
+		font-size: 1rem;
+		box-sizing: border-box;
+	}
+
+	input[type='text']:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 1px;
+	}
+
+	.check {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-height: 2.4rem;
+	}
+
+	.check input {
+		width: 1.2rem;
+		height: 1.2rem;
+	}
+
+	.hint {
+		margin: 0.5rem 0 0;
+		color: var(--muted);
+		font-size: 0.88rem;
+	}
+
+	.resume {
+		border-color: var(--accent);
+	}
+
+	.resume span {
+		display: block;
+		color: var(--muted);
+		font-size: 0.88rem;
+	}
+
+	.notice,
+	.error {
+		margin: 0;
+		padding: 0.6rem 0.8rem;
+		border-radius: 10px;
+		font-size: 0.92rem;
+	}
+
+	.notice {
+		border: 1px solid var(--line);
+		background: var(--panel);
+		color: var(--muted);
+	}
+
+	.error {
+		border: 1px solid #7a2d2d;
+		background: #2a1414;
+		color: #f3a8a8;
+	}
+
+	button {
+		font: inherit;
+	}
+
+	.start {
+		min-height: 3rem;
+		padding: 0 1.2rem;
+		border: 0;
+		border-radius: 10px;
+		background: var(--accent);
+		color: #1b1405;
+		font-weight: 750;
+		cursor: pointer;
+	}
+
+	.start.small {
+		min-height: 2.5rem;
+	}
+
+	.start.danger {
+		background: #c0504d;
+		color: #fff;
+	}
+
+	.start:disabled {
+		opacity: 0.6;
+		cursor: default;
+	}
+
+	.plain {
+		min-height: 2.5rem;
+		padding: 0 0.9rem;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--panel-2);
+		color: var(--text);
+		cursor: pointer;
+	}
+
+	.confirm {
+		margin: 0 0 1rem;
+	}
+
+	.roombar {
+		display: grid;
+		gap: 0.5rem;
+		margin: 0.5rem auto 0;
+		padding: 0.55rem 0.75rem;
+		max-width: 60rem;
+		width: calc(100% - 1.5rem);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--panel);
+		box-sizing: border-box;
+	}
+
+	.roombar .row button {
+		min-height: 2.2rem;
+		padding: 0 0.7rem;
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: var(--panel-2);
+		color: var(--text);
+		font-size: 0.85rem;
+		cursor: pointer;
+	}
+
+	.roombar .leave {
+		margin-left: auto;
+	}
+
+	.label {
+		color: var(--muted);
+		font-size: 0.82rem;
+	}
+
+	.code {
+		padding: 0.1rem 0.5rem;
+		border-radius: 6px;
+		background: var(--panel-2);
+		font-size: 1.05rem;
+		font-weight: 750;
+		letter-spacing: 0.14em;
+	}
+
+	.invite {
+		display: grid;
+		gap: 0.4rem;
+	}
+
+	.invite p {
+		margin: 0;
+		font-size: 0.9rem;
+	}
+
+	.alert {
+		margin: 0;
+		padding: 0.45rem 0.65rem;
+		border: 1px solid #7a4a2d;
+		border-radius: 8px;
+		background: #2a1c14;
+		color: #f3c9a8;
+		font-size: 0.88rem;
+	}
+
+	.alert button {
+		margin-left: 0.4rem;
+		min-height: 2rem;
+		padding: 0 0.6rem;
+		border: 1px solid #7a4a2d;
+		border-radius: 8px;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.pill {
+		padding: 0.05rem 0.5rem;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		color: var(--muted);
+		font-size: 0.78rem;
+	}
+
+	.pill.off {
+		border-color: #7a4a2d;
+		color: #f3c9a8;
+	}
+
+	.pill.clock {
+		border-color: var(--accent);
+		color: var(--accent);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.pill.clock.low {
+		border-color: #c0504d;
+		color: #f3a8a8;
+	}
+</style>

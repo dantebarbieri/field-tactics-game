@@ -1,0 +1,11 @@
+[workspace]
+members = ["field-tactics-core", "field-tactics-wasm", "field-tactics-server"]
+resolver = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+# The bot searches are slow unoptimised, and `cargo test` runs them.
+[profile.dev.package.field-tactics-core]
+opt-level = 3

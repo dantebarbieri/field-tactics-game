@@ -1,0 +1,33 @@
+# Local git state, editors, OS noise
+.git/
+.github/
+.vscode/
+.idea/
+.zed/
+.helix/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Build output is always regenerated inside the images
+target/
+frontend/src/lib/pkg/
+frontend/build/
+frontend/.svelte-kit/
+frontend/.vite/
+frontend/dist/
+frontend/node_modules/
+node_modules/
+
+# Secrets and local configuration never belong in an image
+.env
+.env.*
+!.env.example
+
+# Not needed to build either image
+docs/
+*.md
+*.log
+coverage/
+tmp/

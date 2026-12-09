@@ -1,0 +1,23 @@
+{
+	"id": "/",
+	"name": "Stratego",
+	"short_name": "Stratego",
+	"description": "Hidden-army board games: Classic Stratego and Field Tactics. Play the computer, a friend on one device, or online.",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"orientation": "any",
+	"background_color": "#0e1319",
+	"theme_color": "#1b2a22",
+	"categories": ["games"],
+	"icons": [
+		{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+		{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+		{ "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+		{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+	],
+	"shortcuts": [
+		{ "name": "Play the computer", "url": "/play", "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+		{ "name": "Pass and play", "url": "/play?mode=hotseat", "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+	]
+}

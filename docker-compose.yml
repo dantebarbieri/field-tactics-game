@@ -1,0 +1,53 @@
+# Local / standalone use.
+#
+#   docker compose up -d --build
+#   open http://localhost:${FIELD_TACTICS_FRONTEND_PORT:-8090}
+#
+# The backend joins only an internal network: nothing outside the compose
+# project can reach it, and the frontend's nginx is the single way in. A
+# production host does not use this file; see docs/DEPLOYMENT.md.
+
+name: field-tactics
+
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    image: field-tactics-frontend
+    container_name: field-tactics-frontend
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${FIELD_TACTICS_FRONTEND_PORT:-8090}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    image: field-tactics-server
+    container_name: field-tactics-server
+    init: true
+    restart: unless-stopped
+    environment:
+      FIELD_TACTICS_PORT: "8080"
+      # Same origin: nginx proxies /api/, so no CORS is needed.
+      FIELD_TACTICS_CORS_ORIGIN: ${FIELD_TACTICS_CORS_ORIGIN:-}
+      RUST_LOG: ${RUST_LOG:-field_tactics_server=info,tower_http=info}
+    networks:
+      internal:
+        aliases:
+          - backend
+
+networks:
+  # Where the published port lives.
+  edge:
+  # Backend only: no outside access.
+  internal:
+    internal: true

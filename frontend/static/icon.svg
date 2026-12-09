@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+	<!-- App icon: a field split by a river with one bridge, two gold chevrons for the advancing army.
+	     The artwork stays inside the central 80% so it survives circular "maskable" cropping. -->
+	<rect width="512" height="512" fill="#1b2a22" />
+	<rect x="64" y="64" width="384" height="384" rx="48" fill="#3f8f4a" />
+	<rect x="64" y="226" width="384" height="60" fill="#3a8fd8" />
+	<path d="M88 246q20-10 40 0t40 0 40 0 40 0 40 0 40 0 40 0 40 0" fill="none" stroke="#bfe3ff" stroke-width="6" stroke-linecap="round" />
+	<path d="M88 268q20-10 40 0t40 0 40 0 40 0 40 0 40 0 40 0 40 0" fill="none" stroke="#bfe3ff" stroke-width="6" stroke-linecap="round" opacity="0.7" />
+	<rect x="206" y="212" width="100" height="88" rx="6" fill="#8a5a2b" />
+	<path d="M206 226h100M206 238h100M206 250h100M206 262h100M206 274h100M206 286h100" stroke="#5c3a18" stroke-width="3" />
+	<rect x="200" y="206" width="12" height="100" rx="4" fill="#d9b27a" />
+	<rect x="300" y="206" width="12" height="100" rx="4" fill="#d9b27a" />
+	<path d="M158 164l98-58 98 58M158 118l98-58 98 58" transform="translate(0 20)" fill="none" stroke="#ffcd75" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" />
+	<path d="M178 396l78 46 78-46" transform="translate(0 -34)" fill="none" stroke="#f3ead2" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
+</svg>

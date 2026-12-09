@@ -1,0 +1,1329 @@
+//! One room: two seats, spectators, one game, its timers and everyone's
+//! connections.
+//!
+//! A room lives behind a `std::sync::Mutex` and never awaits while the lock
+//! is held. Frames go out through bounded per-connection queues with
+//! `try_send`; a connection whose queue is full or closed is dropped from the
+//! room (its player may reconnect with the same token).
+//!
+//! Hidden information: this file is the only place that reads the `AnyGame`
+//! for outgoing data, and it does so through `view_for` (the core's redacted
+//! view) and `record_if_over`. Nothing here may use the revealed view. Both
+//! variants go through the same two functions, so one redaction path covers
+//! both.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use field_tactics_core::{
+    AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, GameError, PerPlayer, Phase, Player,
+};
+use rand::Rng;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use crate::config::Config;
+use crate::protocol::{
+    AbandonInfo, ClientMessage, Deadline, RawCell, Role, RoomKey, RoomPhase, RoomSummary,
+    ServerMessage, SetupAction, error_frame,
+};
+use crate::util;
+
+/// What a room asks a socket task to do.
+#[derive(Debug)]
+pub enum Outgoing {
+    Text(Arc<str>),
+    Close { code: u16, reason: &'static str },
+}
+
+pub type Outbox = mpsc::Sender<Outgoing>;
+
+#[derive(Debug, Clone)]
+pub struct Conn {
+    pub id: u64,
+    pub tx: Outbox,
+}
+
+/// Who is on the other end of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    Seat(Player),
+    Spectator(u64),
+}
+
+impl Who {
+    fn viewer(self) -> Option<Player> {
+        match self {
+            Who::Seat(player) => Some(player),
+            Who::Spectator(_) => None,
+        }
+    }
+
+    fn role(self) -> Role {
+        match self {
+            Who::Seat(player) => Role::from(player),
+            Who::Spectator(_) => Role::Spectator,
+        }
+    }
+}
+
+/// A refused action: sent back to the sender as an `error` frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomError {
+    pub code: String,
+    pub message: String,
+}
+
+impl RoomError {
+    fn new(code: &str, message: impl Into<String>) -> RoomError {
+        RoomError {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+
+    fn bad_input(message: impl Into<String>) -> RoomError {
+        RoomError::new("bad_input", message)
+    }
+}
+
+impl From<GameError> for RoomError {
+    fn from(error: GameError) -> RoomError {
+        let code = match &error {
+            // Bad data from the client, not a rules decision.
+            GameError::OffBoard | GameError::UnknownPiece => "bad_input".to_string(),
+            _ => match serde_json::to_value(&error) {
+                Ok(Value::String(code)) => code,
+                _ => "invalid_layout".to_string(),
+            },
+        };
+        RoomError {
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Why REST could not seat someone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    RoomFull,
+    SpectatorsFull,
+    Gone,
+}
+
+#[derive(Debug)]
+struct Member {
+    id: u64,
+    token: String,
+    name: String,
+    conn: Option<Conn>,
+    absent_since: Instant,
+}
+
+/// The redacted view a participant may see. The only way an `AnyView` is built.
+fn view_for(game: &AnyGame, who: Who) -> AnyView {
+    game.view(who.viewer())
+}
+
+/// The replayable record (both layouts), but only once the game is over.
+fn record_if_over(game: &AnyGame) -> Option<AnyRecord> {
+    if game.phase() == Phase::Over {
+        game.record()
+    } else {
+        None
+    }
+}
+
+fn new_game(rules: AnyRules, seed: u64) -> AnyGame {
+    match rules {
+        AnyRules::Ds(rules) => AnyGame::new_ds(rules, seed),
+        AnyRules::Stratego(rules) => AnyGame::new_stratego(rules, seed),
+    }
+}
+
+fn deliver(member: &mut Member, frame: &Arc<str>, now: Instant) {
+    let Some(conn) = &member.conn else { return };
+    if conn.tx.try_send(Outgoing::Text(frame.clone())).is_err() {
+        member.conn = None;
+        member.absent_since = now;
+    }
+}
+
+fn members<'a>(
+    seats: &'a mut PerPlayer<Option<Member>>,
+    spectators: &'a mut [Member],
+) -> impl Iterator<Item = (Who, &'a mut Member)> + 'a {
+    let PerPlayer { south, north } = seats;
+    south
+        .iter_mut()
+        .map(|m| (Who::Seat(Player::South), m))
+        .chain(north.iter_mut().map(|m| (Who::Seat(Player::North), m)))
+        .chain(spectators.iter_mut().map(|m| (Who::Spectator(m.id), m)))
+}
+
+/// A board coordinate as the core takes it. Anything that does not fit a byte
+/// becomes 255, which is off every board, so the core answers `OffBoard`.
+fn coord(value: i64) -> u8 {
+    u8::try_from(value).unwrap_or(u8::MAX)
+}
+
+fn optional_cell(row: Option<i64>, col: Option<i64>) -> Result<(u8, u8), RoomError> {
+    match (row, col) {
+        (Some(row), Some(col)) => Ok((coord(row), coord(col))),
+        _ => Err(RoomError::bad_input("this action needs row and col")),
+    }
+}
+
+fn raw_cell(raw: RawCell) -> (u8, u8) {
+    (coord(raw.row), coord(raw.col))
+}
+
+pub struct Room {
+    code: String,
+    cfg: Arc<Config>,
+    game: AnyGame,
+    timer_seconds: Option<u32>,
+    seats: PerPlayer<Option<Member>>,
+    spectators: Vec<Member>,
+    next_member_id: u64,
+    rematch: PerPlayer<bool>,
+    games: u32,
+    turn_deadline: Option<(Player, Instant)>,
+    abandon: Option<(Player, Instant)>,
+    created: Instant,
+    ever_connected: bool,
+    last_activity: Instant,
+    empty_since: Option<Instant>,
+    last_key: Option<RoomKey>,
+    closed: bool,
+}
+
+impl Room {
+    pub fn new(
+        code: String,
+        cfg: Arc<Config>,
+        rules: AnyRules,
+        timer_seconds: Option<u32>,
+        now: Instant,
+    ) -> Room {
+        let seed = rand::rng().random::<u64>();
+        let mut room = Room {
+            code,
+            cfg,
+            game: new_game(rules, seed),
+            timer_seconds,
+            seats: PerPlayer {
+                south: None,
+                north: None,
+            },
+            spectators: Vec::new(),
+            next_member_id: 1,
+            rematch: PerPlayer::default(),
+            games: 1,
+            turn_deadline: None,
+            abandon: None,
+            created: now,
+            ever_connected: false,
+            last_activity: now,
+            empty_since: Some(now),
+            last_key: None,
+            closed: false,
+        };
+        room.last_key = Some(room.summary(now).key());
+        room
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    fn phase(&self) -> RoomPhase {
+        if self.seats.south.is_none() || self.seats.north.is_none() {
+            return RoomPhase::Waiting;
+        }
+        match self.game.phase() {
+            Phase::Setup => RoomPhase::Setup,
+            Phase::Play => RoomPhase::Play,
+            Phase::Over => RoomPhase::Over,
+        }
+    }
+
+    pub fn summary(&self, now: Instant) -> RoomSummary {
+        let name = |seat: &Option<Member>| seat.as_ref().map(|m| m.name.clone());
+        let live = |seat: &Option<Member>| seat.as_ref().is_some_and(|m| m.conn.is_some());
+        RoomSummary {
+            code: self.code.clone(),
+            phase: self.phase(),
+            names: PerPlayer {
+                south: name(&self.seats.south),
+                north: name(&self.seats.north),
+            },
+            connected: PerPlayer {
+                south: live(&self.seats.south),
+                north: live(&self.seats.north),
+            },
+            spectators: self.spectators.iter().filter(|m| m.conn.is_some()).count(),
+            variant: self.game.variant(),
+            rules: self.game.rules(),
+            timer_seconds: self.timer_seconds,
+            rematch: self.rematch,
+            games: self.games,
+            abandon: self.abandon.map(|(player, at)| AbandonInfo {
+                player,
+                remaining_ms: millis_until(at, now),
+            }),
+        }
+    }
+
+    fn deadline(&self, now: Instant) -> Option<Deadline> {
+        if self.game.phase() != Phase::Play {
+            return None;
+        }
+        self.turn_deadline.map(|(player, at)| Deadline {
+            player,
+            remaining_ms: millis_until(at, now),
+        })
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_member_id;
+        self.next_member_id += 1;
+        id
+    }
+
+    fn new_member(&mut self, name: &str, fallback: &str, now: Instant) -> Member {
+        Member {
+            id: self.next_id(),
+            token: util::generate_token(),
+            name: util::sanitize_name(name, self.cfg.max_name_chars, fallback),
+            conn: None,
+            absent_since: now,
+        }
+    }
+
+    /// Seats the creator. Used once, right after `new`.
+    pub fn seat_creator(&mut self, seat: Player, name: &str, now: Instant) -> String {
+        let member = self.new_member(name, "Player", now);
+        let token = member.token.clone();
+        self.seats[seat] = Some(member);
+        self.finish_op(now, None);
+        token
+    }
+
+    /// Seats the second player in the seat the creator did not take.
+    pub fn join(&mut self, name: &str, now: Instant) -> Result<(Player, String), Refusal> {
+        if self.closed {
+            return Err(Refusal::Gone);
+        }
+        let seat = if self.seats.south.is_none() {
+            Player::South
+        } else if self.seats.north.is_none() {
+            Player::North
+        } else {
+            return Err(Refusal::RoomFull);
+        };
+        let member = self.new_member(name, "Player", now);
+        let token = member.token.clone();
+        self.seats[seat] = Some(member);
+        self.last_activity = now;
+        self.finish_op(now, None);
+        Ok((seat, token))
+    }
+
+    pub fn spectate(&mut self, name: &str, now: Instant) -> Result<String, Refusal> {
+        if self.closed {
+            return Err(Refusal::Gone);
+        }
+        if self.spectators.len() >= self.cfg.max_spectators {
+            return Err(Refusal::SpectatorsFull);
+        }
+        let member = self.new_member(name, "Spectator", now);
+        let token = member.token.clone();
+        self.spectators.push(member);
+        Ok(token)
+    }
+
+    fn find(&self, token: &str) -> Option<Who> {
+        let seat = Player::BOTH.into_iter().find(|p| {
+            self.seats[*p]
+                .as_ref()
+                .is_some_and(|m| util::tokens_match(&m.token, token))
+        });
+        if let Some(player) = seat {
+            return Some(Who::Seat(player));
+        }
+        self.spectators
+            .iter()
+            .find(|m| util::tokens_match(&m.token, token))
+            .map(|m| Who::Spectator(m.id))
+    }
+
+    fn member_mut(&mut self, who: Who) -> Option<&mut Member> {
+        match who {
+            Who::Seat(player) => self.seats[player].as_mut(),
+            Who::Spectator(id) => self.spectators.iter_mut().find(|m| m.id == id),
+        }
+    }
+
+    /// Binds a new connection to the participant that owns `token`, replacing
+    /// an older connection of the same participant. Sends `welcome` to it.
+    pub fn attach(&mut self, token: &str, conn: Conn, now: Instant) -> Option<Who> {
+        if self.closed {
+            return None;
+        }
+        let who = self.find(token)?;
+        self.process_deadlines(now);
+        let conn_id = conn.id;
+        if let Some(member) = self.member_mut(who) {
+            if let Some(old) = member.conn.take() {
+                let _ = old.tx.try_send(Outgoing::Close {
+                    code: 4409,
+                    reason: "replaced by a newer connection",
+                });
+            }
+            member.conn = Some(conn);
+        }
+        self.ever_connected = true;
+        self.last_activity = now;
+        self.send_welcome(who, now);
+        self.finish_op(now, Some(conn_id));
+        Some(who)
+    }
+
+    /// The socket behind `conn_id` is gone. Stale ids (already replaced) are ignored.
+    pub fn detach(&mut self, who: Who, conn_id: u64, now: Instant) {
+        let Some(member) = self.member_mut(who) else {
+            return;
+        };
+        if member.conn.as_ref().map(|c| c.id) != Some(conn_id) {
+            return;
+        }
+        member.conn = None;
+        member.absent_since = now;
+        self.finish_op(now, None);
+    }
+
+    /// A message from a connected participant. `Err` is for the sender only.
+    pub fn handle(&mut self, who: Who, msg: ClientMessage, now: Instant) -> Result<(), RoomError> {
+        if self.closed {
+            return Err(RoomError::new("room_expired", "this room has closed"));
+        }
+        self.process_deadlines(now);
+        let result = self.apply(who, msg, now);
+        self.finish_op(now, None);
+        result
+    }
+
+    fn apply(&mut self, who: Who, msg: ClientMessage, now: Instant) -> Result<(), RoomError> {
+        let seat = match who {
+            Who::Seat(player) => player,
+            Who::Spectator(_) => {
+                return match msg {
+                    ClientMessage::Ping => Ok(()),
+                    _ => Err(RoomError::new(
+                        "not_a_player",
+                        "spectators cannot take part in the game",
+                    )),
+                };
+            }
+        };
+        let before = self.game.phase();
+        match msg {
+            ClientMessage::Ping => Ok(()),
+            ClientMessage::Setup {
+                action,
+                kind,
+                row,
+                col,
+            } => {
+                self.setup(seat, action, kind, row, col)?;
+                self.last_activity = now;
+                self.after_action(before, now, None);
+                Ok(())
+            }
+            ClientMessage::Move { from, to } => {
+                let report = self.game.play_cells(seat, raw_cell(from), raw_cell(to))?;
+                self.last_activity = now;
+                self.after_action(before, now, Some(report));
+                Ok(())
+            }
+            ClientMessage::Resign => {
+                self.game.resign(seat)?;
+                self.last_activity = now;
+                self.after_action(before, now, None);
+                Ok(())
+            }
+            ClientMessage::Rematch { vote } => self.rematch_vote(seat, vote.unwrap_or(true), now),
+        }
+    }
+
+    fn setup(
+        &mut self,
+        seat: Player,
+        action: SetupAction,
+        kind: Option<String>,
+        row: Option<i64>,
+        col: Option<i64>,
+    ) -> Result<(), RoomError> {
+        match action {
+            SetupAction::Place => {
+                let kind = kind.ok_or_else(|| RoomError::bad_input("place needs a kind"))?;
+                let (row, col) = optional_cell(row, col)?;
+                self.game.setup_place(seat, &kind, row, col)?;
+            }
+            SetupAction::Remove => {
+                let (row, col) = optional_cell(row, col)?;
+                self.game.setup_remove(seat, row, col)?;
+            }
+            SetupAction::Clear => self.game.setup_clear(seat)?,
+            SetupAction::RandomFill => self.game.setup_random_fill(seat)?,
+            SetupAction::Ready => self.game.setup_ready(seat)?,
+            SetupAction::Unready => self.game.setup_unready(seat)?,
+        }
+        Ok(())
+    }
+
+    fn rematch_vote(&mut self, seat: Player, vote: bool, now: Instant) -> Result<(), RoomError> {
+        if self.game.phase() != Phase::Over {
+            return Err(GameError::WrongPhase.into());
+        }
+        self.rematch[seat] = vote;
+        self.last_activity = now;
+        if self.rematch.south && self.rematch.north {
+            self.game = self.game.rematch(rand::rng().random::<u64>());
+            self.games += 1;
+            self.rematch = PerPlayer::default();
+            self.turn_deadline = None;
+            self.abandon = None;
+            tracing::info!(room = %self.code, game = self.games, "rematch started");
+            self.broadcast_state(now, None, false);
+        }
+        Ok(())
+    }
+
+    /// Runs after every accepted game action: timers and the state frames.
+    fn after_action(&mut self, before: Phase, now: Instant, report: Option<AnyReport>) {
+        let after = self.game.phase();
+        match after {
+            Phase::Play => {
+                self.turn_deadline = self
+                    .timer_seconds
+                    .map(|secs| (self.game.turn(), now + self.cfg.timer_unit * secs));
+            }
+            Phase::Over => {
+                self.turn_deadline = None;
+                self.abandon = None;
+            }
+            Phase::Setup => {}
+        }
+        let ended = after == Phase::Over && before != Phase::Over;
+        if ended {
+            tracing::info!(
+                room = %self.code,
+                game = self.games,
+                plies = self.game.ply(),
+                result = ?self.game.result(),
+                "game over"
+            );
+        }
+        self.broadcast_state(now, report, ended);
+    }
+
+    /// Ends the game when the turn timer or the abandon timer has run out.
+    fn process_deadlines(&mut self, now: Instant) {
+        if self.game.phase() != Phase::Play {
+            return;
+        }
+        let loser = match (self.turn_deadline, self.abandon) {
+            (Some((player, at)), _) if now >= at => Some((player, "turn timer ran out")),
+            (_, Some((player, at))) if now >= at => Some((player, "seat abandoned")),
+            _ => None,
+        };
+        let Some((player, why)) = loser else { return };
+        let before = self.game.phase();
+        if self.game.end_by_timeout(player).is_ok() {
+            tracing::info!(room = %self.code, loser = ?player, why, "forfeit");
+            self.last_activity = now;
+            self.after_action(before, now, None);
+        }
+    }
+
+    /// Janitor entry point. Returns true when the room should be removed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.process_deadlines(now);
+        let grace = self.cfg.spectator_grace;
+        self.spectators
+            .retain(|m| m.conn.is_some() || now.saturating_duration_since(m.absent_since) < grace);
+        self.finish_op(now, None);
+
+        let age = |since: Instant| now.saturating_duration_since(since);
+        let unclaimed = !self.ever_connected && age(self.created) >= self.cfg.room_unclaimed;
+        let idle = age(self.last_activity) >= self.cfg.room_idle;
+        let empty = self
+            .empty_since
+            .is_some_and(|t| age(t) >= self.cfg.room_empty);
+        if unclaimed || idle || empty {
+            tracing::info!(room = %self.code, unclaimed, idle, empty, "room expired");
+            self.close_all(
+                Some(("room_expired", "this room has closed")),
+                4404,
+                "room expired",
+            );
+            return true;
+        }
+        false
+    }
+
+    /// Closes every connection (optionally after an `error` frame) and marks
+    /// the room as closed.
+    pub fn close_all(&mut self, error: Option<(&str, &str)>, code: u16, reason: &'static str) {
+        self.closed = true;
+        let frame: Option<Arc<str>> = error.map(|(c, m)| error_frame(c, m).into());
+        for (_, member) in members(&mut self.seats, &mut self.spectators) {
+            if let Some(conn) = member.conn.take() {
+                if let Some(frame) = &frame {
+                    let _ = conn.tx.try_send(Outgoing::Text(frame.clone()));
+                }
+                let _ = conn.tx.try_send(Outgoing::Close { code, reason });
+            }
+        }
+    }
+
+    fn connection_count(&self) -> usize {
+        let seats = Player::BOTH
+            .iter()
+            .filter(|p| self.seats[**p].as_ref().is_some_and(|m| m.conn.is_some()))
+            .count();
+        seats + self.spectators.iter().filter(|m| m.conn.is_some()).count()
+    }
+
+    /// Recomputes who, if anyone, is running out the abandon clock.
+    fn refresh_abandon(&mut self, now: Instant) {
+        let present = |seat: &Option<Member>| seat.as_ref().map(|m| m.conn.is_some());
+        let target = if self.game.phase() == Phase::Play {
+            match (present(&self.seats.south), present(&self.seats.north)) {
+                (Some(false), Some(true)) => Some(Player::South),
+                (Some(true), Some(false)) => Some(Player::North),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.abandon = match (self.abandon, target) {
+            (Some((current, at)), Some(wanted)) if current == wanted => Some((current, at)),
+            (_, Some(wanted)) => Some((wanted, now + self.cfg.abandon_after)),
+            (_, None) => None,
+        };
+    }
+
+    /// Housekeeping after any state change: abandon clock, emptiness, and a
+    /// `room` frame when the public facts changed.
+    fn finish_op(&mut self, now: Instant, skip_conn: Option<u64>) {
+        let mut skip = skip_conn;
+        // Sending can drop a slow connection, which changes the facts again.
+        for _ in 0..4 {
+            self.refresh_abandon(now);
+            if self.connection_count() > 0 {
+                self.empty_since = None;
+            } else if self.empty_since.is_none() {
+                self.empty_since = Some(now);
+            }
+            let summary = self.summary(now);
+            let key = summary.key();
+            if self.last_key.as_ref() == Some(&key) {
+                break;
+            }
+            self.last_key = Some(key);
+            let frame: Arc<str> = ServerMessage::Room { room: &summary }.to_json().into();
+            for (_, member) in members(&mut self.seats, &mut self.spectators) {
+                let skipped =
+                    skip.is_some_and(|id| member.conn.as_ref().is_some_and(|c| c.id == id));
+                if skipped {
+                    continue;
+                }
+                deliver(member, &frame, now);
+            }
+            skip = None;
+        }
+    }
+
+    fn send_welcome(&mut self, who: Who, now: Instant) {
+        let summary = self.summary(now);
+        let view = view_for(&self.game, who);
+        let record = record_if_over(&self.game);
+        let frame: Arc<str> = ServerMessage::Welcome {
+            role: who.role(),
+            room: &summary,
+            view: &view,
+            deadline: self.deadline(now),
+            record: record.as_ref(),
+        }
+        .to_json()
+        .into();
+        if let Some(member) = self.member_mut(who) {
+            deliver(member, &frame, now);
+        }
+    }
+
+    /// One `view` frame per connection, each built from that connection's own
+    /// redacted view, then `game_over` when the game just ended.
+    fn broadcast_state(&mut self, now: Instant, report: Option<AnyReport>, ended: bool) {
+        let deadline = self.deadline(now);
+        let game_no = self.games;
+        let record = if ended {
+            record_if_over(&self.game)
+        } else {
+            None
+        };
+        let result = self.game.result();
+        let game = &self.game;
+        for (who, member) in members(&mut self.seats, &mut self.spectators) {
+            if member.conn.is_none() {
+                continue;
+            }
+            let view = view_for(game, who);
+            let frame: Arc<str> = ServerMessage::View {
+                game: game_no,
+                view: &view,
+                report: report.as_ref(),
+                deadline,
+            }
+            .to_json()
+            .into();
+            deliver(member, &frame, now);
+            if let (Some(record), Some(result)) = (&record, &result) {
+                let over: Arc<str> = ServerMessage::GameOver {
+                    game: game_no,
+                    view: &view,
+                    record,
+                    result,
+                }
+                .to_json()
+                .into();
+                deliver(member, &over, now);
+            }
+        }
+    }
+}
+
+fn millis_until(at: Instant, now: Instant) -> u64 {
+    u64::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    type Rx = mpsc::Receiver<Outgoing>;
+
+    fn ds() -> AnyRules {
+        AnyRules::Ds(field_tactics_core::RuleSet::default())
+    }
+
+    fn stratego() -> AnyRules {
+        AnyRules::Stratego(field_tactics_core::stratego::RuleSet::default())
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn connection(id: u64, capacity: usize) -> (Conn, Rx) {
+        let (tx, rx) = mpsc::channel(capacity);
+        (Conn { id, tx }, rx)
+    }
+
+    /// Everything queued so far, as JSON; closes become `{"type":"@close","code":..}`.
+    fn drain(rx: &mut Rx) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while let Ok(out) = rx.try_recv() {
+            frames.push(match out {
+                Outgoing::Text(text) => serde_json::from_str(&text).expect("frames are JSON"),
+                Outgoing::Close { code, .. } => json!({ "type": "@close", "code": code }),
+            });
+        }
+        frames
+    }
+
+    fn types(frames: &[Value]) -> Vec<&str> {
+        frames
+            .iter()
+            .map(|f| f["type"].as_str().unwrap_or("?"))
+            .collect()
+    }
+
+    fn setup(action: SetupAction) -> ClientMessage {
+        ClientMessage::Setup {
+            action,
+            kind: None,
+            row: None,
+            col: None,
+        }
+    }
+
+    struct Fixture {
+        room: Room,
+        south_token: String,
+        south_rx: Rx,
+        north_rx: Rx,
+        t0: Instant,
+    }
+
+    /// Two players seated and connected, both still in setup.
+    fn fixture_with(cfg: Config, timer: Option<u32>) -> Fixture {
+        fixture_for(ds(), cfg, timer)
+    }
+
+    fn fixture_for(rules: AnyRules, cfg: Config, timer: Option<u32>) -> Fixture {
+        let t0 = Instant::now();
+        let mut room = Room::new("ABCDE".to_string(), Arc::new(cfg), rules, timer, t0);
+        let south_token = room.seat_creator(Player::South, "Sam", t0);
+        let (seat, north_token) = room.join("Nora", t0).expect("second seat is free");
+        assert_eq!(seat, Player::North);
+        let (south_conn, south_rx) = connection(1, 64);
+        let (north_conn, north_rx) = connection(2, 64);
+        assert_eq!(
+            room.attach(&south_token, south_conn, t0),
+            Some(Who::Seat(Player::South))
+        );
+        assert_eq!(
+            room.attach(&north_token, north_conn, t0),
+            Some(Who::Seat(Player::North))
+        );
+        Fixture {
+            room,
+            south_token,
+            south_rx,
+            north_rx,
+            t0,
+        }
+    }
+
+    fn fixture(timer: Option<u32>) -> Fixture {
+        fixture_with(Config::default(), timer)
+    }
+
+    impl Fixture {
+        fn start_play(&mut self) {
+            for seat in Player::BOTH {
+                let who = Who::Seat(seat);
+                self.room
+                    .handle(who, setup(SetupAction::RandomFill), self.t0)
+                    .unwrap();
+                self.room
+                    .handle(who, setup(SetupAction::Ready), self.t0)
+                    .unwrap();
+            }
+            assert_eq!(self.room.phase(), RoomPhase::Play);
+            drain(&mut self.south_rx);
+            drain(&mut self.north_rx);
+        }
+
+        fn resign(&mut self, seat: Player) {
+            self.room
+                .handle(Who::Seat(seat), ClientMessage::Resign, self.t0)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn welcome_comes_first_and_the_other_side_hears_about_it() {
+        let t0 = Instant::now();
+        let mut room = Room::new(
+            "ABCDE".to_string(),
+            Arc::new(Config::default()),
+            ds(),
+            None,
+            t0,
+        );
+        let south_token = room.seat_creator(Player::South, "Sam", t0);
+        let (south_conn, mut south_rx) = connection(1, 64);
+        room.attach(&south_token, south_conn, t0).unwrap();
+        let frames = drain(&mut south_rx);
+        assert_eq!(types(&frames), ["welcome"]);
+        assert_eq!(frames[0]["role"], "south");
+        assert_eq!(frames[0]["room"]["phase"], "waiting");
+
+        let (_, north_token) = room.join("Nora", t0).unwrap();
+        let (north_conn, mut north_rx) = connection(2, 64);
+        room.attach(&north_token, north_conn, t0).unwrap();
+        assert_eq!(types(&drain(&mut north_rx)), ["welcome"]);
+        let frames = drain(&mut south_rx);
+        let last = frames.last().unwrap();
+        assert_eq!(last["type"], "room");
+        assert_eq!(last["room"]["connected"]["north"], true);
+    }
+
+    #[test]
+    fn unchanged_facts_send_no_room_frame() {
+        let mut f = fixture(None);
+        drain(&mut f.south_rx);
+        drain(&mut f.north_rx);
+        for step in 1..5 {
+            assert!(!f.room.tick(f.t0 + secs(step)));
+        }
+        assert!(drain(&mut f.south_rx).is_empty());
+        assert!(drain(&mut f.north_rx).is_empty());
+    }
+
+    #[test]
+    fn game_over_follows_the_final_view() {
+        let mut f = fixture(None);
+        f.start_play();
+        f.resign(Player::South);
+        let south = drain(&mut f.south_rx);
+        assert_eq!(types(&south), ["view", "game_over", "room"]);
+        assert_eq!(south[1]["result"]["winner"], "north");
+        assert!(south[1]["record"]["layouts"].is_object());
+    }
+
+    #[test]
+    fn mid_game_view_hides_the_opponent() {
+        let mut f = fixture(None);
+        for seat in Player::BOTH {
+            let who = Who::Seat(seat);
+            f.room
+                .handle(who, setup(SetupAction::RandomFill), f.t0)
+                .unwrap();
+        }
+        f.room
+            .handle(Who::Seat(Player::South), setup(SetupAction::Ready), f.t0)
+            .unwrap();
+        let north = drain(&mut f.north_rx);
+        let view = north.iter().rfind(|f| f["type"] == "view").unwrap();
+        // North sees that South is ready, but nothing of South's layout.
+        assert_eq!(view["view"]["setup"]["ready"]["south"], true);
+        let text = view.to_string();
+        assert!(!text.contains("\"record\""));
+        for piece in view["view"]["pieces"].as_array().unwrap() {
+            if piece["owner"] == "south" {
+                assert!(piece["kind"].is_null(), "{piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn turn_timer_forfeits_the_player_on_turn() {
+        let mut f = fixture(Some(30));
+        f.start_play();
+        let loser = f.room.game.turn();
+        assert!(!f.room.tick(f.t0 + secs(29)));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        f.room.tick(f.t0 + secs(31));
+        assert_eq!(f.room.game.phase(), Phase::Over);
+        let result = f.room.game.result().unwrap();
+        assert_eq!(result.winner, Some(loser.opponent()));
+        assert_eq!(serde_json::to_value(result.reason).unwrap(), "timeout");
+        let frames = drain(&mut f.north_rx);
+        assert!(types(&frames).contains(&"game_over"));
+    }
+
+    #[test]
+    fn late_move_loses_to_the_expired_timer() {
+        let mut f = fixture(Some(30));
+        f.start_play();
+        let mover = f.room.game.turn();
+        let mv = ClientMessage::Move {
+            from: RawCell { row: 0, col: 0 },
+            to: RawCell { row: 1, col: 0 },
+        };
+        let error = f.room.handle(Who::Seat(mover), mv, f.t0 + secs(45));
+        assert_eq!(error.unwrap_err().code, "wrong_phase");
+        assert_eq!(f.room.game.phase(), Phase::Over);
+    }
+
+    #[test]
+    fn timer_restarts_every_turn_and_is_reported() {
+        let mut f = fixture(Some(30));
+        f.start_play();
+        let mover = f.room.game.turn();
+        let legal = f.room.game.view(Some(mover)).legal_cells();
+        let ((from_row, from_col), (to_row, to_col)) =
+            *legal.first().expect("a fresh game has moves");
+        let message = ClientMessage::Move {
+            from: RawCell {
+                row: i64::from(from_row),
+                col: i64::from(from_col),
+            },
+            to: RawCell {
+                row: i64::from(to_row),
+                col: i64::from(to_col),
+            },
+        };
+        let at = f.t0 + secs(20);
+        f.room.handle(Who::Seat(mover), message, at).unwrap();
+        let frames = drain(&mut f.north_rx);
+        let view = frames.iter().find(|f| f["type"] == "view").unwrap();
+        assert_eq!(view["deadline"]["player"], json!(mover.opponent()));
+        assert_eq!(view["deadline"]["remaining_ms"], 30_000);
+        // The old deadline (t0 + 30s) no longer applies.
+        f.room.tick(f.t0 + secs(35));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        f.room.tick(at + secs(31));
+        assert_eq!(f.room.game.phase(), Phase::Over);
+    }
+
+    #[test]
+    fn an_absent_player_forfeits_after_the_abandon_window() {
+        let mut f = fixture(None);
+        f.start_play();
+        f.room.detach(Who::Seat(Player::South), 1, f.t0 + secs(10));
+        let room_frames = drain(&mut f.north_rx);
+        assert_eq!(
+            room_frames.last().unwrap()["room"]["abandon"]["player"],
+            "south"
+        );
+        f.room.tick(f.t0 + secs(10 + 299));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        f.room.tick(f.t0 + secs(10 + 301));
+        let result = f.room.game.result().unwrap();
+        assert_eq!(result.winner, Some(Player::North));
+    }
+
+    #[test]
+    fn coming_back_in_time_cancels_the_abandon_clock() {
+        let mut f = fixture(None);
+        f.start_play();
+        f.room.detach(Who::Seat(Player::South), 1, f.t0 + secs(10));
+        let (conn, _rx) = connection(9, 64);
+        f.room
+            .attach(&f.south_token, conn, f.t0 + secs(100))
+            .unwrap();
+        f.room.tick(f.t0 + secs(1000));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        assert!(f.room.summary(f.t0 + secs(1000)).abandon.is_none());
+    }
+
+    #[test]
+    fn nobody_forfeits_when_both_are_gone() {
+        let mut f = fixture(None);
+        f.start_play();
+        f.room.detach(Who::Seat(Player::South), 1, f.t0 + secs(5));
+        f.room.detach(Who::Seat(Player::North), 2, f.t0 + secs(6));
+        f.room.tick(f.t0 + secs(500));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        assert!(f.room.summary(f.t0 + secs(500)).abandon.is_none());
+    }
+
+    #[test]
+    fn a_new_connection_replaces_the_old_one() {
+        let mut f = fixture(None);
+        drain(&mut f.south_rx);
+        let (conn, mut new_rx) = connection(7, 64);
+        f.room.attach(&f.south_token, conn, f.t0).unwrap();
+        assert_eq!(
+            drain(&mut f.south_rx),
+            [json!({"type": "@close", "code": 4409})]
+        );
+        assert_eq!(types(&drain(&mut new_rx)), ["welcome"]);
+        // The old socket noticing it is gone must not unseat the new one.
+        f.room.detach(Who::Seat(Player::South), 1, f.t0);
+        assert!(f.room.summary(f.t0).connected.south);
+        f.room.detach(Who::Seat(Player::South), 7, f.t0);
+        assert!(!f.room.summary(f.t0).connected.south);
+    }
+
+    #[test]
+    fn a_slow_consumer_is_dropped_but_keeps_its_seat() {
+        let t0 = Instant::now();
+        let mut room = Room::new(
+            "ABCDE".to_string(),
+            Arc::new(Config::default()),
+            ds(),
+            None,
+            t0,
+        );
+        let south_token = room.seat_creator(Player::South, "Sam", t0);
+        let (conn, mut rx) = connection(1, 1);
+        room.attach(&south_token, conn, t0).unwrap();
+        let (_, north_token) = room.join("Nora", t0).unwrap();
+        let (north_conn, _north_rx) = connection(2, 64);
+        // The welcome filled South's queue, so this `room` frame cannot be delivered.
+        room.attach(&north_token, north_conn, t0).unwrap();
+        assert!(!room.summary(t0).connected.south);
+        assert_eq!(types(&drain(&mut rx)), ["welcome"]);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        let (again, _rx) = connection(3, 64);
+        assert!(room.attach(&south_token, again, t0).is_some());
+    }
+
+    #[test]
+    fn spectators_cannot_act_and_are_forgotten_after_the_grace_period() {
+        let mut f = fixture(None);
+        let token = f.room.spectate("  Watcher\u{7}  ", f.t0).unwrap();
+        let (conn, mut rx) = connection(5, 64);
+        let who = f.room.attach(&token, conn, f.t0).unwrap();
+        assert!(matches!(who, Who::Spectator(_)));
+        let frames = drain(&mut rx);
+        assert_eq!(frames[0]["role"], "spectator");
+        assert!(frames[0]["view"]["setup"]["yours"].is_null());
+        assert_eq!(f.room.summary(f.t0).spectators, 1);
+
+        let error = f.room.handle(who, setup(SetupAction::Ready), f.t0);
+        assert_eq!(error.unwrap_err().code, "not_a_player");
+        let error = f.room.handle(who, ClientMessage::Resign, f.t0);
+        assert_eq!(error.unwrap_err().code, "not_a_player");
+        let error = f
+            .room
+            .handle(who, ClientMessage::Rematch { vote: None }, f.t0);
+        assert_eq!(error.unwrap_err().code, "not_a_player");
+
+        f.room.detach(who, 5, f.t0 + secs(1));
+        assert_eq!(f.room.summary(f.t0).spectators, 0);
+        f.room.tick(f.t0 + secs(60));
+        let (back, _rx) = connection(6, 64);
+        assert!(f.room.attach(&token, back, f.t0 + secs(61)).is_some());
+        f.room.detach(who, 6, f.t0 + secs(62));
+        f.room.tick(f.t0 + secs(62 + 121));
+        let (late, _rx) = connection(8, 64);
+        assert!(f.room.attach(&token, late, f.t0 + secs(300)).is_none());
+    }
+
+    #[test]
+    fn spectator_cap_is_enforced() {
+        let cfg = Config {
+            max_spectators: 2,
+            ..Config::default()
+        };
+        let mut f = fixture_with(cfg, None);
+        assert!(f.room.spectate("a", f.t0).is_ok());
+        assert!(f.room.spectate("b", f.t0).is_ok());
+        assert_eq!(f.room.spectate("c", f.t0), Err(Refusal::SpectatorsFull));
+    }
+
+    #[test]
+    fn a_third_player_is_refused() {
+        let mut f = fixture(None);
+        assert_eq!(f.room.join("Late", f.t0), Err(Refusal::RoomFull));
+    }
+
+    #[test]
+    fn rematch_needs_both_players_and_starts_a_fresh_game() {
+        let mut f = fixture(None);
+        f.start_play();
+        let early = f.room.handle(
+            Who::Seat(Player::South),
+            ClientMessage::Rematch { vote: Some(true) },
+            f.t0,
+        );
+        assert_eq!(early.unwrap_err().code, "wrong_phase");
+
+        f.resign(Player::South);
+        drain(&mut f.south_rx);
+        drain(&mut f.north_rx);
+        f.room
+            .handle(
+                Who::Seat(Player::North),
+                ClientMessage::Rematch { vote: None },
+                f.t0,
+            )
+            .unwrap();
+        let summary = f.room.summary(f.t0);
+        assert!(summary.rematch.north && !summary.rematch.south);
+        assert_eq!(f.room.game.phase(), Phase::Over);
+        let seen = drain(&mut f.south_rx);
+        assert_eq!(types(&seen), ["room"]);
+
+        f.room
+            .handle(
+                Who::Seat(Player::South),
+                ClientMessage::Rematch { vote: Some(true) },
+                f.t0,
+            )
+            .unwrap();
+        assert_eq!(f.room.game.phase(), Phase::Setup);
+        assert_eq!(f.room.games, 2);
+        let summary = f.room.summary(f.t0);
+        assert!(!summary.rematch.north && !summary.rematch.south);
+        let frames = drain(&mut f.north_rx);
+        let view = frames.iter().find(|f| f["type"] == "view").unwrap();
+        assert_eq!(view["game"], 2);
+        assert_eq!(view["view"]["phase"], "setup");
+    }
+
+    #[test]
+    fn a_vote_can_be_withdrawn() {
+        let mut f = fixture(None);
+        f.start_play();
+        f.resign(Player::North);
+        let who = Who::Seat(Player::South);
+        f.room
+            .handle(who, ClientMessage::Rematch { vote: Some(true) }, f.t0)
+            .unwrap();
+        f.room
+            .handle(who, ClientMessage::Rematch { vote: Some(false) }, f.t0)
+            .unwrap();
+        assert!(!f.room.summary(f.t0).rematch.south);
+    }
+
+    #[test]
+    fn rooms_expire_when_unclaimed_idle_or_empty() {
+        let t0 = Instant::now();
+        let cfg = Arc::new(Config::default());
+        let new_room = || Room::new("ABCDE".into(), cfg.clone(), ds(), None, t0);
+
+        // Never connected to.
+        let mut room = new_room();
+        room.seat_creator(Player::South, "Sam", t0);
+        assert!(!room.tick(t0 + secs(100)));
+        assert!(room.tick(t0 + secs(121)));
+
+        // Connected, then silent for too long (still connected: idle).
+        let mut room = new_room();
+        let token = room.seat_creator(Player::South, "Sam", t0);
+        let (conn, mut rx) = connection(1, 64);
+        room.attach(&token, conn, t0).unwrap();
+        assert!(!room.tick(t0 + secs(1700)));
+        assert!(room.tick(t0 + secs(1801)));
+        let frames = drain(&mut rx);
+        assert!(frames.iter().any(|f| f["code"] == "room_expired"));
+        assert_eq!(frames.last().unwrap()["code"], 4404);
+
+        // Everyone left.
+        let mut room = new_room();
+        let token = room.seat_creator(Player::South, "Sam", t0);
+        let (conn, _rx) = connection(1, 64);
+        room.attach(&token, conn, t0).unwrap();
+        room.detach(Who::Seat(Player::South), 1, t0 + secs(10));
+        assert!(!room.tick(t0 + secs(500)));
+        assert!(room.tick(t0 + secs(611)));
+        assert!(room.is_closed());
+        assert_eq!(room.join("x", t0), Err(Refusal::Gone));
+    }
+
+    #[test]
+    fn closing_the_room_closes_every_socket() {
+        let mut f = fixture(None);
+        drain(&mut f.south_rx);
+        drain(&mut f.north_rx);
+        f.room.close_all(None, 1001, "server shutting down");
+        assert_eq!(
+            drain(&mut f.south_rx),
+            [json!({"type": "@close", "code": 1001})]
+        );
+        assert_eq!(
+            drain(&mut f.north_rx),
+            [json!({"type": "@close", "code": 1001})]
+        );
+        let error = f
+            .room
+            .handle(Who::Seat(Player::South), ClientMessage::Ping, f.t0);
+        assert_eq!(error.unwrap_err().code, "room_expired");
+    }
+
+    #[test]
+    fn bad_input_is_reported_not_trusted() {
+        let mut f = fixture(None);
+        let who = Who::Seat(Player::South);
+        let off_board = ClientMessage::Setup {
+            action: SetupAction::Remove,
+            kind: None,
+            row: Some(-1),
+            col: Some(99),
+        };
+        assert_eq!(
+            f.room.handle(who, off_board, f.t0).unwrap_err().code,
+            "bad_input"
+        );
+        let missing = ClientMessage::Setup {
+            action: SetupAction::Place,
+            kind: None,
+            row: Some(4),
+            col: Some(0),
+        };
+        assert_eq!(
+            f.room.handle(who, missing, f.t0).unwrap_err().code,
+            "bad_input"
+        );
+        let early_move = ClientMessage::Move {
+            from: RawCell { row: 4, col: 0 },
+            to: RawCell { row: 3, col: 0 },
+        };
+        assert_eq!(
+            f.room.handle(who, early_move, f.t0).unwrap_err().code,
+            "wrong_phase"
+        );
+    }
+
+    fn place(kind: &str, row: i64, col: i64) -> ClientMessage {
+        ClientMessage::Setup {
+            action: SetupAction::Place,
+            kind: Some(kind.to_string()),
+            row: Some(row),
+            col: Some(col),
+        }
+    }
+
+    #[test]
+    fn a_piece_name_from_the_other_game_is_bad_input() {
+        let who = Who::Seat(Player::South);
+        let mut ds_room = fixture(None);
+        for kind in ["st_scout", "dragon", ""] {
+            let error = ds_room.room.handle(who, place(kind, 5, 0), ds_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{kind}");
+        }
+        let mut st_room = fixture_for(stratego(), Config::default(), None);
+        for kind in ["flag", "mine", "dragon"] {
+            let error = st_room.room.handle(who, place(kind, 6, 0), st_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{kind}");
+        }
+        // Off the 10x10 board (and a number that is not even a byte).
+        for (row, col) in [(10, 0), (6, 10), (-1, 0), (6, 100_000)] {
+            let error = st_room
+                .room
+                .handle(who, place("st_scout", row, col), st_room.t0);
+            assert_eq!(error.unwrap_err().code, "bad_input", "{row},{col}");
+        }
+        // A real piece on a real cell is fine.
+        st_room
+            .room
+            .handle(who, place("st_scout", 6, 0), st_room.t0)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_stratego_room_reports_its_variant_and_keeps_it_across_a_rematch() {
+        let mut f = fixture_for(stratego(), Config::default(), None);
+        let summary = f.room.summary(f.t0);
+        assert_eq!(summary.variant, field_tactics_core::Variant::Stratego);
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["variant"], "stratego");
+        assert!(json["rules"]["idle_plies_draw"].is_null());
+
+        f.start_play();
+        f.resign(Player::South);
+        drain(&mut f.south_rx);
+        drain(&mut f.north_rx);
+        for seat in Player::BOTH {
+            f.room
+                .handle(
+                    Who::Seat(seat),
+                    ClientMessage::Rematch { vote: Some(true) },
+                    f.t0,
+                )
+                .unwrap();
+        }
+        let frames = drain(&mut f.south_rx);
+        let view = frames.iter().find(|f| f["type"] == "view").unwrap();
+        assert_eq!(view["game"], 2);
+        assert_eq!(view["view"]["variant"], "stratego");
+        assert_eq!(view["view"]["phase"], "setup");
+        assert_eq!(
+            f.room.summary(f.t0).variant,
+            field_tactics_core::Variant::Stratego
+        );
+    }
+}

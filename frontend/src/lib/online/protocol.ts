@@ -1,0 +1,175 @@
+// The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
+// description; the Rust server types are the source of truth.
+
+import type { AnyRuleSet, GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, Variant } from '$lib/engine/types';
+
+export type Role = Player | 'spectator';
+export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
+
+export interface RoomSummary {
+	code: string;
+	phase: RoomPhase;
+	/** Which game the room plays. Rooms from before variants were added read as Field Tactics. */
+	variant?: Variant;
+	/** Plain text from another person: never render it as HTML. */
+	names: PerPlayer<string | null>;
+	connected: PerPlayer<boolean>;
+	spectators: number;
+	rules: AnyRuleSet;
+	timer_seconds: number | null;
+	rematch: PerPlayer<boolean>;
+	games: number;
+	abandon: { player: Player; remaining_ms: number } | null;
+}
+
+export interface Deadline {
+	player: Player;
+	remaining_ms: number;
+}
+
+export type ServerFrame =
+	| { type: 'welcome'; role: Role; room: RoomSummary; view: PlayerView; deadline: Deadline | null; record?: GameRecord }
+	| { type: 'room'; room: RoomSummary }
+	| { type: 'view'; game: number; view: PlayerView; report: MoveReport | null; deadline: Deadline | null }
+	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult }
+	| { type: 'error'; code: string; message: string }
+	| { type: 'pong' };
+
+export type SetupFrame =
+	| { type: 'setup'; action: 'place'; kind: PieceKind; row: number; col: number }
+	| { type: 'setup'; action: 'remove'; row: number; col: number }
+	| { type: 'setup'; action: 'clear' | 'random_fill' | 'ready' | 'unready' };
+
+export type ClientFrame =
+	| { type: 'ping' }
+	| SetupFrame
+	| { type: 'move'; from: { row: number; col: number }; to: { row: number; col: number } }
+	| { type: 'resign' }
+	| { type: 'rematch'; vote?: boolean };
+
+export interface ServerLimits {
+	room_code_len: number;
+	max_name_chars: number;
+	ping_interval_secs: number;
+	abandon_secs: number;
+}
+
+export interface ServerMeta {
+	name: string;
+	version: string;
+	online: boolean;
+	/** Games this server hosts. Older servers omit it and host Field Tactics only. */
+	variants?: Variant[];
+	timer_options: number[];
+	limits: ServerLimits;
+}
+
+export interface Entered {
+	code: string;
+	token: string;
+	seat?: Player;
+	room: RoomSummary;
+}
+
+/** The server's room-code alphabet: no I, L, O, 0 or 1. */
+export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const CODE_LENGTH = 5;
+
+/** A room code typed by a person, or null when it cannot be one. */
+export function normaliseCode(input: string): string | null {
+	const code = input.trim().toUpperCase();
+	if (code.length !== CODE_LENGTH) return null;
+	for (const ch of code) if (!CODE_ALPHABET.includes(ch)) return null;
+	return code;
+}
+
+/** A code from whatever was pasted: the bare code, or an invitation link that carries one. */
+export function parseInvite(input: string): string | null {
+	const text = input.trim();
+	if (!text) return null;
+	const direct = normaliseCode(text);
+	if (direct) return direct;
+	try {
+		const url = new URL(text, 'https://invite.invalid');
+		const fromQuery = url.searchParams.get('code');
+		return fromQuery ? normaliseCode(fromQuery) : null;
+	} catch {
+		return null;
+	}
+}
+
+export function inviteLink(origin: string, code: string): string {
+	return `${origin}/online?code=${encodeURIComponent(code)}`;
+}
+
+export function socketUrl(location: { protocol: string; host: string }, code: string, token: string): string {
+	const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+	return `${scheme}://${location.host}/api/rooms/${encodeURIComponent(code)}/ws?token=${encodeURIComponent(token)}`;
+}
+
+export const BACKOFF_FIRST_MS = 1000;
+export const BACKOFF_MAX_MS = 15000;
+
+/** Reconnect delay for the nth failed attempt (0-based): 1, 2, 4 ... 15 seconds, lightly jittered. */
+export function backoffMs(attempt: number, random: () => number = Math.random): number {
+	const base = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** Math.max(0, attempt));
+	return Math.min(BACKOFF_MAX_MS, Math.round(base * (0.8 + 0.4 * random())));
+}
+
+export type CloseAction =
+	| { retry: true; minDelayMs: number }
+	| { retry: false; forget: boolean; reason: 'invalid' | 'gone' | 'replaced' | 'refused'; message: string };
+
+/** What to do when the socket closes with `code`. */
+export function closePolicy(code: number): CloseAction {
+	switch (code) {
+		case 4401:
+			return { retry: false, forget: true, reason: 'invalid', message: 'This seat is no longer yours. The link or saved game is out of date.' };
+		case 4404:
+			return { retry: false, forget: true, reason: 'gone', message: 'This room has closed.' };
+		case 4409:
+			return { retry: false, forget: false, reason: 'replaced', message: 'This game was opened in another tab or window.' };
+		case 1003:
+		case 1008:
+		case 1009:
+		case 4400:
+			return { retry: false, forget: false, reason: 'refused', message: 'The server stopped the connection.' };
+		case 4503:
+			return { retry: true, minDelayMs: 5000 };
+		default:
+			return { retry: true, minDelayMs: 0 };
+	}
+}
+
+export const REASONS: Record<string, string> = {
+	not_a_player: 'Spectators can watch but not play.',
+	rate_limited: 'Slow down a little.',
+	bad_message: 'The server could not understand that.',
+	too_large: 'That message was too large.',
+	room_expired: 'This room has closed.',
+	server_full: 'The server is full right now. Try again in a moment.',
+	room_not_found: 'There is no room with that code.',
+	room_full: 'Both seats in that room are taken.',
+	spectators_full: 'That room has as many spectators as it allows.',
+	bad_name: 'That name cannot be used.',
+	bad_timer: 'That turn timer is not offered.',
+	bad_rules: 'Those rules are not allowed.',
+	bad_seat: 'That seat is not available.'
+};
+
+/** "1:05" for a countdown. */
+export function formatClock(ms: number): string {
+	const total = Math.max(0, Math.ceil(ms / 1000));
+	const minutes = Math.floor(total / 60);
+	const seconds = total % 60;
+	return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+}
+
+export function timerLabel(seconds: number | null): string {
+	if (seconds === null) return 'No timer';
+	if (seconds % 60 === 0) {
+		const minutes = seconds / 60;
+		return `${minutes} min per turn`;
+	}
+	return `${seconds} s per turn`;
+}
