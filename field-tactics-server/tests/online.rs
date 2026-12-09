@@ -28,6 +28,15 @@ async fn ping_pong(client: &mut Client) {
     client.until("pong").await;
 }
 
+const VARIANTS: [&str; 2] = ["field_tactics", "stratego"];
+
+fn game_over_seen(client: &Client) -> bool {
+    client
+        .log
+        .iter()
+        .any(|f| f["type"] == "game_over" || f["view"]["phase"] == "over")
+}
+
 #[tokio::test]
 async fn rooms_can_be_created_joined_and_watched() {
     let server = TestServer::start(fast_config()).await;
@@ -477,6 +486,117 @@ async fn a_seat_left_empty_during_play_is_forfeited() {
     assert_eq!(over["result"]["reason"], "timeout");
     let (_, summary) = server.get(&format!("/api/rooms/{code}")).await;
     assert_eq!(summary["phase"], "over");
+}
+
+#[tokio::test]
+async fn a_dropped_player_gets_the_same_game_back_in_either_variant() {
+    let config = Config {
+        abandon_after: millis(2000),
+        tick_interval: millis(20),
+        ..fast_config()
+    };
+    let server = TestServer::start(config).await;
+    for variant in VARIANTS {
+        let Table {
+            mut south,
+            mut north,
+            north_id,
+            code,
+            ..
+        } = server
+            .table(json!({ "variant": variant, "seat": "south" }))
+            .await;
+        let first_views = start_game(&mut south, &mut north).await;
+        let mut rng = Rng::new(5);
+        let (south_view, north_view) =
+            play_plies(&mut south, &mut north, &mut [], first_views, &mut rng, 6).await;
+
+        north.leave().await;
+        let room = south.room_where(|r| r["connected"]["north"] == false).await;
+        assert_eq!(room["room"]["phase"], "play", "{variant}");
+        assert_eq!(room["room"]["abandon"]["player"], "north", "{variant}");
+        south.drain(millis(400)).await;
+        assert!(
+            !game_over_seen(&south),
+            "{variant}: the drop ended the game"
+        );
+
+        let mut north = server.connect(&north_id).await;
+        let welcome = north.until("welcome").await;
+        assert_eq!(welcome["role"], "north", "{variant}");
+        assert_eq!(
+            welcome["view"], north_view["view"],
+            "{variant}: the game changed while north was away"
+        );
+        south
+            .room_where(|r| r["connected"]["north"] == true && r["abandon"].is_null())
+            .await;
+
+        // Past the deadline the drop would have had: coming back cancelled it.
+        south.drain(millis(2000)).await;
+        assert!(
+            !game_over_seen(&south),
+            "{variant}: forfeited after returning"
+        );
+        let (_, summary) = server.get(&format!("/api/rooms/{code}")).await;
+        assert_eq!(summary["phase"], "play", "{variant}");
+
+        play_plies(
+            &mut south,
+            &mut north,
+            &mut [],
+            (south_view, welcome),
+            &mut rng,
+            4,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn dropping_out_during_setup_forfeits_nothing_and_keeps_the_layout() {
+    let config = Config {
+        abandon_after: millis(200),
+        tick_interval: millis(20),
+        ..fast_config()
+    };
+    let server = TestServer::start(config).await;
+    for variant in VARIANTS {
+        let Table {
+            mut south,
+            mut north,
+            north_id,
+            ..
+        } = server
+            .table(json!({ "variant": variant, "seat": "south" }))
+            .await;
+        north.setup("random_fill").await;
+        let filled = north
+            .view_where("north's layout", |f| {
+                f["view"]["setup"]["yours"]["placements"]
+                    .as_array()
+                    .is_some_and(|p| !p.is_empty())
+            })
+            .await;
+
+        north.leave().await;
+        let room = south.room_where(|r| r["connected"]["north"] == false).await;
+        assert_eq!(room["room"]["phase"], "setup", "{variant}");
+        assert!(room["room"]["abandon"].is_null(), "{variant}");
+        // Longer than the abandon window, which only applies during play.
+        south.drain(millis(600)).await;
+        assert!(!game_over_seen(&south), "{variant}");
+
+        let mut north = server.connect(&north_id).await;
+        let welcome = north.until("welcome").await;
+        assert_eq!(welcome["role"], "north", "{variant}");
+        assert_eq!(welcome["view"], filled["view"], "{variant}: setup was lost");
+        south.setup("random_fill").await;
+        south.setup("ready").await;
+        north.setup("ready").await;
+        south.view_in_phase("play").await;
+        north.view_in_phase("play").await;
+    }
 }
 
 #[tokio::test]
