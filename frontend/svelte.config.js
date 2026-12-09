@@ -7,6 +7,8 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
+		// src/service-worker.ts is registered by src/lib/pwa/pwa.svelte.ts, which also handles updates.
+		serviceWorker: { register: false },
 		adapter: adapter({
 			pages: 'build',
 			assets: 'build',

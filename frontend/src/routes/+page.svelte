@@ -1,5 +1,6 @@
 <script lang="ts">
 	import StylePicker from '$lib/components/StylePicker.svelte';
+	import { pwa } from '$lib/pwa/pwa.svelte';
 </script>
 
 <svelte:head>
@@ -39,6 +40,17 @@
 		<h2 id="style-head">Your style</h2>
 		<StylePicker />
 	</section>
+
+	{#if pwa.installable || pwa.offlineReady}
+		<section class="app-note" aria-label="App">
+			{#if pwa.installable}
+				<button type="button" onclick={() => pwa.install()}>Install the app</button>
+			{/if}
+			{#if pwa.offlineReady}
+				<p>Ready to play offline. Games against the computer and pass-and-play need no connection.</p>
+			{/if}
+		</section>
+	{/if}
 </main>
 
 <style>
@@ -109,5 +121,29 @@
 	h2 {
 		margin: 0 0 0.6rem;
 		font-size: 1rem;
+	}
+
+	.app-note {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		align-items: center;
+		margin-top: 1rem;
+		color: var(--muted);
+		font-size: 0.85rem;
+	}
+
+	.app-note p {
+		margin: 0;
+	}
+
+	.app-note button {
+		min-height: 2.5rem;
+		padding: 0 1rem;
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: var(--panel);
+		color: var(--text);
+		cursor: pointer;
 	}
 </style>

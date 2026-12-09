@@ -54,6 +54,26 @@ browser ──TLS──> public reverse proxy ──> frontend:80 (nginx) ──
   send `X-Forwarded-For`: nginx in `frontend` trusts that header from private
   address ranges to rate-limit per client address.
 
+### Installable app (PWA)
+
+The site is an installable, offline-capable web app. Browsers only allow the
+service worker and the install prompt on a **secure origin**, so the public
+hostname must be served over HTTPS (localhost is exempt for local testing).
+
+- `frontend`'s nginx already sends `Cache-Control: no-cache` for
+  `/service-worker.js`, `/manifest.webmanifest`, `/precache-extra.json` and the
+  HTML. A host proxy or CDN in front must not override these with long
+  lifetimes, or installed copies will not notice a new deploy. Hashed files under
+  `/_app/immutable/` stay `immutable`.
+- The worker is served at the site root (`/service-worker.js`) and controls
+  scope `/`, so the app must be hosted at the root of its own hostname, not
+  under a sub-path.
+- Offline, only games against the computer and pass-and-play work. `/api/`
+  (rooms and WebSockets) is never cached and no online action is ever queued.
+- `precache-extra.json` is written by `pnpm build`
+  (`frontend/scripts/list-worker-assets.mjs`); it lists the bot-worker files the
+  worker precaches so computer games start offline.
+
 ### Health checks
 
 Both images define a `HEALTHCHECK`; a host that overrides health checks must

@@ -3,7 +3,9 @@
 	import { onMount } from 'svelte';
 	import { colours } from '$lib/colours.svelte';
 	import PieceDefs from '$lib/components/PieceDefs.svelte';
+	import PwaBanner from '$lib/components/PwaBanner.svelte';
 	import { motion } from '$lib/motion.svelte';
+	import { pwa } from '$lib/pwa/pwa.svelte';
 	import { style } from '$lib/style.svelte';
 
 	let { children }: { children: Snippet } = $props();
@@ -11,11 +13,15 @@
 	// The app is a client-only SPA (ssr = false), so the saved choice is read before any page renders.
 	colours.init();
 	style.init();
-	onMount(() => motion.init());
+	onMount(() => {
+		pwa.init();
+		return motion.init();
+	});
 </script>
 
 <PieceDefs />
 <div class="app" data-motion={motion.setting === 'reduce' ? 'reduce' : undefined}>
+	<PwaBanner />
 	{@render children()}
 </div>
 
@@ -76,6 +82,8 @@
 	}
 
 	.app {
+		box-sizing: border-box;
 		min-height: 100vh;
+		padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 	}
 </style>

@@ -6,7 +6,7 @@
 	"scripts": {
 		"build:wasm": "wasm-pack build ../field-tactics-wasm --release --target web --out-dir ../frontend/src/lib/pkg",
 		"dev": "vite dev",
-		"build": "vite build",
+		"build": "vite build && node scripts/list-worker-assets.mjs",
 		"preview": "vite preview",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
