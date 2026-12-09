@@ -113,7 +113,17 @@ impl Game {
     /// The game as `viewer` may see it. Enemy piece types stay hidden until a
     /// fight reveals them or the game is over.
     pub fn view(&self, viewer: Option<Player>) -> PlayerView {
-        let over = self.phase == Phase::Over;
+        self.build_view(viewer, false)
+    }
+
+    /// A spectator's view with every piece type shown, for replays and
+    /// post-game review. Never send this to a player mid-game.
+    pub fn view_revealed(&self) -> PlayerView {
+        self.build_view(None, true)
+    }
+
+    fn build_view(&self, viewer: Option<Player>, reveal_all: bool) -> PlayerView {
+        let over = self.phase == Phase::Over || reveal_all;
         let piece_view = |piece: &crate::game::Piece, always_show: bool| PieceView {
             id: piece.id,
             owner: piece.owner,

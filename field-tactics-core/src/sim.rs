@@ -52,6 +52,20 @@ pub struct MatchStats {
     pub reasons: BTreeMap<String, u32>,
 }
 
+/// Matches the snake_case names `EndReason` serializes to.
+fn reason_name(reason: EndReason) -> &'static str {
+    match reason {
+        EndReason::FlagCaptured => "flag_captured",
+        EndReason::HeadquartersEntered => "headquarters_entered",
+        EndReason::NoPieces => "no_pieces",
+        EndReason::NoMoves => "no_moves",
+        EndReason::Resigned => "resigned",
+        EndReason::Timeout => "timeout",
+        EndReason::IdleLimit => "idle_limit",
+        EndReason::MutualAnnihilation => "mutual_annihilation",
+    }
+}
+
 /// `a` and `b` play `games` games, swapping sides every game.
 pub fn run_match(
     rules: RuleSet,
@@ -82,10 +96,8 @@ pub fn run_match(
             }
             None => stats.draws += 1,
         }
-        let reason = summary
-            .reason
-            .map_or_else(|| "ply_cap".to_string(), |reason| format!("{reason:?}"));
-        *stats.reasons.entry(reason).or_default() += 1;
+        let reason = summary.reason.map_or("ply_cap", reason_name);
+        *stats.reasons.entry(reason.to_string()).or_default() += 1;
     }
     if games > 0 {
         stats.average_plies = total_plies as f32 / games as f32;
@@ -96,6 +108,23 @@ pub fn run_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reason_names_match_the_serialized_names() {
+        for reason in [
+            EndReason::FlagCaptured,
+            EndReason::HeadquartersEntered,
+            EndReason::NoPieces,
+            EndReason::NoMoves,
+            EndReason::Resigned,
+            EndReason::Timeout,
+            EndReason::IdleLimit,
+            EndReason::MutualAnnihilation,
+        ] {
+            let serialized = serde_json::to_value(reason).unwrap();
+            assert_eq!(serialized, reason_name(reason));
+        }
+    }
 
     #[test]
     fn every_tier_finishes_a_game() {

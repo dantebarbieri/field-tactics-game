@@ -326,6 +326,7 @@ name = "field-tactics-wasm"
 version = "0.1.0"
 dependencies = [
  "field-tactics-core",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]

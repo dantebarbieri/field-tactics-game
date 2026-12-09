@@ -336,8 +336,13 @@ impl Game {
     }
 
     pub fn from_record(record: &GameRecord) -> Result<Game, GameError> {
+        Game::from_record_until(record, record.actions.len())
+    }
+
+    /// Replays only the first `actions` actions of a record.
+    pub fn from_record_until(record: &GameRecord, actions: usize) -> Result<Game, GameError> {
         let mut game = Game::from_layouts(record.rules, record.first, record.layouts.clone())?;
-        for action in &record.actions {
+        for action in record.actions.iter().take(actions) {
             match *action {
                 Action::Move { player, mv } => game.play(player, mv).map(|_| ())?,
                 Action::Resign { player } => game.resign(player)?,
