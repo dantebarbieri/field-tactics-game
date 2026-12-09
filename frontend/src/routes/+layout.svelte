@@ -4,11 +4,13 @@
 	import { colours } from '$lib/colours.svelte';
 	import PieceDefs from '$lib/components/PieceDefs.svelte';
 	import { motion } from '$lib/motion.svelte';
+	import { style } from '$lib/style.svelte';
 
 	let { children }: { children: Snippet } = $props();
 
 	// The app is a client-only SPA (ssr = false), so the saved choice is read before any page renders.
 	colours.init();
+	style.init();
 	onMount(() => motion.init());
 </script>
 

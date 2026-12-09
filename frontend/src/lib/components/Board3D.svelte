@@ -7,9 +7,10 @@
 	import type { PieceKind, Player, Pos } from '$lib/engine/types';
 	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, BRIDGE_COLS, CELL, cellCenter, cellName, cellRect, isHq, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
-	import { pieceName, PIECES } from '$lib/pieces';
+	import { pieceName, PIECE_ORDER } from '$lib/pieces';
+	import PieceGlyph from './PieceGlyph.svelte';
 	import { TEAM } from '$lib/themes';
-	import { disposeAll, disposeObject, labelSprite, labelTexture, material, rankLabel, rippleCloth } from '$lib/three/models';
+	import { disposeAll, disposeObject, labelSprite, material, rankLabel, rippleCloth } from '$lib/three/models';
 	import { getModelSet } from '$lib/three/sets';
 
 	let {
@@ -79,6 +80,8 @@
 	const DIRECTIONAL = new Set<PieceKind>(['airplane', 'tank', 'cavalry']);
 
 	let host = $state<HTMLDivElement>();
+	let glyphHost = $state<HTMLDivElement>();
+	const stampTextures = new Map<PieceKind, THREE.CanvasTexture>();
 	let canvas = $state<HTMLCanvasElement>();
 	let ready = $state(false);
 	let mounted = $state(false);
@@ -375,10 +378,47 @@
 		entry.hover = model.getObjectByName('hover') ?? null;
 		entry.prop = model.getObjectByName('prop') ?? null;
 		entry.group.add(model);
-		const label = rankLabel(kind, kind ? 0.24 : 0.26);
-		label.position.set(0, (kind ? models.height(kind) : models.hiddenHeight()) + 0.2, 0);
+		const label = kind ? null : rankLabel(null, 0.26);
+		if (label) label.position.set(0, models.hiddenHeight() + 0.2, 0);
 		entry.label = label;
-		entry.group.add(label);
+		if (label) entry.group.add(label);
+	}
+
+	/** A gold sticker carrying the rank's own icon. The icon comes from the hidden SVG copies in the template. */
+	function stampTexture(kind: PieceKind): THREE.CanvasTexture {
+		const cached = stampTextures.get(kind);
+		if (cached) return cached;
+		const size = 192;
+		const canvas = document.createElement('canvas');
+		canvas.width = size;
+		canvas.height = size;
+		const ctx = canvas.getContext('2d')!;
+		ctx.fillStyle = '#ffd84d';
+		ctx.strokeStyle = '#2b2200';
+		ctx.lineWidth = 10;
+		ctx.beginPath();
+		ctx.arc(size / 2, size / 2, size / 2 - 8, 0, Math.PI * 2);
+		ctx.fill();
+		ctx.stroke();
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		stampTextures.set(kind, texture);
+		const source = glyphHost?.querySelector(`svg[data-kind="${kind}"]`);
+		if (source) {
+			const clone = source.cloneNode(true) as SVGSVGElement;
+			// Scoped component styles don't survive serialising, so inline the two rules the glyphs rely on.
+			const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+			style.textContent = '.cut{fill:#ffd84d}.cloth{animation:none}';
+			clone.prepend(style);
+			const image = new Image();
+			image.onload = () => {
+				ctx.drawImage(image, size * 0.16, size * 0.16, size * 0.68, size * 0.68);
+				texture.needsUpdate = true;
+				dirty = true;
+			};
+			image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
+		}
+		return texture;
 	}
 
 	function setSeal(entry: Entry, kind: PieceKind | null) {
@@ -390,7 +430,7 @@
 		}
 		entry.sealKind = kind;
 		if (kind) {
-			const sticker = labelSprite(labelTexture(PIECES[kind].short, '#2a1d00', '#ffcd3c', 'circle'), 0.34);
+			const sticker = labelSprite(stampTexture(kind), 0.34);
 			sticker.position.set(0.34, 0.62, 0.12);
 			entry.seal = sticker;
 			entry.group.add(sticker);
@@ -641,6 +681,8 @@
 			ring.geometry.dispose();
 			(ring.material as THREE.Material).dispose();
 			disposeAll();
+			for (const texture of stampTextures.values()) texture.dispose();
+			stampTextures.clear();
 			renderer?.dispose();
 			renderer = null;
 			ready = false;
@@ -756,11 +798,19 @@
 		{#each sealable as piece (piece.id)}
 			<li>
 				<button type="button" aria-label={label(piece)} onfocus={() => (focusId = piece.id)} onblur={() => (focusId = null)} onclick={() => onplaceseal?.(piece.id)}>
-					{label(piece)}{seals[piece.id] ? `					, stamped as ${pieceName(seals[piece.id])}` : ''}
+					{label(piece)}{seals[piece.id] ? `, stamped as ${pieceName(seals[piece.id])}` : ''}
 				</button>
 			</li>
 		{/each}
 	</ul>
+	<!-- Source art for the stamp stickers, rasterised once per rank. -->
+	<div class="glyph-source" hidden bind:this={glyphHost} aria-hidden="true">
+		{#each PIECE_ORDER as kind (kind)}
+			<svg data-kind={kind} xmlns="http://www.w3.org/2000/svg" viewBox="0 -8 100 100" width="96" height="96" style="color:#2b2200">
+				<PieceGlyph {kind} />
+			</svg>
+		{/each}
+	</div>
 </div>
 
 <style>
