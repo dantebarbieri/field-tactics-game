@@ -1,0 +1,64 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { onMount } from 'svelte';
+	import PieceDefs from '$lib/components/PieceDefs.svelte';
+	import { motion } from '$lib/motion.svelte';
+
+	let { children }: { children: Snippet } = $props();
+
+	onMount(() => motion.init());
+</script>
+
+<PieceDefs />
+<div class="app" data-motion={motion.setting === 'reduce' ? 'reduce' : undefined}>
+	{@render children()}
+</div>
+
+<style>
+	:global(:root) {
+		--bg: #0e1319;
+		--panel: #161d26;
+		--panel-2: #1e2834;
+		--text: #e8edf2;
+		--muted: #9aa7b4;
+		--accent: #ffcd75;
+		--line: #2c3a49;
+		color-scheme: dark;
+	}
+
+	:global(html) {
+		background: var(--bg);
+	}
+
+	:global(body) {
+		margin: 0;
+		background: var(--bg);
+		color: var(--text);
+		font:
+			15px/1.5 system-ui,
+			-apple-system,
+			'Segoe UI',
+			sans-serif;
+	}
+
+	:global(h1, h2, h3) {
+		line-height: 1.2;
+	}
+
+	:global(a) {
+		color: var(--accent);
+	}
+
+	:global(button) {
+		font: inherit;
+	}
+
+	:global(:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	.app {
+		min-height: 100vh;
+	}
+</style>
