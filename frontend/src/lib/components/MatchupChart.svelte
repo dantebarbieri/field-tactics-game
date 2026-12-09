@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { CombatChart, Outcome, PieceKind } from '$lib/engine/types';
-	import { OUTCOME_TEXT, regimentColumn } from '$lib/play/chart';
+	import { chartCell, OUTCOME_TEXT, regimentColumn } from '$lib/play/chart';
 	import { pieceName } from '$lib/pieces';
 	import RankIcon from './RankIcon.svelte';
 
@@ -23,11 +23,7 @@
 	} = $props();
 
 	const regiment = $derived(regimentColumn(chart, behind));
-	const cell = (row: number, column: number): Outcome | null => {
-		const kind = chart.kinds[column];
-		if (kind === 'flag') return regiment ? (regiment[row] ?? null) : null;
-		return chart.rows[row].results[column] ?? null;
-	};
+	const cell = (row: number, column: number): Outcome | null => chartCell(chart, regiment, row, column);
 	const sentence = (attackerKind: PieceKind, target: PieceKind, outcome: Outcome | null) => {
 		if (!outcome) return `${pieceName(attackerKind)} attacking ${pieceName(target)}: depends on your layout`;
 		return `${pieceName(attackerKind)} attacking ${pieceName(target)}: ${OUTCOME_TEXT[outcome].label.toLowerCase()}`;

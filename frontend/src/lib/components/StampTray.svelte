@@ -58,10 +58,7 @@
 					aria-label={label(kind)}
 					title={`${PIECES[kind].name}: ${placed[kind] ?? 0} placed, ${left[kind]} left`}
 					draggable="true"
-					ondragstart={(event) => {
-						event.dataTransfer?.setData('text/plain', kind);
-						onarm(kind);
-					}}
+					ondragstart={(event) => event.dataTransfer?.setData('text/plain', kind)}
 					onclick={() => onarm(armed === kind ? null : kind)}
 				>
 					<span class="face"><StampFace {kind} {owner} {style} {variant} {model} /></span>

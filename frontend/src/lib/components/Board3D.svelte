@@ -26,7 +26,8 @@
 		onplaceseal,
 		marks = [],
 		oncell,
-		ondropcell
+		ondropcell,
+		onhover
 	}: {
 		/** A model set id from `MODEL_SETS`. */
 		variant?: string;
@@ -49,6 +50,8 @@
 		oncell?: (pos: Pos) => void;
 		/** Play mode: something (a seal or a piece from the pool) was dropped on a cell. */
 		ondropcell?: (pos: Pos, data: string) => void;
+		/** Play mode: the pointer is over a cell, or `null` when it leaves the board. */
+		onhover?: (pos: Pos | null, event: PointerEvent) => void;
 	} = $props();
 
 	interface Entry {
@@ -754,11 +757,17 @@
 		aria-label="Field Tactics board in 3D"
 		class:pickable={hoverId !== null || interactive}
 		onpointermove={(event) => {
-			if (interactive) return;
+			if (interactive) {
+				onhover?.(pickCell(event), event);
+				return;
+			}
 			const hit = pick(event);
 			hoverId = hit ? hit.id : null;
 		}}
-		onpointerleave={() => (hoverId = null)}
+		onpointerleave={(event) => {
+			hoverId = null;
+			if (interactive) onhover?.(null, event);
+		}}
 		onclick={(event) => {
 			if (interactive) {
 				const cell = pickCell(event);

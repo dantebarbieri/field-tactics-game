@@ -15,6 +15,7 @@
 		wide?: boolean;
 	} = $props();
 
+	const uid = $props.id();
 	let dialog = $state<HTMLDialogElement>();
 	let opener: Element | null = null;
 
@@ -41,10 +42,10 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} class:wide aria-labelledby="modal-title" onclose={closed} onclick={backdrop}>
+<dialog bind:this={dialog} class:wide aria-labelledby={`${uid}-title`} onclose={closed} onclick={backdrop}>
 	<div class="frame">
 		<header>
-			<h2 id="modal-title">{title}</h2>
+			<h2 id={`${uid}-title`}>{title}</h2>
 			<button type="button" class="close" aria-label="Close" onclick={onclose}>✕</button>
 		</header>
 		<div class="body">

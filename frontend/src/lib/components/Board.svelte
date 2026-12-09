@@ -26,7 +26,8 @@
 		onplaceseal,
 		marks = [],
 		oncell,
-		ondropcell
+		ondropcell,
+		onhover
 	}: {
 		style: Style;
 		/** How pieces are drawn within the style; see `PIECE_VARIANTS`. */
@@ -55,6 +56,8 @@
 		oncell?: (pos: Pos) => void;
 		/** Play mode: something (a seal or a piece from the pool) was dropped on a cell. */
 		ondropcell?: (pos: Pos, data: string) => void;
+		/** Play mode: the pointer is over a cell, or `null` when it leaves the board. */
+		onhover?: (pos: Pos | null, event: PointerEvent) => void;
 	} = $props();
 
 	const interactive = $derived(oncell !== undefined);
@@ -194,6 +197,8 @@
 				height={r.height}
 				fill="transparent"
 				onclick={() => oncell?.(pos)}
+				onpointermove={(event) => onhover?.(pos, event)}
+				onpointerleave={(event) => onhover?.(null, event)}
 				ondragover={(event) => event.preventDefault()}
 				ondrop={(event) => dropOnCell(event, pos)}
 			/>
