@@ -127,4 +127,31 @@ Everything the official text and the owner's answers cover is settled. What is l
 | P6 | MIT licence, with a "not affiliated with Nintendo" notice. |
 | P7 | Bot tiers, internal names `recruit`, `sergeant`, `commander`, `general`. The UI shows Easy = Sergeant, Normal = Commander, Hard = General, matching the DS CPU levels; Recruit is an extra, even gentler tier below Easy. Measured over simulated games: Sergeant beat Recruit 46-14 of 60, Commander beat Sergeant 38-22 of 60, and General (14 samples per move) beat Commander 27-21 of 48. |
 | P8 | No turn timer against a bot or in pass-and-play. |
-| P9 | **Confirmed by the user**: classic 40-piece Stratego is added as a separate playable variant next to the DS rules, never mixed into them. The normative rulebook is Hasbro's 1999 instructions; Wikipedia is context only, and the optional tournament rules (aggressor advantage, silent defence, rescue) are not implemented. The variant is an explicit field carried through records, rooms, the WASM API and views; records saved without one are DS games. Stratego has fixed red and blue armies with red moving first. Details are in the Stratego section below once the engine lands. |
+| P9 | **Confirmed by the user**: classic 40-piece Stratego is added as a separate playable variant next to the DS rules, never mixed into them. The normative rulebook is Hasbro's 1999 instructions; Wikipedia is context only, and the optional tournament rules (aggressor advantage, silent defence, rescue) are not implemented. The variant is an explicit field carried through records, rooms, the WASM API and views; records saved without one are DS games. Stratego has fixed red and blue armies with red moving first. Details are in the Stratego section below. |
+
+## Classic Stratego (Hasbro 1999 edition)
+
+A second, separate mode. Nothing here changes the DS rules above: the two modes share only the mode-neutral types (player seats, phases, results, errors), and piece kinds carry an `st_` prefix on the wire (`st_marshal`, `st_scout`, ...) so a kind string never means two things. The wording is ours; the normative text is Hasbro's 1999 instruction sheet, read in full for this edition. Wikipedia and other editions were used for context only; no tournament rules (aggressor advantage, silent defence, rescue) and no multi-square chase rules are implemented.
+
+Coordinates are still `(row, col)`, row 0 at the top. **Red** is `south` (rows 6-9, moves toward row 0) and moves first; **Blue** is `north` (rows 0-3). Army colours are fixed in this mode: the DS "own army is red" viewer setting does not apply.
+
+| Id | Rule | Status |
+|----|------|--------|
+| S1 | A 10 by 10 board with two 2 by 2 lakes (rows 4-5, columns 2-3 and 6-7). 92 cells are playable. | Official (Hasbro 1999) |
+| S2 | Each army has 40 pieces: Marshal 1, General 1, Colonel 2, Major 3, Captain 4, Lieutenant 4, Sergeant 4, Miner 5, Scout 8, Spy 1, Bomb 6, Flag 1. Marshal is highest (10) down to Scout (2); the Spy is 1. Bombs and the Flag never move (33 movable pieces). | Official |
+| S3 | Setup: each player places all 40 pieces anywhere on their own first four rows (no rule limits Bombs or the Flag), in secret, then confirms. Red always moves first. Random fill is an extra: it keeps the Flag on the back row and Bombs near it. | Official + Extension (random fill) |
+| S4 | A player must move or attack on their turn; passing is not allowed. A player with no legal move loses, including when play starts. | Official |
+| S5 | Pieces step one square orthogonally onto an empty square or an enemy. Nothing moves diagonally, onto a lake, or onto a friendly piece. | Official |
+| S6 | **Scout**: any number of empty squares in a straight line (never over a piece or a lake), and it may move and attack in the same turn: the attacked piece is the first enemy in its path. | Official |
+| S7 | Fights: the higher rank wins and takes the defender's square; equal ranks remove both. Both pieces are shown to both players, then a surviving piece is hidden again (the UI offers the Stamp and Replay aids; nothing is stamped automatically). | Official |
+| S8 | **Miner** defuses Bombs: it removes the Bomb and takes its square. Any other attacker on a Bomb is removed and the Bomb stays. | Official |
+| S9 | **Spy** defeats the Marshal only when the Spy attacks. If the Marshal attacks the Spy, or the Spy is attacked by any piece, the Spy loses. | Official |
+| S10 | A Scout that moves more than one square is revealed to both players by that move; a one-square Scout step stays hidden. | Official |
+| S11 | Capturing the Flag wins the game. A player left with no movable piece loses. | Official |
+| S12 | **Repetition**: a piece may not move back and forth between the same two squares in three consecutive turns. | Official (text); interpretation below |
+| S13 | Captured pieces are shown face-up to both players in each side's bank. | Assumption (the sheet only says a fight shows both ranks; a face-up bank is the DS behaviour and loses no information the fight did not already give) |
+| S14 | A game with no fight for 400 plies is drawn. The sheet has no such rule; it is a stall guard for online and bot games and can be turned off in the rules object. | Extension |
+
+How S12 is read: only plain moves count. A player's last two plain (non-attacking) moves are remembered, and a third A to B, B to A, A to B by the same piece is refused (it also shows in the view as `repeat_banned`). Any fight by that player, including an attack that matches the pattern, clears the memory, and moving another piece between the repeats also breaks the sequence. A Scout's long move is the same move as the matching long move back. The sheet gives no further detail, so this is the narrowest reading that stops endless shuffling without banning attacks.
+
+Online and bot play: the same room, timer (online human games only), stamp, replay and theme features as the DS mode. The Stratego bot reuses the four tier names (Recruit, Sergeant, Commander, General) but is its own heuristic player that remembers revealed pieces and estimates unknown ones from what is left; it never shares the DS evaluator. Measured over 40 simulated games per pairing: General beat Recruit 40-0, Commander beat Recruit 40-0, Sergeant beat Recruit 38-2, General beat Sergeant 36-4 and General beat Commander 24-16.

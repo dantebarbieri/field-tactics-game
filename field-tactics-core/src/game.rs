@@ -10,6 +10,7 @@ use crate::combat::{Outcome, resolve, resolve_flag};
 use crate::movegen::{LateralMovement, MoveOptions, destinations};
 use crate::rng::Rng;
 use crate::types::{Move, PerPlayer, PieceKind, Player, Pos, SLOTS, roster_total};
+use crate::variant::Variant;
 
 /// Which pieces win the game by reaching the enemy headquarters (the DS "base camp").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +94,8 @@ pub enum EndReason {
     Timeout,
     IdleLimit,
     MutualAnnihilation,
+    /// Stratego only: a piece attacked the Flag.
+    FlagCaptured,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +176,9 @@ pub enum Action {
 /// Everything needed to replay a game that has started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameRecord {
+    /// Records saved before the Stratego mode existed have no variant.
+    #[serde(default)]
+    pub variant: Variant,
     pub rules: RuleSet,
     pub first: Player,
     pub layouts: PerPlayer<Vec<LayoutEntry>>,
@@ -195,6 +201,12 @@ pub enum GameError {
     NotYourPiece,
     IllegalMove,
     InvalidLayout(String),
+    /// Stratego: the same piece may not shuffle between two squares three turns in a row.
+    RepeatedMove,
+    /// A row/column pair that is not on this mode's board.
+    OffBoard,
+    /// A piece type name this mode does not have.
+    UnknownPiece,
 }
 
 impl fmt::Display for GameError {
@@ -214,6 +226,11 @@ impl fmt::Display for GameError {
             GameError::NoPieceThere => "there is no piece there",
             GameError::NotYourPiece => "that piece is not yours",
             GameError::IllegalMove => "that piece cannot move there",
+            GameError::RepeatedMove => {
+                "a piece cannot move back and forth between the same two squares three turns in a row"
+            }
+            GameError::OffBoard => "that cell is off the board",
+            GameError::UnknownPiece => "there is no such piece type in this game",
             GameError::InvalidLayout(why) => return write!(f, "invalid layout: {why}"),
         };
         f.write_str(text)
@@ -368,6 +385,7 @@ impl Game {
     /// The replayable record; `None` until both setups are locked in.
     pub fn record(&self) -> Option<GameRecord> {
         Some(GameRecord {
+            variant: Variant::FieldTactics,
             rules: self.rules,
             first: self.first?,
             layouts: self.layouts.clone(),

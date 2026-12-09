@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::board::vertical_step;
 use crate::game::{Game, GameResult, MoveReport, Phase, Piece, RuleSet};
 use crate::types::{Move, PerPlayer, PieceKind, Player, Pos};
+use crate::variant::Variant;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceView {
@@ -61,6 +62,8 @@ pub struct YourFlag {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerView {
+    #[serde(default)]
+    pub variant: Variant,
     /// `None` for a spectator.
     pub viewer: Option<Player>,
     pub phase: Phase,
@@ -212,6 +215,7 @@ impl Game {
 
         let my_turn = self.phase == Phase::Play && viewer == Some(self.turn);
         PlayerView {
+            variant: Variant::FieldTactics,
             viewer,
             phase: self.phase,
             rules: self.rules,

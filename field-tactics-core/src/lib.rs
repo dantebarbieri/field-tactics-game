@@ -7,7 +7,9 @@ pub mod game;
 pub mod movegen;
 pub mod rng;
 pub mod sim;
+pub mod stratego;
 pub mod types;
+pub mod variant;
 pub mod view;
 
 pub use bot::{Bot, Difficulty};
@@ -18,6 +20,7 @@ pub use game::{
 };
 pub use movegen::LateralMovement;
 pub use types::{Move, PerPlayer, PieceKind, Player, Pos};
+pub use variant::{AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, Variant};
 pub use view::{PlayerView, YourFlag};
 
 use serde::Serialize;

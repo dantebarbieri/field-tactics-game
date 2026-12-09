@@ -62,6 +62,7 @@ fn reason_name(reason: EndReason) -> &'static str {
         EndReason::Timeout => "timeout",
         EndReason::IdleLimit => "idle_limit",
         EndReason::MutualAnnihilation => "mutual_annihilation",
+        EndReason::FlagCaptured => "flag_captured",
     }
 }
 
@@ -118,6 +119,7 @@ mod tests {
             EndReason::Timeout,
             EndReason::IdleLimit,
             EndReason::MutualAnnihilation,
+            EndReason::FlagCaptured,
         ] {
             let serialized = serde_json::to_value(reason).unwrap();
             assert_eq!(serialized, reason_name(reason));
