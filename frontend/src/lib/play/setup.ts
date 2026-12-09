@@ -1,6 +1,6 @@
-import type { PieceKind, Placement, Player, Pos } from '$lib/engine/types';
-import { geometryFor, posKey, samePos } from '$lib/geometry';
-import { gameOfKind, immovableFor } from '$lib/pieces';
+import type { PieceKind, Placement, Player, Pos } from '#lib/engine/types.ts';
+import { geometryFor, posKey, samePos } from '#lib/geometry.ts';
+import { gameOfKind, immovableFor } from '#lib/pieces.ts';
 
 export type SetupStep = { op: 'remove'; pos: Pos } | { op: 'place'; kind: PieceKind; pos: Pos };
 

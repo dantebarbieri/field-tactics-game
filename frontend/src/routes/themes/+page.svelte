@@ -1,21 +1,21 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import Board from '$lib/components/Board.svelte';
-	import CapturedBank from '$lib/components/CapturedBank.svelte';
-	import NoJumpDemo from '$lib/components/NoJumpDemo.svelte';
-	import SealTray from '$lib/components/SealTray.svelte';
-	import { COLOUR_MODES, colourName, isColourMode, paintFor } from '$lib/colours';
-	import { colours } from '$lib/colours.svelte';
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { geometryFor, posKey } from '$lib/geometry';
-	import { motion } from '$lib/motion.svelte';
-	import { PIECES } from '$lib/pieces';
-	import { inventory, previewState, type PreviewPiece } from '$lib/preview';
-	import { BOARD_PALETTES, DEFAULT_CHOICES, isThemeId, PIECE_VARIANTS, resolveChoice, THEMES, type StyleChoice, type ThemeId } from '$lib/themes';
+	import Board from '#lib/components/Board.svelte';
+	import CapturedBank from '#lib/components/CapturedBank.svelte';
+	import NoJumpDemo from '#lib/components/NoJumpDemo.svelte';
+	import SealTray from '#lib/components/SealTray.svelte';
+	import { COLOUR_MODES, colourName, isColourMode, paintFor } from '#lib/colours.ts';
+	import { colours } from '#lib/colours.svelte.ts';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { geometryFor, posKey } from '#lib/geometry.ts';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { PIECES } from '#lib/pieces.ts';
+	import { inventory, previewState, type PreviewPiece } from '#lib/preview.ts';
+	import { BOARD_PALETTES, DEFAULT_CHOICES, isThemeId, PIECE_VARIANTS, resolveChoice, THEMES, type StyleChoice, type ThemeId } from '#lib/themes.ts';
 
 	type BoardPiece = PreviewPiece & { fading?: boolean; raised?: boolean };
 	type Phase = 'rest' | 'before' | 'after';
-	type Board3DComponent = typeof import('$lib/components/Board3D.svelte').default;
+	type Board3DComponent = typeof import('#lib/components/Board3D.svelte').default;
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
 	// The theme preview is Field Tactics only.
@@ -168,7 +168,7 @@
 
 	$effect(() => {
 		if (theme !== '3d' || Board3D || board3dFailed) return;
-		import('$lib/components/Board3D.svelte').then(
+		import('#lib/components/Board3D.svelte').then(
 			(module) => (Board3D = module.default),
 			() => (board3dFailed = true)
 		);

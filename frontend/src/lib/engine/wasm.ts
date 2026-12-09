@@ -1,4 +1,4 @@
-import init, { initSync } from '$lib/pkg/field_tactics_wasm.js';
+import init, { initSync } from '#lib/pkg/field_tactics_wasm.js';
 import type { EngineErrorCode } from './types';
 
 let loading: Promise<void> | null = null;

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { Player } from '$lib/engine/types';
+	import type { Player } from '#lib/engine/types.ts';
 
 	let {
 		next,

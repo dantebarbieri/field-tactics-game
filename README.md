@@ -42,5 +42,5 @@ docker compose up -d --build
 ```
 
 Rust checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-and `cargo test --workspace`. Frontend checks, from `frontend/`: `pnpm build:wasm`,
-then `pnpm exec svelte-check`, `pnpm test` and `pnpm build`.
+and `cargo test --workspace`. Frontend checks (Node 22.17 or newer), from `frontend/`: `pnpm build:wasm`,
+then `pnpm check`, `pnpm test` and `pnpm build`.

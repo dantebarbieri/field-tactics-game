@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { stampArt } from '$lib/stampArt.svelte';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { stampArt } from '#lib/stampArt.svelte.ts';
 	import PieceToken from './PieceToken.svelte';
 
 	let {

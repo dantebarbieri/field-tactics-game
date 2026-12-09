@@ -1,13 +1,13 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
-	import { colours } from '$lib/colours.svelte';
-	import PieceDefs from '$lib/components/PieceDefs.svelte';
-	import PwaBanner from '$lib/components/PwaBanner.svelte';
-	import { gameChoice } from '$lib/game.svelte';
-	import { motion } from '$lib/motion.svelte';
-	import { pwa } from '$lib/pwa/pwa.svelte';
-	import { style } from '$lib/style.svelte';
+	import { colours } from '#lib/colours.svelte.ts';
+	import PieceDefs from '#lib/components/PieceDefs.svelte';
+	import PwaBanner from '#lib/components/PwaBanner.svelte';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { pwa } from '#lib/pwa/pwa.svelte.ts';
+	import { style } from '#lib/style.svelte.ts';
 
 	let { children }: { children: Snippet } = $props();
 

@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
-	import GamePicker from '$lib/components/GamePicker.svelte';
-	import GameScreen from '$lib/components/GameScreen.svelte';
-	import type { Difficulty, LateralMovement, Variant } from '$lib/engine/types';
-	import { gameChoice } from '$lib/game.svelte';
-	import { LocalSession, reasonFor, type LocalOptions } from '$lib/play/local.svelte';
+	import GamePicker from '#lib/components/GamePicker.svelte';
+	import GameScreen from '#lib/components/GameScreen.svelte';
+	import type { Difficulty, LateralMovement, Variant } from '#lib/engine/types.ts';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { LocalSession, reasonFor, type LocalOptions } from '#lib/play/local.svelte.ts';
 
 	type Mode = LocalOptions['kind'];
 

@@ -1,11 +1,11 @@
 <script lang="ts">
-	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
-	import { paintFor } from '$lib/colours';
-	import { colours } from '$lib/colours.svelte';
-	import type { PieceKind, Player, Pos, Variant } from '$lib/engine/types';
-	import { geometryFor, MARGIN, posKey } from '$lib/geometry';
-	import { pieceName } from '$lib/pieces';
-	import { PIXEL } from '$lib/themes';
+	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
+	import { paintFor } from '#lib/colours.ts';
+	import { colours } from '#lib/colours.svelte.ts';
+	import type { PieceKind, Player, Pos, Variant } from '#lib/engine/types.ts';
+	import { geometryFor, MARGIN, posKey } from '#lib/geometry.ts';
+	import { pieceName } from '#lib/pieces.ts';
+	import { PIXEL } from '#lib/themes.ts';
 	import PieceToken from './PieceToken.svelte';
 	import Scenery from './Scenery.svelte';
 	import StrategoScenery from './StrategoScenery.svelte';

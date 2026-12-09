@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { COLOUR_MODES } from '$lib/colours';
-	import { colours } from '$lib/colours.svelte';
-	import type { Variant } from '$lib/engine/types';
-	import { motion } from '$lib/motion.svelte';
-	import { style } from '$lib/style.svelte';
-	import { BOARD_PALETTES, PIECE_VARIANTS, THEMES } from '$lib/themes';
+	import { COLOUR_MODES } from '#lib/colours.ts';
+	import { colours } from '#lib/colours.svelte.ts';
+	import type { Variant } from '#lib/engine/types.ts';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { style } from '#lib/style.svelte.ts';
+	import { BOARD_PALETTES, PIECE_VARIANTS, THEMES } from '#lib/themes.ts';
 
 	let { game = 'field_tactics' }: { game?: Variant } = $props();
 

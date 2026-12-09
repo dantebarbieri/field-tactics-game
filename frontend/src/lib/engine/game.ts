@@ -1,4 +1,4 @@
-import * as wasm from '$lib/pkg/field_tactics_wasm.js';
+import * as wasm from '#lib/pkg/field_tactics_wasm.js';
 import { guard } from './wasm';
 import type {
 	AnyRuleSet,

@@ -1,12 +1,12 @@
 <script lang="ts">
 	import * as THREE from 'three';
 	import { onMount } from 'svelte';
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { motion } from '$lib/motion.svelte';
-	import { PIECE_ORDER, PIECES } from '$lib/pieces';
-	import { TEAM } from '$lib/themes';
-	import { disposeAll, disposeObject, material, rankLabel, rippleCloth } from '$lib/three/models';
-	import { getModelSet, MODEL_SETS } from '$lib/three/sets';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { PIECE_ORDER, PIECES } from '#lib/pieces.ts';
+	import { TEAM } from '#lib/themes.ts';
+	import { disposeAll, disposeObject, material, rankLabel, rippleCloth } from '#lib/three/models.ts';
+	import { getModelSet, MODEL_SETS } from '#lib/three/sets.ts';
 
 	interface Cell {
 		key: string;

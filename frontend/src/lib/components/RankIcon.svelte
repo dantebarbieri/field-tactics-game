@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { PieceKind } from '$lib/engine/types';
+	import type { PieceKind } from '#lib/engine/types.ts';
 	import PieceGlyph from './PieceGlyph.svelte';
 
 	let {

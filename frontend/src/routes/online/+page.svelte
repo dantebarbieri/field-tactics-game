@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy, onMount } from 'svelte';
-	import GamePicker from '$lib/components/GamePicker.svelte';
-	import GameScreen from '$lib/components/GameScreen.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import { type LateralMovement, type Player, type Variant } from '$lib/engine/types';
-	import { loadEngine } from '$lib/engine/wasm';
-	import { gameChoice } from '$lib/game.svelte';
-	import { gameInfo } from '$lib/games';
-	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, spectateRoom } from '$lib/online/api';
-	import { formatClock, inviteLink, parseInvite, timerLabel, type Entered, type Role, type ServerMeta } from '$lib/online/protocol';
-	import { presence, rematchOffer, remaining, shortTimer } from '$lib/online/room';
-	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '$lib/online/saved';
-	import { OnlineSession } from '$lib/online/session.svelte';
+	import GamePicker from '#lib/components/GamePicker.svelte';
+	import GameScreen from '#lib/components/GameScreen.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import { type LateralMovement, type Player, type Variant } from '#lib/engine/types.ts';
+	import { loadEngine } from '#lib/engine/wasm.ts';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { gameInfo } from '#lib/games.ts';
+	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, spectateRoom } from '#lib/online/api.ts';
+	import { formatClock, inviteLink, parseInvite, timerLabel, type Entered, type Role, type ServerMeta } from '#lib/online/protocol.ts';
+	import { presence, rematchOffer, remaining, shortTimer } from '#lib/online/room.ts';
+	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
+	import { OnlineSession } from '#lib/online/session.svelte.ts';
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
 	const invited = parseInvite(params.get('code') ?? '');

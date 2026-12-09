@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { PIECE_ORDER, PIECES } from '$lib/pieces';
+	import type { PieceKind, Player } from '#lib/engine/types.ts';
+	import { PIECE_ORDER, PIECES } from '#lib/pieces.ts';
 	import StampFace from './StampFace.svelte';
 
 	let {

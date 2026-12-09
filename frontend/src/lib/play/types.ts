@@ -1,4 +1,4 @@
-import type { Difficulty, GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '$lib/engine/types';
+import type { Difficulty, GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 
 /** Who is on the other side of the table. */
 export type SessionKind = 'bot' | 'hotseat' | 'online';

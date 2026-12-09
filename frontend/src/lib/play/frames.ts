@@ -1,8 +1,8 @@
-import type { BoardPiece } from '$lib/boardTypes';
-import { colourName } from '$lib/colours';
-import type { MoveReport, PieceKind, Player, PlayerView, Variant } from '$lib/engine/types';
-import { geometryFor } from '$lib/geometry';
-import { pieceName } from '$lib/pieces';
+import type { BoardPiece } from '#lib/boardTypes.ts';
+import { colourName } from '#lib/colours.ts';
+import type { MoveReport, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
+import { geometryFor } from '#lib/geometry.ts';
+import { pieceName } from '#lib/pieces.ts';
 
 export interface ReplayPlan {
 	/** The board just before the move, with the pieces involved on their starting cells. */

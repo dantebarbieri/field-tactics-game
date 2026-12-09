@@ -1,10 +1,10 @@
 <script lang="ts">
-	import Board from '$lib/components/Board.svelte';
-	import PieceToken from '$lib/components/PieceToken.svelte';
-	import { motion } from '$lib/motion.svelte';
-	import { PIECE_ORDER, pieceName } from '$lib/pieces';
-	import { previewState } from '$lib/preview';
-	import { BOARD_PALETTES, PIECE_VARIANTS, THEMES } from '$lib/themes';
+	import Board from '#lib/components/Board.svelte';
+	import PieceToken from '#lib/components/PieceToken.svelte';
+	import { motion } from '#lib/motion.svelte.ts';
+	import { PIECE_ORDER, pieceName } from '#lib/pieces.ts';
+	import { previewState } from '#lib/preview.ts';
+	import { BOARD_PALETTES, PIECE_VARIANTS, THEMES } from '#lib/themes.ts';
 
 	type Flat = 'minimal' | '2d' | '8bit';
 

@@ -1,9 +1,9 @@
 <script lang="ts">
 	// The classic Stratego board: ten by ten, with two two-by-two lakes in the middle. The
 	// lakes are the animated water; the ground is a plain checker so the insignia stay legible.
-	import type { Player } from '$lib/engine/types';
-	import { geometryFor, MARGIN } from '$lib/geometry';
-	import { type BoardStyle, noise, paletteFor } from '$lib/palettes';
+	import type { Player } from '#lib/engine/types.ts';
+	import { geometryFor, MARGIN } from '#lib/geometry.ts';
+	import { type BoardStyle, noise, paletteFor } from '#lib/palettes.ts';
 
 	let {
 		style,

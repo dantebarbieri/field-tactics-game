@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { Variant } from '$lib/engine/types';
-	import { gameChoice } from '$lib/game.svelte';
-	import { GAMES, gameInfo } from '$lib/games';
+	import type { Variant } from '#lib/engine/types.ts';
+	import { gameChoice } from '#lib/game.svelte.ts';
+	import { GAMES, gameInfo } from '#lib/games.ts';
 
 	let {
 		legend = 'Game',

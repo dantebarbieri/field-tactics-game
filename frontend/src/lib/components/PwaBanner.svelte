@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { pwa } from '$lib/pwa/pwa.svelte';
+	import { pwa } from '#lib/pwa/pwa.svelte.ts';
 </script>
 
 {#if pwa.offline}

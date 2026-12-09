@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { CombatChart, PieceKind, Player } from '$lib/engine/types';
-	import { orderFor, PIECES } from '$lib/pieces';
-	import { matchupsFor } from '$lib/play/chart';
-	import type { CellInfo } from '$lib/play/inspect';
+	import type { CombatChart, PieceKind, Player } from '#lib/engine/types.ts';
+	import { orderFor, PIECES } from '#lib/pieces.ts';
+	import { matchupsFor } from '#lib/play/chart.ts';
+	import type { CellInfo } from '#lib/play/inspect.ts';
 	import PieceToken from './PieceToken.svelte';
 	import RankIcon from './RankIcon.svelte';
 	import StampFace from './StampFace.svelte';
