@@ -1,0 +1,454 @@
+// A game on a server: one WebSocket, kept honest.
+//
+// The server owns the truth and sends each connection only what that seat may know, so this
+// class never works out a result itself. Its job is to show the latest view, send the
+// player's actions, and be clear about when it cannot vouch for the board. While the socket
+// is down `live` is false, nothing is queued or retried for the player, and the screen says
+// the position may be out of date; the next `welcome` replaces everything with fresh state.
+
+import type { GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '$lib/engine/types';
+import { REASONS } from '$lib/play/reasons';
+import { planRearrange } from '$lib/play/setup';
+import type { PlaySession, SessionNames } from '$lib/play/types';
+import {
+	REASONS as ONLINE_REASONS,
+	backoffMs,
+	closePolicy,
+	socketUrl,
+	type ClientFrame,
+	type CloseAction,
+	type Role,
+	type RoomSummary,
+	type ServerFrame
+} from './protocol';
+
+export type Connection = 'connecting' | 'live' | 'reconnecting' | 'closed';
+
+/** The part of a WebSocket this class uses, so tests can stand in for the network. */
+export interface SocketLike {
+	readyState: number;
+	onopen: ((event: unknown) => void) | null;
+	onmessage: ((event: { data: unknown }) => void) | null;
+	onclose: ((event: { code: number }) => void) | null;
+	onerror: ((event: unknown) => void) | null;
+	send(data: string): void;
+	close(code?: number, reason?: string): void;
+}
+
+const OPEN = 1;
+const PROBE_MS = 5000;
+
+export interface OnlineOptions {
+	code: string;
+	token: string;
+	/** What this device was given when it created or joined the room. The server confirms it. */
+	role: Role;
+	createSocket?: (url: string) => SocketLike;
+	location?: { protocol: string; host: string };
+	/** Milliseconds from a steady clock; clock countdowns are measured against it. */
+	now?: () => number;
+	random?: () => number;
+	pingMs?: number;
+	/** The server says this seat or room no longer exists, so a saved copy of it is useless. */
+	onForget?: () => void;
+}
+
+export interface Clock {
+	player: Player;
+	/** In the units of `now()`. */
+	endsAt: number;
+}
+
+export class OnlineSession implements PlaySession {
+	readonly kind = 'online' as const;
+	readonly difficulty = null;
+	readonly thinking = false;
+	readonly curtain = null;
+	readonly code: string;
+
+	viewer = $state<Player | null>(null);
+	role = $state<Role>('spectator');
+	view = $state.raw<PlayerView>(undefined as unknown as PlayerView);
+	/** False until the first `welcome`: there is nothing to show before it. */
+	hasView = $state(false);
+	room = $state.raw<RoomSummary | null>(null);
+	connection = $state<Connection>('connecting');
+	/** Failed attempts since the last good connection. */
+	attempts = $state(0);
+	notice = $state<string | null>(null);
+	record = $state.raw<GameRecord | null>(null);
+	game = $state(0);
+	closed = $state.raw<Extract<CloseAction, { retry: false }> | null>(null);
+	/** Whose turn is being timed, and when it runs out. */
+	clock = $state.raw<Clock | null>(null);
+	/** A disconnected seat, and when its game is forfeited. */
+	abandon = $state.raw<Clock | null>(null);
+
+	private marks = $state<Record<number, PieceKind>>({});
+	private readonly token: string;
+	private readonly createSocket: (url: string) => SocketLike;
+	private readonly where: { protocol: string; host: string };
+	private readonly now: () => number;
+	private readonly random: () => number;
+	private readonly pingMs: number;
+	private readonly onForget: (() => void) | null;
+	private socket: SocketLike | null = null;
+	private retryTimer: ReturnType<typeof setTimeout> | null = null;
+	private pingTimer: ReturnType<typeof setInterval> | null = null;
+	private probeTimer: ReturnType<typeof setTimeout> | null = null;
+	private lastSeen = 0;
+	private disposed = false;
+
+	constructor(options: OnlineOptions) {
+		this.code = options.code;
+		this.token = options.token;
+		this.role = options.role;
+		this.viewer = options.role === 'spectator' ? null : options.role;
+		this.createSocket = options.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
+		this.where = options.location ?? globalThis.location;
+		this.now = options.now ?? (() => performance.now());
+		this.random = options.random ?? Math.random;
+		this.pingMs = options.pingMs ?? 20_000;
+		this.onForget = options.onForget ?? null;
+		this.open();
+	}
+
+	get live(): boolean {
+		return this.connection === 'live';
+	}
+
+	get spectating(): boolean {
+		return this.viewer === null;
+	}
+
+	get names(): SessionNames {
+		const names = this.room?.names;
+		return { south: names?.south ?? 'Opponent', north: names?.north ?? 'Opponent' };
+	}
+
+	/** True once both seats are filled. */
+	get opponentJoined(): boolean {
+		const names = this.room?.names;
+		return !!names && names.south !== null && names.north !== null;
+	}
+
+	// ---- connection ----
+
+	private open(): void {
+		if (this.disposed) return;
+		const socket = this.createSocket(socketUrl(this.where, this.code, this.token));
+		this.socket = socket;
+		socket.onopen = () => {
+			if (socket !== this.socket) return;
+			this.lastSeen = this.now();
+			this.pingTimer = setInterval(() => this.heartbeat(socket), this.pingMs);
+		};
+		socket.onmessage = (event) => {
+			if (socket !== this.socket) return;
+			this.lastSeen = this.now();
+			this.receive(event.data);
+		};
+		socket.onclose = (event) => {
+			if (socket !== this.socket) return;
+			this.lost(event.code);
+		};
+		socket.onerror = () => {
+			// a close always follows; it decides what to do
+		};
+	}
+
+	private heartbeat(socket: SocketLike): void {
+		if (socket !== this.socket) return;
+		if (this.now() - this.lastSeen > this.pingMs * 2.5) {
+			this.drop();
+			return;
+		}
+		this.ping();
+	}
+
+	private ping(): void {
+		if (this.socket?.readyState === OPEN) this.socket.send(JSON.stringify({ type: 'ping' } satisfies ClientFrame));
+	}
+
+	/** Gives up on a socket that has gone quiet and reconnects, rather than trusting it. */
+	private drop(): void {
+		const socket = this.socket;
+		if (!socket) return;
+		this.detach(socket);
+		try {
+			socket.close();
+		} catch {
+			// already gone
+		}
+		this.lost(1006);
+	}
+
+	private detach(socket: SocketLike): void {
+		socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+		this.socket = null;
+		this.clearTimers();
+	}
+
+	private clearTimers(): void {
+		if (this.pingTimer) clearInterval(this.pingTimer);
+		if (this.probeTimer) clearTimeout(this.probeTimer);
+		if (this.retryTimer) clearTimeout(this.retryTimer);
+		this.pingTimer = this.probeTimer = this.retryTimer = null;
+	}
+
+	private lost(code: number): void {
+		if (this.disposed) return;
+		this.clearTimers();
+		this.socket = null;
+		const action = closePolicy(code);
+		if (!action.retry) {
+			this.connection = 'closed';
+			this.closed = action;
+			this.clock = null;
+			if (action.forget) this.onForget?.();
+			return;
+		}
+		this.connection = this.hasView ? 'reconnecting' : 'connecting';
+		const delay = Math.max(backoffMs(this.attempts, this.random), action.minDelayMs);
+		this.attempts += 1;
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = null;
+			this.open();
+		}, delay);
+	}
+
+	/**
+	 * The browser reports that it has no network. Whatever the socket still claims, stop treating the
+	 * board as live: drop it and reconnect (the back-off retries fail until the network is back).
+	 */
+	offline(): void {
+		if (this.disposed || this.connection !== 'live') return;
+		this.drop();
+	}
+
+	/**
+	 * The tab came back to the foreground or the network returned: reconnect at once instead of
+	 * waiting out a back-off, or check that a connection that looks fine still answers.
+	 */
+	nudge(): void {
+		if (this.disposed || this.connection === 'closed') return;
+		if (this.retryTimer) {
+			clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+			this.open();
+			return;
+		}
+		const socket = this.socket;
+		if (this.connection !== 'live' || !socket || this.probeTimer) return;
+		const before = this.lastSeen;
+		this.ping();
+		this.probeTimer = setTimeout(() => {
+			this.probeTimer = null;
+			if (socket === this.socket && this.lastSeen === before) this.drop();
+		}, PROBE_MS);
+	}
+
+	// ---- incoming ----
+
+	private receive(data: unknown): void {
+		if (typeof data !== 'string') return;
+		let frame: ServerFrame;
+		try {
+			frame = JSON.parse(data) as ServerFrame;
+		} catch {
+			return;
+		}
+		switch (frame.type) {
+			case 'welcome':
+				this.role = frame.role;
+				this.viewer = frame.role === 'spectator' ? null : frame.role;
+				this.room = frame.room;
+				this.adopt(frame.room.games);
+				this.view = frame.view;
+				this.hasView = true;
+				this.record = frame.record ?? null;
+				this.setClocks(frame.deadline, frame.room.abandon);
+				this.prune();
+				this.connection = 'live';
+				this.attempts = 0;
+				this.closed = null;
+				this.notice = null;
+				break;
+			case 'view':
+				if (frame.game < this.game) break;
+				this.adopt(frame.game);
+				this.view = frame.view;
+				this.setClocks(frame.deadline, this.room?.abandon ?? null);
+				this.prune();
+				break;
+			case 'game_over':
+				if (frame.game < this.game) break;
+				this.adopt(frame.game);
+				this.view = frame.view;
+				this.record = frame.record;
+				this.clock = null;
+				this.prune();
+				break;
+			case 'room':
+				this.room = frame.room;
+				this.setClocks(undefined, frame.room.abandon);
+				break;
+			case 'error':
+				this.notice = REASONS[frame.code] ?? ONLINE_REASONS[frame.code] ?? frame.message;
+				break;
+			case 'pong':
+				break;
+		}
+	}
+
+	/** A new game in the same room starts afresh: stamps and the old record no longer apply. */
+	private adopt(game: number): void {
+		if (game === this.game) return;
+		this.game = game;
+		this.marks = {};
+		this.record = null;
+	}
+
+	private setClocks(
+		deadline: { player: Player; remaining_ms: number } | null | undefined,
+		abandon: { player: Player; remaining_ms: number } | null
+	): void {
+		const at = this.now();
+		if (deadline !== undefined) this.clock = deadline ? { player: deadline.player, endsAt: at + deadline.remaining_ms } : null;
+		this.abandon = abandon ? { player: abandon.player, endsAt: at + abandon.remaining_ms } : null;
+	}
+
+	/** A stamp belongs to a piece that is still on the board and still hidden. */
+	private prune(): void {
+		const seat = this.viewer;
+		if (!seat || !this.view) return;
+		const live = new Set(this.view.pieces.filter((piece) => piece.owner !== seat && piece.kind === null).map((piece) => piece.id));
+		for (const id of Object.keys(this.marks)) {
+			if (!live.has(Number(id))) delete this.marks[Number(id)];
+		}
+	}
+
+	// ---- outgoing: an action is sent now or refused now, never held for later ----
+
+	private refusal(): string | null {
+		if (this.viewer === null) return ONLINE_REASONS.not_a_player;
+		const socket = this.socket;
+		if (this.connection === 'closed') return 'This game is no longer connected.';
+		if (this.connection !== 'live' || !socket || socket.readyState !== OPEN) {
+			return 'You are offline, so that was not sent. Try again once the game reconnects.';
+		}
+		return null;
+	}
+
+	private act(frame: ClientFrame): boolean {
+		const refusal = this.refusal();
+		this.notice = refusal;
+		if (refusal) return false;
+		this.socket!.send(JSON.stringify(frame));
+		return true;
+	}
+
+	private cell(pos: Pos) {
+		return { row: pos.row, col: pos.col };
+	}
+
+	place(kind: PieceKind, pos: Pos): boolean {
+		return this.act({ type: 'setup', action: 'place', kind, ...this.cell(pos) });
+	}
+
+	remove(pos: Pos): boolean {
+		return this.act({ type: 'setup', action: 'remove', ...this.cell(pos) });
+	}
+
+	moveSetup(from: Pos, to: Pos): boolean {
+		const refusal = this.refusal();
+		if (refusal) {
+			this.notice = refusal;
+			return false;
+		}
+		const seat = this.viewer!;
+		const mine = this.view?.setup?.yours;
+		if (!mine) {
+			this.notice = REASONS.wrong_phase;
+			return false;
+		}
+		const plan = planRearrange(seat, mine.placements, mine.no_immovables, from, to);
+		if (!plan.ok) {
+			this.notice = plan.reason;
+			return false;
+		}
+		for (const step of plan.steps) {
+			const sent =
+				step.op === 'remove'
+					? this.act({ type: 'setup', action: 'remove', ...this.cell(step.pos) })
+					: this.act({ type: 'setup', action: 'place', kind: step.kind, ...this.cell(step.pos) });
+			if (!sent) return false;
+		}
+		return true;
+	}
+
+	clear(): boolean {
+		return this.act({ type: 'setup', action: 'clear' });
+	}
+
+	randomFill(): boolean {
+		return this.act({ type: 'setup', action: 'random_fill' });
+	}
+
+	chance(): boolean {
+		return this.act({ type: 'setup', action: 'clear' }) && this.act({ type: 'setup', action: 'random_fill' });
+	}
+
+	async ready(): Promise<boolean> {
+		const pool = this.view?.setup?.yours?.pool ?? [];
+		if (pool.some((entry) => entry.remaining > 0) && !this.randomFill()) return false;
+		return this.act({ type: 'setup', action: 'ready' });
+	}
+
+	unready(): boolean {
+		return this.act({ type: 'setup', action: 'unready' });
+	}
+
+	async move(move: Move): Promise<boolean> {
+		return this.act({ type: 'move', from: this.cell(move.from), to: this.cell(move.to) });
+	}
+
+	async resign(): Promise<boolean> {
+		return this.act({ type: 'resign' });
+	}
+
+	/** Votes for another game against the same opponent, or withdraws the vote. */
+	rematch(vote = true): boolean {
+		return this.act({ type: 'rematch', vote });
+	}
+
+	dismissCurtain(): void {}
+
+	stamps(): Record<number, PieceKind> {
+		return this.viewer ? this.marks : {};
+	}
+
+	stamp(pieceId: number, kind: PieceKind | null): void {
+		const seat = this.viewer;
+		if (!seat || !this.view) return;
+		const target = this.view.pieces.find((piece) => piece.id === pieceId);
+		if (!target || target.owner === seat || target.kind !== null) return;
+		if (kind) this.marks[pieceId] = kind;
+		else delete this.marks[pieceId];
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.clearTimers();
+		const socket = this.socket;
+		this.socket = null;
+		if (socket) {
+			socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+			try {
+				socket.close(1000, 'leaving');
+			} catch {
+				// already gone
+			}
+		}
+	}
+}

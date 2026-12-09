@@ -6,26 +6,12 @@ import { LocalGame } from '$lib/engine/game';
 import { EngineWorker } from '$lib/engine/worker-client';
 import { opponent } from '$lib/engine/types';
 import type { Difficulty, GameRecord, Move, PieceKind, Player, PlayerView, Pos, RuleSet } from '$lib/engine/types';
+import { REASONS } from './reasons';
 import { planRearrange, undoSteps, type SetupStep } from './setup';
 import type { PlaySession, SessionKind, SessionNames } from './types';
 
 /** The computer waits at least this long, so its reply is readable rather than instant. */
 const MIN_THINK_MS = 700;
-
-const REASONS: Record<string, string> = {
-	wrong_phase: 'That is not possible right now.',
-	not_your_turn: 'It is not your turn.',
-	already_ready: 'You are already ready.',
-	outside_your_half: 'Pieces start on your own half of the board.',
-	cell_occupied: 'That cell is already taken.',
-	pool_empty: 'You have no more of that piece to place.',
-	immovable_on_bridge_front: 'Mines and the Regiment cannot start on the cells in front of a bridge.',
-	needs_mobile_piece: 'Keep enough room for the pieces that can move.',
-	setup_incomplete: 'Place every piece first.',
-	no_piece_there: 'There is no piece there.',
-	not_your_piece: 'That is not your piece.',
-	illegal_move: 'That move is not allowed.'
-};
 
 export function reasonFor(error: unknown): string {
 	if (error instanceof EngineError) return REASONS[error.code] ?? error.message;
@@ -50,6 +36,8 @@ export class LocalSession implements PlaySession {
 	readonly kind: Extract<SessionKind, 'bot' | 'hotseat'>;
 	readonly names: SessionNames;
 	readonly difficulty: Difficulty | null;
+	/** A game on this page is always current. */
+	readonly live = true;
 
 	viewer = $state<Player | null>(null);
 	view = $state.raw<PlayerView>(undefined as unknown as PlayerView);

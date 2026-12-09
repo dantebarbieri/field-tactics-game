@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
 	import { paintFor } from '$lib/colours';
 	import { colours } from '$lib/colours.svelte';
@@ -30,12 +30,26 @@
 	let {
 		session,
 		onexit,
-		onrematch = null
+		onrematch = null,
+		rematchLabel = 'Play again',
+		rematchNote = null,
+		statusText = null,
+		banner,
+		stripExtra
 	}: {
 		session: PlaySession;
 		onexit: () => void;
 		/** Offered on the result screen when a fresh game can be started from here. */
 		onrematch?: (() => void) | null;
+		rematchLabel?: string;
+		/** Shown beside the rematch button, for example who has asked for one. */
+		rematchNote?: string | null;
+		/** Replaces the status line when the page knows something the session does not. */
+		statusText?: string | null;
+		/** Room for page-level notices above the board, such as a lost connection. */
+		banner?: Snippet;
+		/** Extra detail beside a player's name, such as a clock or whether they are connected. */
+		stripExtra?: Snippet<[Player]>;
 	} = $props();
 
 	const chart = combatChart();
@@ -45,11 +59,13 @@
 	const enemy = $derived(opponent(seat));
 	const phase = $derived(view.phase);
 	const covered = $derived(session.curtain !== null);
+	const live = $derived(session.live);
+	const spectating = $derived(session.viewer === null);
 	const stamps = $derived(session.stamps());
 	const setup = $derived(view.setup);
 	const mine = $derived(setup?.yours ?? null);
 	const ready = $derived(setup?.ready[seat] ?? false);
-	const myTurn = $derived(phase === 'play' && !covered && view.turn === session.viewer);
+	const myTurn = $derived(phase === 'play' && !covered && live && view.turn === session.viewer);
 
 	let armedPool = $state<PieceKind | null>(null);
 	let armedStamp = $state<PieceKind | null>(null);
@@ -174,7 +190,13 @@
 			seenPly = ply;
 			selected = null;
 			const plan = replayPlan(session.view);
-			if (!plan) return;
+			if (!plan) {
+				// a fresh game in the same room: nothing from the last one carries over
+				narration = '';
+				armedStamp = armedPool = null;
+				cancelAnimation();
+				return;
+			}
 			if (plan.report.mover !== session.viewer) void run(plan);
 			else narration = plan.text;
 		});
@@ -276,7 +298,7 @@
 			if (!ready) session.place(data.slice(6) as PieceKind, pos);
 			return;
 		}
-		if (phase !== 'play' || data.startsWith('place:') || !(data in PIECES)) return;
+		if (!canStamp || data.startsWith('place:') || !(data in PIECES)) return;
 		const here = infoAt(pos);
 		if (here.id !== null && !here.mine && here.kind === null) session.stamp(here.id, data as PieceKind);
 	}
@@ -286,9 +308,15 @@
 		if (session.remove(pos) && selected && samePos(selected, pos)) selected = null;
 	}
 
-	const you = $derived(session.kind === 'hotseat' ? session.names[seat] : 'you');
+	const named = $derived(session.kind === 'hotseat' || spectating);
+	const you = $derived(named ? session.names[seat] : 'you');
 	const status = $derived.by(() => {
+		if (statusText) return statusText;
 		if (phase === 'over') return 'Game over';
+		if (spectating) {
+			if (phase === 'setup') return 'The players are placing their pieces';
+			return view.turn ? `${session.names[view.turn]} to move` : '';
+		}
 		if (phase === 'setup') {
 			if (!ready) return 'Place your pieces';
 			return session.kind === 'online' ? `Waiting for ${session.names[enemy]} to finish placing` : 'Ready';
@@ -305,7 +333,7 @@
 	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode));
 	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode));
 	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode));
-	const canStamp = $derived(phase === 'play' && !covered);
+	const canStamp = $derived(phase === 'play' && !covered && !spectating);
 	const stampTarget = $derived(canStamp && info && info.id !== null && !info.mine && info.kind === null ? info.id : null);
 	const taken = $derived(view.captured[enemy]);
 	const lost = $derived(view.captured[seat]);
@@ -325,6 +353,7 @@
 		{:else if phase === 'play' && view.turn === player}
 			<span class="tag on">{player === enemy && session.thinking ? 'Thinking…' : 'To move'}</span>
 		{/if}
+		{#if stripExtra}{@render stripExtra(player)}{/if}
 	</div>
 {/snippet}
 
@@ -339,7 +368,9 @@
 		</div>
 	</header>
 
-	<div class="layout" class:setup={phase === 'setup'}>
+	{#if banner}{@render banner()}{/if}
+
+	<div class="layout" class:setup={phase === 'setup'} class:stale={!live}>
 		<div class="board-col">
 			{@render strip(enemy)}
 			<PlayBoard
@@ -386,9 +417,11 @@
 			{/if}
 
 			{#if phase === 'setup'}
-				{#if ready}
+				{#if spectating}
+					<p class="small">You are watching. Every piece stays hidden until the game ends.</p>
+				{:else if ready}
 					<div class="actions">
-						<button type="button" onclick={() => session.unready()}>Change my setup</button>
+						<button type="button" onclick={() => session.unready()} disabled={!live}>Change my setup</button>
 					</div>
 				{:else if mine}
 					<PoolPanel
@@ -403,40 +436,44 @@
 						variant={flatVariant}
 					/>
 					<div class="actions">
-						<button type="button" onclick={() => session.randomFill()}>Random fill</button>
-						<button type="button" onclick={() => session.chance()}>Chance</button>
-						<button type="button" onclick={() => session.clear()}>Clear</button>
+						<button type="button" onclick={() => session.randomFill()} disabled={!live}>Random fill</button>
+						<button type="button" onclick={() => session.chance()} disabled={!live}>Chance</button>
+						<button type="button" onclick={() => session.clear()} disabled={!live}>Clear</button>
 						{#if selected}
-							<button type="button" onclick={() => remove(selected!)}>Take back</button>
+							<button type="button" onclick={() => remove(selected!)} disabled={!live}>Take back</button>
 						{/if}
-						<button type="button" class="primary" onclick={() => void session.ready()}>Ready</button>
+						<button type="button" class="primary" onclick={() => void session.ready()} disabled={!live}>Ready</button>
 					</div>
 					<p class="small">Anything you leave in the tray is dealt at random when you press Ready.</p>
 				{/if}
 			{:else if phase === 'play'}
 				<div class="actions">
 					<button type="button" onclick={replay} disabled={!view.last_move || covered}>Replay last move</button>
-					<button type="button" class="danger" onclick={() => (showResign = true)}>Resign</button>
+					{#if !spectating}
+						<button type="button" class="danger" onclick={() => (showResign = true)} disabled={!live}>Resign</button>
+					{/if}
 				</div>
-				<details bind:open={trayOpen} class="trayBox">
-					<summary>Stamps</summary>
-					<StampTray
-						armed={armedStamp}
-						onarm={(kind) => {
-							armedStamp = kind;
-							selected = null;
-						}}
-						placed={stampCounts(stamps, view)}
-						left={enemyLeft(view, seat)}
-						onclear={() => {
-							for (const id of Object.keys(stamps)) session.stamp(Number(id), null);
-						}}
-						owner={enemyPaint}
-						style={style.flat}
-						variant={flatVariant}
-						{model}
-					/>
-				</details>
+				{#if !spectating}
+					<details bind:open={trayOpen} class="trayBox">
+						<summary>Stamps</summary>
+						<StampTray
+							armed={armedStamp}
+							onarm={(kind) => {
+								armedStamp = kind;
+								selected = null;
+							}}
+							placed={stampCounts(stamps, view)}
+							left={enemyLeft(view, seat)}
+							onclear={() => {
+								for (const id of Object.keys(stamps)) session.stamp(Number(id), null);
+							}}
+							owner={enemyPaint}
+							style={style.flat}
+							variant={flatVariant}
+							{model}
+						/>
+					</details>
+				{/if}
 			{:else if result}
 				<div class="over" data-outcome={result.outcome ?? 'none'}>
 					<p class="headline">{result.headline}</p>
@@ -444,8 +481,11 @@
 					<div class="actions">
 						<button type="button" onclick={() => (showResult = true)}>Show result</button>
 						<button type="button" onclick={replay} disabled={!view.last_move}>Replay last move</button>
-						{#if onrematch}<button type="button" class="primary" onclick={onrematch}>Play again</button>{/if}
+						{#if onrematch}
+							<button type="button" class="primary" onclick={onrematch} disabled={!live}>{rematchLabel}</button>
+						{/if}
 					</div>
+					{#if rematchNote}<p class="small" role="status">{rematchNote}</p>{/if}
 				</div>
 			{/if}
 
@@ -460,7 +500,7 @@
 					variant={flatVariant}
 				/>
 				<CapturedBank
-					title={session.kind === 'hotseat' ? `Lost by ${you}` : 'Your lost pieces'}
+					title={named ? `Lost by ${you}` : 'Your lost pieces'}
 					owner={seat}
 					viewer={session.viewer}
 					pieces={lost}
@@ -520,6 +560,8 @@
 					onrematch();
 				}
 			: null}
+		{rematchLabel}
+		note={rematchNote}
 		{onexit}
 	/>
 {/if}
@@ -602,6 +644,12 @@
 
 	.layout.setup {
 		--reserve: 24rem;
+	}
+
+	/* The board is shown but not trusted while the connection is down. */
+	.layout.stale .board-col {
+		opacity: 0.55;
+		filter: grayscale(0.5);
 	}
 
 	.board-col {

@@ -1,6 +1,9 @@
 <script lang="ts">
 	import StylePicker from '$lib/components/StylePicker.svelte';
+	import { loadSaved } from '$lib/online/saved';
 	import { pwa } from '$lib/pwa/pwa.svelte';
+
+	const saved = loadSaved();
 </script>
 
 <svelte:head>
@@ -18,9 +21,19 @@
 	</header>
 
 	<nav class="menu" aria-label="Game menu">
+		{#if saved}
+			<a class="card resume" href="/online">
+				<strong>Rejoin your game</strong>
+				<span>Room {saved.code}. Pick up where you left off.</span>
+			</a>
+		{/if}
 		<a class="card primary" href="/play">
 			<strong>Play the computer</strong>
 			<span>Four strengths, from Recruit to General.</span>
+		</a>
+		<a class="card" href="/online">
+			<strong>Play with a friend</strong>
+			<span>Make a private room and share a code or link. No account, not rated.</span>
 		</a>
 		<a class="card" href="/play?mode=hotseat">
 			<strong>Pass and play</strong>
@@ -104,6 +117,10 @@
 		border-color: transparent;
 		background: var(--accent);
 		color: #1b1405;
+	}
+
+	.card.resume {
+		border-color: var(--accent);
 	}
 
 	.card span {

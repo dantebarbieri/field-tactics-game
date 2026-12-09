@@ -7,6 +7,8 @@
 		text,
 		onreview,
 		onrematch,
+		rematchLabel = 'Play again',
+		note = null,
 		onexit
 	}: {
 		open: boolean;
@@ -14,6 +16,9 @@
 		/** Closes the dialog and leaves the finished board, now face-up, on screen. */
 		onreview: () => void;
 		onrematch?: (() => void) | null;
+		rematchLabel?: string;
+		/** Who has asked for a rematch, when it is a vote between two people. */
+		note?: string | null;
 		onexit: () => void;
 	} = $props();
 </script>
@@ -23,9 +28,10 @@
 		<p class="headline">{text.headline}</p>
 		<p class="reason">{text.reason}</p>
 		<p class="note">Every piece is now face-up on the board so you can look back over the game.</p>
+		{#if note}<p class="note" role="status">{note}</p>{/if}
 		<div class="actions">
 			<button type="button" class="ghost" onclick={onreview}>Review the board</button>
-			{#if onrematch}<button type="button" class="primary" onclick={onrematch}>Play again</button>{/if}
+			{#if onrematch}<button type="button" class="primary" onclick={onrematch}>{rematchLabel}</button>{/if}
 			<button type="button" class="ghost" onclick={onexit}>Menu</button>
 		</div>
 	</div>

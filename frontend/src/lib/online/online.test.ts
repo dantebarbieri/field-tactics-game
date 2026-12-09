@@ -1,0 +1,495 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PlayerView, RuleSet } from '../engine/types';
+import { backoffMs, closePolicy, formatClock, inviteLink, normaliseCode, parseInvite, socketUrl, timerLabel } from './protocol';
+import type { RoomSummary } from './protocol';
+import { loadSaved, saveRoom } from './saved';
+import { presence, remaining, rematchOffer, shortTimer } from './room';
+import { OnlineSession, type SocketLike } from './session.svelte';
+
+class FakeSocket implements SocketLike {
+	static all: FakeSocket[] = [];
+	readyState = 0;
+	onopen: ((event: unknown) => void) | null = null;
+	onmessage: ((event: { data: unknown }) => void) | null = null;
+	onclose: ((event: { code: number }) => void) | null = null;
+	onerror: ((event: unknown) => void) | null = null;
+	sent: string[] = [];
+
+	constructor(readonly url: string) {
+		FakeSocket.all.push(this);
+	}
+
+	send(data: string) {
+		this.sent.push(data);
+	}
+
+	close() {
+		this.readyState = 3;
+	}
+
+	open() {
+		this.readyState = 1;
+		this.onopen?.({});
+	}
+
+	push(frame: object) {
+		this.onmessage?.({ data: JSON.stringify(frame) });
+	}
+
+	drop(code = 1006) {
+		this.readyState = 3;
+		this.onclose?.({ code });
+	}
+
+	frames() {
+		return this.sent.map((text) => JSON.parse(text));
+	}
+}
+
+const rules = { lateral_movement: 'one_space' } as RuleSet;
+
+function room(extra: Partial<RoomSummary> = {}): RoomSummary {
+	return {
+		code: 'K7QXD',
+		phase: 'setup',
+		names: { south: 'Ann', north: 'Ben' },
+		connected: { south: true, north: true },
+		spectators: 0,
+		rules,
+		timer_seconds: null,
+		rematch: { south: false, north: false },
+		games: 1,
+		abandon: null,
+		...extra
+	};
+}
+
+function view(extra: Partial<PlayerView> = {}): PlayerView {
+	return {
+		viewer: 'south',
+		phase: 'setup',
+		rules,
+		turn: null,
+		first: null,
+		ply: 0,
+		idle_plies: 0,
+		pieces: [],
+		captured: { south: [], north: [] },
+		legal_moves: [],
+		last_move: null,
+		prior_move: null,
+		your_flag: null,
+		result: null,
+		setup: {
+			ready: { south: false, north: false },
+			placed: { south: 0, north: 0 },
+			yours: { placements: [], pool: [{ kind: 'general', remaining: 1 }], no_immovables: [] }
+		},
+		...extra
+	};
+}
+
+const welcome = (role: 'south' | 'north' | 'spectator' = 'south', extra: object = {}) => ({
+	type: 'welcome',
+	role,
+	room: room(),
+	view: view({ viewer: role === 'spectator' ? null : role }),
+	deadline: null,
+	...extra
+});
+
+let clockNow = 0;
+
+function start(role: 'south' | 'north' | 'spectator' = 'south', onForget?: () => void) {
+	const session = new OnlineSession({
+		code: 'K7QXD',
+		token: 'secret-token',
+		role,
+		createSocket: (url) => new FakeSocket(url),
+		location: { protocol: 'https:', host: 'example.test' },
+		now: () => clockNow,
+		random: () => 0.5,
+		onForget
+	});
+	return { session, socket: () => FakeSocket.all[FakeSocket.all.length - 1] };
+}
+
+beforeEach(() => {
+	FakeSocket.all = [];
+	clockNow = 0;
+	vi.useFakeTimers();
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe('room codes and links', () => {
+	it('accepts a typed code, a pasted link and nothing else', () => {
+		expect(normaliseCode(' k7qxd ')).toBe('K7QXD');
+		expect(normaliseCode('K7QX')).toBeNull();
+		expect(normaliseCode('K7QXO')).toBeNull();
+		expect(parseInvite('https://games.example/online?code=k7qxd')).toBe('K7QXD');
+		expect(parseInvite('/online?code=K7QXD&x=1')).toBe('K7QXD');
+		expect(parseInvite('hello world')).toBeNull();
+		expect(parseInvite('')).toBeNull();
+	});
+
+	it('builds the invitation link and the socket address', () => {
+		expect(inviteLink('https://games.example', 'K7QXD')).toBe('https://games.example/online?code=K7QXD');
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', 'tok')).toBe('wss://a.test/api/rooms/K7QXD/ws?token=tok');
+		expect(socketUrl({ protocol: 'http:', host: 'localhost:5173' }, 'K7QXD', 'tok')).toMatch(/^ws:\/\/localhost:5173\//);
+	});
+
+	it('formats clocks and timer choices', () => {
+		expect(formatClock(65_000)).toBe('1:05');
+		expect(formatClock(-5)).toBe('0:00');
+		expect(timerLabel(null)).toBe('No timer');
+		expect(timerLabel(120)).toBe('2 min per turn');
+		expect(timerLabel(30)).toBe('30 s per turn');
+	});
+});
+
+describe('reconnect policy', () => {
+	it('backs off from 1 s up to 15 s', () => {
+		const middle = () => 0.5;
+		expect([0, 1, 2, 3, 4, 5, 9].map((n) => backoffMs(n, middle))).toEqual([1000, 2000, 4000, 8000, 15000, 15000, 15000]);
+		expect(backoffMs(0, () => 0)).toBeLessThan(1000);
+		expect(backoffMs(20, () => 1)).toBe(15000);
+	});
+
+	it('forgets a seat that is gone and keeps one that was only replaced', () => {
+		expect(closePolicy(4401)).toMatchObject({ retry: false, forget: true });
+		expect(closePolicy(4404)).toMatchObject({ retry: false, forget: true });
+		expect(closePolicy(4409)).toMatchObject({ retry: false, forget: false });
+		expect(closePolicy(4400)).toMatchObject({ retry: false });
+		expect(closePolicy(1006)).toEqual({ retry: true, minDelayMs: 0 });
+		expect(closePolicy(4503)).toEqual({ retry: true, minDelayMs: 5000 });
+	});
+});
+
+describe('OnlineSession', () => {
+	it('is not live until the server has sent a welcome', () => {
+		const { session, socket } = start();
+		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws?token=secret-token');
+		socket().open();
+		expect(session.live).toBe(false);
+		expect(session.hasView).toBe(false);
+		socket().push(welcome());
+		expect(session.live).toBe(true);
+		expect(session.hasView).toBe(true);
+		expect(session.viewer).toBe('south');
+		expect(session.names).toEqual({ south: 'Ann', north: 'Ben' });
+		session.dispose();
+	});
+
+	it('refuses actions while offline instead of queueing them', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		const first = socket();
+		first.drop(1006);
+		expect(session.connection).toBe('reconnecting');
+		expect(session.live).toBe(false);
+
+		expect(session.place('general', { row: 5, col: 0 })).toBe(false);
+		expect(session.notice).toMatch(/offline/i);
+		expect(await session.resign()).toBe(false);
+		expect(await session.move({ from: { row: 4, col: 1 }, to: { row: 3, col: 1 } })).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = socket();
+		expect(second).not.toBe(first);
+		second.open();
+		// still not live, and nothing was held back to be sent now
+		expect(session.live).toBe(false);
+		expect(second.sent).toEqual([]);
+		second.push(welcome());
+		expect(session.live).toBe(true);
+		expect(second.sent).toEqual([]);
+		expect(session.notice).toBeNull();
+		session.dispose();
+	});
+
+	it('reconnects with growing delays and the same token', async () => {
+		const { session, socket } = start();
+		socket().drop(1006);
+		expect(FakeSocket.all).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(FakeSocket.all).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(FakeSocket.all).toHaveLength(2);
+		socket().drop(1006);
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(FakeSocket.all).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(FakeSocket.all).toHaveLength(3);
+		expect(socket().url).toContain('token=secret-token');
+		expect(session.connection).toBe('connecting');
+		expect(session.attempts).toBe(2);
+		session.dispose();
+	});
+
+	it('stops and forgets the saved seat when the token is refused', () => {
+		const forget = vi.fn();
+		const { session, socket } = start('south', forget);
+		socket().drop(4401);
+		expect(session.connection).toBe('closed');
+		expect(session.closed?.reason).toBe('invalid');
+		expect(forget).toHaveBeenCalledOnce();
+		vi.advanceTimersByTime(60_000);
+		expect(FakeSocket.all).toHaveLength(1);
+	});
+
+	it('does not forget a seat that another tab took over', () => {
+		const forget = vi.fn();
+		const { session, socket } = start('south', forget);
+		socket().open();
+		socket().push(welcome());
+		socket().drop(4409);
+		expect(session.connection).toBe('closed');
+		expect(session.closed?.reason).toBe('replaced');
+		expect(forget).not.toHaveBeenCalled();
+	});
+
+	it('sends setup and play actions as the server expects them', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		session.place('general', { row: 5, col: 2 });
+		session.remove({ row: 5, col: 2 });
+		session.clear();
+		session.randomFill();
+		expect(await session.ready()).toBe(true);
+		await session.move({ from: { row: 4, col: 1 }, to: { row: 3, col: 1 } });
+		await session.resign();
+		session.rematch(true);
+		expect(socket().frames()).toEqual([
+			{ type: 'setup', action: 'place', kind: 'general', row: 5, col: 2 },
+			{ type: 'setup', action: 'remove', row: 5, col: 2 },
+			{ type: 'setup', action: 'clear' },
+			{ type: 'setup', action: 'random_fill' },
+			{ type: 'setup', action: 'random_fill' },
+			{ type: 'setup', action: 'ready' },
+			{ type: 'move', from: { row: 4, col: 1 }, to: { row: 3, col: 1 } },
+			{ type: 'resign' },
+			{ type: 'rematch', vote: true }
+		]);
+		session.dispose();
+	});
+
+	it('deals what is left before pressing ready, and only then', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(
+			welcome('south', {
+				view: view({ setup: { ready: { south: false, north: false }, placed: { south: 23, north: 0 }, yours: { placements: [], pool: [{ kind: 'general', remaining: 0 }], no_immovables: [] } } })
+			})
+		);
+		await session.ready();
+		expect(socket().frames()).toEqual([{ type: 'setup', action: 'ready' }]);
+		session.dispose();
+	});
+
+	it('moves a setup piece as a remove then a place', () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(
+			welcome('south', {
+				view: view({
+					setup: {
+						ready: { south: false, north: false },
+						placed: { south: 1, north: 0 },
+						yours: { placements: [{ pos: { row: 5, col: 2 }, kind: 'general' }], pool: [], no_immovables: [] }
+					}
+				})
+			})
+		);
+		expect(session.moveSetup({ row: 5, col: 2 }, { row: 6, col: 3 })).toBe(true);
+		expect(socket().frames()).toEqual([
+			{ type: 'setup', action: 'remove', row: 5, col: 2 },
+			{ type: 'setup', action: 'place', kind: 'general', row: 6, col: 3 }
+		]);
+		// the other half of the board is not yours
+		expect(session.moveSetup({ row: 5, col: 2 }, { row: 1, col: 3 })).toBe(false);
+		expect(session.notice).toMatch(/own half/);
+		expect(socket().sent).toHaveLength(2);
+		session.dispose();
+	});
+
+	it('lets a spectator watch but not act', async () => {
+		const { session, socket } = start('spectator');
+		socket().open();
+		socket().push(welcome('spectator'));
+		expect(session.viewer).toBeNull();
+		expect(session.spectating).toBe(true);
+		expect(await session.resign()).toBe(false);
+		expect(session.notice).toMatch(/watch/i);
+		expect(socket().sent).toEqual([]);
+		session.stamp(7, 'general');
+		expect(session.stamps()).toEqual({});
+		session.dispose();
+	});
+
+	it('shows what the server says and explains its refusals', () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		socket().push({ type: 'error', code: 'not_your_turn', message: 'raw' });
+		expect(session.notice).toBe('It is not your turn.');
+		socket().push({ type: 'error', code: 'something_new', message: 'The server said this.' });
+		expect(session.notice).toBe('The server said this.');
+		socket().push({ type: 'view', game: 1, view: view({ phase: 'play', ply: 1 }), report: null, deadline: { player: 'north', remaining_ms: 30_000 } });
+		expect(session.view.phase).toBe('play');
+		expect(session.clock).toEqual({ player: 'north', endsAt: 30_000 });
+		session.dispose();
+	});
+
+	it('keeps stamps on hidden enemy pieces and drops them with the piece or the game', () => {
+		const { session, socket } = start();
+		socket().open();
+		const playing = (ids: number[], game = 1) =>
+			view({
+				phase: 'play',
+				setup: null,
+				pieces: ids.map((id) => ({ id, owner: 'north' as const, kind: null, pos: { row: 1, col: id % 6 } }))
+			});
+		socket().push(welcome('south', { view: playing([1, 2]) }));
+		session.stamp(1, 'general');
+		session.stamp(2, 'mine');
+		expect(session.stamps()).toEqual({ 1: 'general', 2: 'mine' });
+
+		socket().push({ type: 'view', game: 1, view: playing([1]), report: null, deadline: null });
+		expect(session.stamps()).toEqual({ 1: 'general' });
+
+		socket().push({ type: 'view', game: 2, view: playing([1]), report: null, deadline: null });
+		expect(session.stamps()).toEqual({});
+		session.dispose();
+	});
+
+	it('ignores a view from a game that has already been replaced', () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome('south', { room: room({ games: 2 }) }));
+		socket().push({ type: 'view', game: 1, view: view({ phase: 'play', ply: 9 }), report: null, deadline: null });
+		expect(session.view.ply).toBe(0);
+		session.dispose();
+	});
+
+	it('keeps the record once the game is over, and clears it for a rematch', () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		const record = { rules, first: 'south', layouts: { south: [], north: [] }, actions: [] };
+		socket().push({ type: 'game_over', game: 1, view: view({ phase: 'over' }), record, result: { winner: 'south', reason: 'resigned' } });
+		expect(session.record).toEqual(record);
+		expect(session.clock).toBeNull();
+		socket().push({ type: 'view', game: 2, view: view(), report: null, deadline: null });
+		expect(session.record).toBeNull();
+		session.dispose();
+	});
+
+	it('treats a silent connection as lost and reconnects', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		const first = socket();
+		clockNow = 0;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(first.frames().filter((frame) => frame.type === 'ping')).toHaveLength(1);
+		clockNow = 60_000;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(session.live).toBe(false);
+		expect(session.connection).toBe('reconnecting');
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(FakeSocket.all.length).toBeGreaterThan(1);
+		session.dispose();
+	});
+
+	it('reconnects at once when nudged during a back-off', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		socket().drop(1006);
+		expect(FakeSocket.all).toHaveLength(1);
+		session.nudge();
+		expect(FakeSocket.all).toHaveLength(2);
+		session.dispose();
+	});
+
+	it('stops trusting a socket the browser says is offline, and comes back on nudge', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		expect(session.live).toBe(true);
+		session.offline();
+		expect(session.live).toBe(false);
+		expect(session.connection).toBe('reconnecting');
+		expect(await session.move({ from: { row: 4, col: 1 }, to: { row: 3, col: 1 } })).toBe(false);
+		expect(session.notice).toMatch(/offline|connect/i);
+		expect(FakeSocket.all[0].sent).toHaveLength(0);
+		session.nudge();
+		expect(FakeSocket.all).toHaveLength(2);
+		session.dispose();
+	});
+
+	it('closes its socket and stops retrying when it is disposed', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		session.dispose();
+		socket().drop(1006);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(FakeSocket.all).toHaveLength(1);
+	});
+});
+
+describe('room page helpers', () => {
+	const names = { south: 'Ann', north: 'Ben' };
+
+	it('turns the two rematch votes into one button and one note', () => {
+		expect(rematchOffer(room(), 'south', names)).toEqual({ label: 'Rematch', note: null, vote: true });
+		expect(rematchOffer(room({ rematch: { south: false, north: true } }), 'south', names)).toEqual({
+			label: 'Accept rematch',
+			note: 'Ben wants a rematch.',
+			vote: true
+		});
+		expect(rematchOffer(room({ rematch: { south: true, north: false } }), 'south', names)).toEqual({
+			label: 'Cancel rematch request',
+			note: 'Waiting for Ben to accept.',
+			vote: false
+		});
+	});
+
+	it('tells an empty seat from an absent player', () => {
+		expect(presence(null, 'south')).toBe('empty');
+		expect(presence(room({ names: { south: 'Ann', north: null } }), 'north')).toBe('empty');
+		expect(presence(room({ connected: { south: true, north: false } }), 'north')).toBe('offline');
+		expect(presence(room(), 'south')).toBe('here');
+	});
+
+	it('counts down without going negative', () => {
+		expect(remaining(10_000, 4_000)).toBe(6_000);
+		expect(remaining(10_000, 12_000)).toBe(0);
+		expect(shortTimer(30)).toBe('30 s');
+		expect(shortTimer(120)).toBe('2 min');
+	});
+});
+
+describe('saved room', () => {
+	it('round-trips and rejects damaged entries', () => {
+		const data = new Map<string, string>();
+		const store = {
+			getItem: (key: string) => data.get(key) ?? null,
+			setItem: (key: string, value: string) => void data.set(key, value),
+			removeItem: (key: string) => void data.delete(key)
+		};
+		expect(loadSaved(store)).toBeNull();
+		saveRoom({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' }, store);
+		expect(loadSaved(store)).toEqual({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' });
+		data.set('field-tactics.online.room', '{"code":1}');
+		expect(loadSaved(store)).toBeNull();
+		data.set('field-tactics.online.room', 'not json');
+		expect(loadSaved(store)).toBeNull();
+	});
+});

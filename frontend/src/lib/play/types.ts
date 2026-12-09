@@ -30,6 +30,12 @@ export interface PlaySession {
 	readonly record: GameRecord | null;
 	/** Difficulty of the computer opponent, when there is one. */
 	readonly difficulty: Difficulty | null;
+	/**
+	 * Whether `view` is known to be current. Always true on this page; an online game is not
+	 * live while it is reconnecting, and the screen then refuses actions and says the board may
+	 * be out of date.
+	 */
+	readonly live: boolean;
 
 	/** Setup. Each returns `false` (and sets `notice`) when the engine refuses. */
 	place(kind: PieceKind, pos: Pos): boolean;
