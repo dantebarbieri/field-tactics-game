@@ -1,6 +1,7 @@
 import * as wasm from '$lib/pkg/field_tactics_wasm.js';
 import { guard } from './wasm';
 import type {
+	AnyRuleSet,
 	BuildInfo,
 	CombatChart,
 	GameRecord,
@@ -12,6 +13,7 @@ import type {
 	PlayerView,
 	Pos,
 	RuleSet,
+	Variant,
 	Viewer
 } from './types';
 
@@ -20,12 +22,12 @@ export function buildInfo(): BuildInfo {
 	return guard(() => JSON.parse(wasm.build_info()) as BuildInfo);
 }
 
-export function defaultRules(): RuleSet {
-	return guard(() => JSON.parse(wasm.default_rules()) as RuleSet);
+export function defaultRules(variant: Variant = 'field_tactics'): AnyRuleSet {
+	return guard(() => JSON.parse(wasm.default_rules(variant)) as AnyRuleSet);
 }
 
-export function combatChart(): CombatChart {
-	return guard(() => JSON.parse(wasm.combat_chart()) as CombatChart);
+export function combatChart(variant: Variant = 'field_tactics'): CombatChart {
+	return guard(() => JSON.parse(wasm.combat_chart(variant)) as CombatChart);
 }
 
 /** The state of a recorded game after `actions` actions, with every piece shown. */
@@ -47,8 +49,8 @@ export function simulateMatch(
 export class LocalGame {
 	private constructor(private readonly inner: wasm.WasmGame) {}
 
-	static create(rules: Partial<RuleSet>, seed: number): LocalGame {
-		return guard(() => new LocalGame(new wasm.WasmGame(JSON.stringify(rules), seed)));
+	static create(variant: Variant, rules: Partial<AnyRuleSet>, seed: number): LocalGame {
+		return guard(() => new LocalGame(new wasm.WasmGame(variant, JSON.stringify(rules), seed)));
 	}
 
 	static fromRecord(record: GameRecord): LocalGame {

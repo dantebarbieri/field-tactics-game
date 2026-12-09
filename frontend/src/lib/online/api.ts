@@ -1,6 +1,6 @@
 // The REST side of the online protocol: meta, create, join, spectate and look up a room.
 
-import type { RuleSet } from '$lib/engine/types';
+import type { AnyRuleSet, Variant } from '$lib/engine/types';
 import { REASONS, type Entered, type RoomSummary, type ServerMeta } from './protocol';
 
 export class ApiError extends Error {
@@ -53,14 +53,21 @@ export const fetchMeta = (fetcher?: typeof fetch) => call<ServerMeta>('/meta', {
 export interface CreateOptions {
 	name: string;
 	seat: 'south' | 'north' | 'random';
-	rules?: Partial<RuleSet>;
+	variant?: Variant;
+	rules?: Partial<AnyRuleSet>;
 	timerSeconds: number | null;
 }
 
 export const createRoom = (options: CreateOptions, fetcher?: typeof fetch) =>
 	call<Entered>(
 		'/rooms',
-		post({ name: options.name, seat: options.seat, rules: options.rules, timer_seconds: options.timerSeconds }),
+		post({
+			name: options.name,
+			seat: options.seat,
+			variant: options.variant ?? 'field_tactics',
+			rules: options.rules,
+			timer_seconds: options.timerSeconds
+		}),
 		fetcher
 	);
 

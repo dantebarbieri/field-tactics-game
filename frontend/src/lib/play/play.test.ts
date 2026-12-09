@@ -10,8 +10,10 @@ import { replayPlan } from './frames';
 import { LocalSession } from './local.svelte';
 import { resultText } from './result';
 import { planRearrange, undoSteps } from './setup';
-import { stepCell } from '../geometry';
+import { geometryFor } from '../geometry';
 import { ROSTER } from '../pieces';
+
+const { stepCell } = geometryFor('field_tactics');
 
 beforeAll(async () => {
 	const wasm = fileURLToPath(new URL('../pkg/field_tactics_wasm_bg.wasm', import.meta.url));
@@ -47,6 +49,8 @@ describe('resultText', () => {
 
 describe('the Regiment column', () => {
 	const chart: CombatChart = {
+		variant: 'field_tactics',
+		roster: [],
 		kinds: ['captain', 'major', 'flag'],
 		rows: [
 			{ attacker: 'captain', results: ['both_removed', 'defender_wins', null] },
@@ -82,7 +86,7 @@ describe('the Regiment column', () => {
 });
 
 function started(seed: number): { game: LocalGame; first: Player } {
-	const game = LocalGame.create({}, seed);
+	const game = LocalGame.create('field_tactics', {}, seed);
 	for (const player of ['south', 'north'] as const) {
 		game.randomFill(player);
 		game.ready(player);
@@ -117,7 +121,7 @@ describe('what a viewer may be told about a cell', () => {
 		const view = game.view(first);
 		const own = view.pieces.find((piece) => piece.owner === first)!;
 		expect(inspectCell(view, { [own.id]: 'spy' }, own.pos).stamp).toBeNull();
-		const setupView = LocalGame.create({}, 1).view('south');
+		const setupView = LocalGame.create('field_tactics', {}, 1).view('south');
 		expect(inspectCell(setupView, {}, { row: 5, col: 0 }).title).toBe('Empty cell');
 	});
 

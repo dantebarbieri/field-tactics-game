@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ROSTER } from './pieces';
 import { inventory, kindsFor, previewState } from './preview';
-import type { Player } from './engine/types';
+import type { DsKind, Player } from './engine/types';
 
 const SIDES: Player[] = ['south', 'north'];
 
@@ -36,7 +36,7 @@ describe('the sample position', () => {
 			for (const side of SIDES) {
 				const rows = inventory(state, side);
 				for (const row of rows) {
-					expect(row.onBoard + row.lost, `seed ${seed} ${side} ${row.kind}`).toBe(ROSTER[row.kind]);
+					expect(row.onBoard + row.lost, `seed ${seed} ${side} ${row.kind}`).toBe(ROSTER[row.kind as DsKind]);
 				}
 				expect(rows.reduce((sum, row) => sum + row.onBoard + row.lost, 0)).toBe(23);
 			}

@@ -102,6 +102,58 @@ const ART: Partial<Record<PieceKind, string[]>> = {
 		'.....#.........',
 		'..bbbbbbbbb....',
 		'...............'
+	],
+	st_marshal: [
+		'.......o.......',
+		'..g...ooo...g..',
+		'.g..ooooooo..g.',
+		'g....ooooo....g',
+		'g...ooooooo...g',
+		'g...oo...oo...g',
+		'.g..o.....o..g.',
+		'.gg.........gg.',
+		'..ggg.....ggg..',
+		'....ggggggg....',
+		'...............'
+	],
+	st_miner: [
+		'...............',
+		'....SSSSSSS....',
+		'..SSssssssSSS..',
+		'.SSs...b...sSS.',
+		'.S.....b.....S.',
+		'.......b.......',
+		'.......b.......',
+		'.......b.......',
+		'.......b.......',
+		'.......b.......',
+		'......bbb......'
+	],
+	st_scout: [
+		'...............',
+		'..SSS.....SSS..',
+		'..SsS.....SsS..',
+		'.SSsSSSSSSSsSS.',
+		'.SssSSsssSSssS.',
+		'.SssSSSSSSSssS.',
+		'.SssS.....SssS.',
+		'.SGGS.....SGGS.',
+		'.SGGS.....SGGS.',
+		'..SSS.....SSS..',
+		'...............'
+	],
+	st_bomb: [
+		'..........o....',
+		'.........o.o...',
+		'.........b.....',
+		'.......bb......',
+		'.....xxxxx.....',
+		'....xx##xxx....',
+		'...xxx#xxxxx...',
+		'...xxxxxxxxx...',
+		'...xxxxxxxxx...',
+		'....xxxxxxx....',
+		'.....xxxxx.....'
 	]
 };
 
@@ -156,7 +208,19 @@ const SPRITES: Record<PieceKind, string[]> = {
 	engineer: ART.engineer!,
 	spy: ART.spy!,
 	mine: ART.mine!,
-	flag: ART.flag!
+	flag: ART.flag!,
+	st_marshal: ART.st_marshal!,
+	st_general: grid([...plus(7, 2), ...plus(4, 7), ...plus(10, 7)]),
+	st_colonel: grid([...plus(4, 5), ...plus(10, 5)]),
+	st_major: grid(plus(7, 5)),
+	st_captain: bars(3),
+	st_lieutenant: bars(2),
+	st_sergeant: chevrons(2),
+	st_miner: ART.st_miner!,
+	st_scout: ART.st_scout!,
+	st_spy: ART.spy!,
+	st_bomb: ART.st_bomb!,
+	st_flag: ART.flag!
 };
 
 export type PixelClass =

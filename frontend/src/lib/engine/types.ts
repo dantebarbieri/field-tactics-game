@@ -11,7 +11,11 @@ export function opponent(player: Player): Player {
 	return player === 'south' ? 'north' : 'south';
 }
 
-export type PieceKind =
+/** The two games this page can play. Field Tactics is the original; Stratego is the separate classic 40-piece mode. */
+export type Variant = 'field_tactics' | 'stratego';
+export const VARIANTS: readonly Variant[] = ['field_tactics', 'stratego'];
+
+export type DsKind =
 	| 'general'
 	| 'lt_general'
 	| 'major_general'
@@ -29,6 +33,23 @@ export type PieceKind =
 	| 'mine'
 	/** The Regiment. Its id stays `flag` in the engine and in saved games; players only ever see "Regiment". */
 	| 'flag';
+
+/** Classic Stratego pieces. The `st_` prefix keeps them apart from Field Tactics kinds on the wire. */
+export type StKind =
+	| 'st_marshal'
+	| 'st_general'
+	| 'st_colonel'
+	| 'st_major'
+	| 'st_captain'
+	| 'st_lieutenant'
+	| 'st_sergeant'
+	| 'st_miner'
+	| 'st_scout'
+	| 'st_spy'
+	| 'st_bomb'
+	| 'st_flag';
+
+export type PieceKind = DsKind | StKind;
 
 export interface Pos {
 	row: number;
@@ -49,7 +70,8 @@ export type EndReason =
 	| 'resigned'
 	| 'timeout'
 	| 'idle_limit'
-	| 'mutual_annihilation';
+	| 'mutual_annihilation'
+	| 'flag_captured';
 
 export type HqEntry = 'off' | 'top_six_officers' | 'any_movable_piece';
 
@@ -70,6 +92,13 @@ export interface RuleSet {
 	immovables_may_start_on_bridge_fronts: boolean;
 }
 
+/** The only Stratego setting: after this many plies without a fight the game is a draw (null turns it off). */
+export interface StrategoRuleSet {
+	idle_plies_draw: number | null;
+}
+
+export type AnyRuleSet = RuleSet | StrategoRuleSet;
+
 export interface GameResult {
 	winner: Player | null;
 	reason: EndReason;
@@ -89,12 +118,21 @@ export interface CombatReport {
 	outcome: Outcome;
 }
 
+/** A piece whose rank a fight made public (Stratego only). Both ranks are named, whoever wins. */
+export interface RevealedPiece {
+	id: number;
+	owner: Player;
+	kind: PieceKind;
+}
+
 export interface MoveReport {
 	mover: Player;
 	piece_id: number;
 	from: Pos;
 	to: Pos;
 	combat: CombatReport | null;
+	/** Stratego only: the ranks this move made public. The pieces go back to being unknown afterwards. */
+	revealed?: RevealedPiece[];
 }
 
 export interface BoardPiece {
@@ -146,9 +184,10 @@ export interface YourFlag {
 }
 
 export interface PlayerView {
+	variant: Variant;
 	viewer: Player | null;
 	phase: Phase;
-	rules: RuleSet;
+	rules: AnyRuleSet;
 	turn: Player | null;
 	first: Player | null;
 	ply: number;
@@ -156,11 +195,13 @@ export interface PlayerView {
 	pieces: BoardPiece[];
 	captured: PerPlayer<CapturedPiece[]>;
 	legal_moves: Move[];
+	/** Stratego only: moves barred just by the three-in-a-row rule. Empty unless it is your turn. */
+	repeat_banned?: Move[];
 	last_move: MoveReport | null;
 	/** The move before `last_move`; how a player learns how their own last fight ended. */
 	prior_move: MoveReport | null;
-	/** Absent for spectators and once the Regiment is lost. */
-	your_flag: YourFlag | null;
+	/** Field Tactics only. Absent for spectators and once the Regiment is lost. */
+	your_flag?: YourFlag | null;
 	result: GameResult | null;
 	setup: SetupView | null;
 }
@@ -177,7 +218,9 @@ export interface LayoutEntry {
 }
 
 export interface GameRecord {
-	rules: RuleSet;
+	/** Saved Field Tactics games from before the Stratego mode have no variant. */
+	variant?: Variant;
+	rules: AnyRuleSet;
 	first: Player;
 	layouts: PerPlayer<LayoutEntry[]>;
 	actions: Action[];
@@ -194,10 +237,20 @@ export interface BuildInfo {
 	rules_status: RulesStatus;
 }
 
+export interface RosterEntry {
+	kind: PieceKind;
+	count: number;
+	/** Stratego only: 10 is the Marshal, 1 the Spy. Bombs and the Flag have no rank. */
+	rank?: number;
+}
+
 export interface CombatChart {
+	variant: Variant;
 	kinds: PieceKind[];
-	/** Only movable pieces attack. A null result is the Regiment column, which depends on the layout. */
+	/** Only movable pieces attack. A null result is the Field Tactics Regiment column, which depends on the layout. */
 	rows: { attacker: PieceKind; results: (Outcome | null)[] }[];
+	/** The starting army, in the order the pool lists it. */
+	roster: RosterEntry[];
 }
 
 export interface MatchStats {
@@ -224,5 +277,8 @@ export type EngineErrorCode =
 	| 'not_your_piece'
 	| 'illegal_move'
 	| 'invalid_layout'
+	| 'off_board'
+	| 'unknown_piece'
+	| 'repeated_move'
 	| 'bad_input'
 	| 'serialize';

@@ -1,7 +1,7 @@
 // The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
 // description; the Rust server types are the source of truth.
 
-import type { GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, RuleSet } from '$lib/engine/types';
+import type { AnyRuleSet, GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, Variant } from '$lib/engine/types';
 
 export type Role = Player | 'spectator';
 export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
@@ -9,11 +9,13 @@ export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
 export interface RoomSummary {
 	code: string;
 	phase: RoomPhase;
+	/** Which game the room plays. Rooms from before variants were added read as Field Tactics. */
+	variant?: Variant;
 	/** Plain text from another person: never render it as HTML. */
 	names: PerPlayer<string | null>;
 	connected: PerPlayer<boolean>;
 	spectators: number;
-	rules: RuleSet;
+	rules: AnyRuleSet;
 	timer_seconds: number | null;
 	rematch: PerPlayer<boolean>;
 	games: number;
@@ -56,6 +58,8 @@ export interface ServerMeta {
 	name: string;
 	version: string;
 	online: boolean;
+	/** Games this server hosts. Older servers omit it and host Field Tactics only. */
+	variants?: Variant[];
 	timer_options: number[];
 	limits: ServerLimits;
 }

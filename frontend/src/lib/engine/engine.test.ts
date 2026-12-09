@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { combatChart, defaultRules, LocalGame } from './game';
 import { loadEngine, EngineError } from './wasm';
-import { ROSTER } from '../pieces';
-import type { CombatChart, Outcome, PieceKind, Player, PlayerView } from './types';
+import { ROSTER, STRATEGO_ROSTER } from '../pieces';
+import type { CombatChart, Outcome, PieceKind, Player, PlayerView, RuleSet, Variant } from './types';
 
 beforeAll(async () => {
 	const wasm = fileURLToPath(new URL('../pkg/field_tactics_wasm_bg.wasm', import.meta.url));
@@ -16,8 +16,8 @@ const cell = (chart: CombatChart, attacker: PieceKind, defender: PieceKind): Out
 	return row?.results[chart.kinds.indexOf(defender)] ?? null;
 };
 
-function started(seed = 7): { game: LocalGame; first: Player } {
-	const game = LocalGame.create({}, seed);
+function started(seed = 7, variant: Variant = 'field_tactics'): { game: LocalGame; first: Player } {
+	const game = LocalGame.create(variant, {}, seed);
 	for (const player of ['south', 'north'] as const) {
 		game.randomFill(player);
 		game.ready(player);
@@ -29,10 +29,11 @@ function started(seed = 7): { game: LocalGame; first: Player } {
 
 describe('the rules core through WASM', () => {
 	it('keeps the DS defaults for options a caller leaves out', () => {
-		const partial = LocalGame.create({ lateral_movement: 'unlimited' }, 1).view('south').rules;
+		const partial = LocalGame.create('field_tactics', { lateral_movement: 'unlimited' }, 1).view('south')
+			.rules as RuleSet;
 		expect(partial.lateral_movement).toBe('unlimited');
 		expect(partial.captured_enemy_visible).toBe(true);
-		expect(defaultRules().lateral_movement).toBe('one_space');
+		expect((defaultRules() as RuleSet).lateral_movement).toBe('one_space');
 	});
 
 	it('exposes the official strength chart, with no fixed Regiment column', () => {
@@ -100,6 +101,50 @@ describe('the rules core through WASM', () => {
 			expect(lost.length).toBeGreaterThan(0);
 			expect(lost.every((piece) => piece.kind !== null)).toBe(true);
 			expect(view.last_move?.piece_id).toBe(report.piece_id);
+		}
+	});
+});
+
+describe('classic Stratego through WASM', () => {
+	it('exposes the 40-piece army and a chart with a real Flag column', () => {
+		const chart = combatChart('stratego');
+		expect(chart.variant).toBe('stratego');
+		expect(chart.kinds).toHaveLength(12);
+		expect(chart.rows).toHaveLength(10);
+		expect(chart.roster.reduce((sum, entry) => sum + entry.count, 0)).toBe(40);
+		for (const entry of chart.roster) expect(STRATEGO_ROSTER[entry.kind as keyof typeof STRATEGO_ROSTER]).toBe(entry.count);
+		expect(cell(chart, 'st_marshal', 'st_general')).toBe('attacker_wins');
+		expect(cell(chart, 'st_general', 'st_marshal')).toBe('defender_wins');
+		expect(cell(chart, 'st_spy', 'st_marshal')).toBe('attacker_wins');
+		expect(cell(chart, 'st_miner', 'st_bomb')).toBe('attacker_wins');
+		expect(cell(chart, 'st_captain', 'st_bomb')).toBe('defender_wins');
+		expect(cell(chart, 'st_captain', 'st_captain')).toBe('both_removed');
+		expect(chart.rows.every((row) => row.results[chart.kinds.indexOf('st_flag')] === 'attacker_wins')).toBe(true);
+	});
+
+	it('deals 40 pieces a side, red first, with the enemy army hidden', () => {
+		const { game, first } = started(5, 'stratego');
+		const south = game.view('south');
+		expect(south.variant).toBe('stratego');
+		expect(first).toBe('south');
+		const mine = south.pieces.filter((piece) => piece.owner === 'south');
+		const theirs = south.pieces.filter((piece) => piece.owner === 'north');
+		expect(mine).toHaveLength(40);
+		expect(theirs).toHaveLength(40);
+		expect(theirs.every((piece) => piece.kind === null)).toBe(true);
+		const counts = new Map<string, number>();
+		for (const piece of mine) counts.set(piece.kind!, (counts.get(piece.kind!) ?? 0) + 1);
+		for (const [kind, count] of Object.entries(STRATEGO_ROSTER)) expect(counts.get(kind)).toBe(count);
+		expect(south.legal_moves.length).toBeGreaterThan(0);
+	});
+
+	it('never mixes the two games: a Field Tactics piece is refused in Stratego', () => {
+		const game = LocalGame.create('stratego', {}, 1);
+		try {
+			game.place('south', 'general', { row: 6, col: 0 });
+			throw new Error('the placement should have been refused');
+		} catch (error) {
+			expect(error).toBeInstanceOf(EngineError);
 		}
 	});
 });

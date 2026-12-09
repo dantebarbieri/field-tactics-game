@@ -12,11 +12,12 @@ export interface ResultText {
 
 const WHY: Record<EndReason, (winner: string, loser: string) => string> = {
 	headquarters_entered: (winner) => `${winner} moved a senior officer into the base camp.`,
+	flag_captured: (winner, loser) => `${winner} captured ${loser}'s Flag.`,
 	no_pieces: (winner, loser) => `${winner} captured every piece ${loser} had.`,
 	no_moves: (_winner, loser) => `${loser} had no piece left that could move.`,
 	resigned: (_winner, loser) => `${loser} resigned.`,
 	timeout: (_winner, loser) => `${loser} ran out of time.`,
-	idle_limit: () => 'No piece was taken for 200 moves in a row, so the game is a draw.',
+	idle_limit: () => 'No piece was taken for too many moves in a row, so the game is a draw.',
 	mutual_annihilation: () => 'Both sides lost their last pieces together. It is a draw and counts as a loss for both.'
 };
 

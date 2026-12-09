@@ -1,13 +1,12 @@
 import type { PieceKind, Placement, Player, Pos } from '$lib/engine/types';
-import { allCells, ownsRow, posKey, samePos } from '$lib/geometry';
+import { geometryFor, posKey, samePos } from '$lib/geometry';
+import { gameOfKind, immovableFor } from '$lib/pieces';
 
 export type SetupStep = { op: 'remove'; pos: Pos } | { op: 'place'; kind: PieceKind; pos: Pos };
 
 export type SetupPlan = { ok: true; steps: SetupStep[] } | { ok: false; reason: string };
 
-const IMMOVABLE: readonly PieceKind[] = ['mine', 'flag'];
-
-export const isImmovable = (kind: PieceKind) => IMMOVABLE.includes(kind);
+export const isImmovable = (kind: PieceKind) => immovableFor(gameOfKind(kind)).includes(kind);
 
 function pieceAt(placements: readonly Placement[], pos: Pos): Placement | undefined {
 	return placements.find((placement) => samePos(placement.pos, pos));
@@ -20,13 +19,16 @@ export function placeableCells(
 	restricted: readonly Pos[],
 	kind: PieceKind
 ): Pos[] {
+	const geometry = geometryFor(gameOfKind(kind));
 	const blocked = new Set(restricted.map(posKey));
-	return allCells().filter(
-		(cell) =>
-			ownsRow(player, cell.row) &&
-			!pieceAt(placements, cell) &&
-			!(isImmovable(kind) && blocked.has(posKey(cell)))
-	);
+	return geometry
+		.allCells()
+		.filter(
+			(cell) =>
+				geometry.ownsRow(player, cell.row) &&
+				!pieceAt(placements, cell) &&
+				!(isImmovable(kind) && blocked.has(posKey(cell)))
+		);
 }
 
 /**
@@ -44,7 +46,8 @@ export function planRearrange(
 	const moving = pieceAt(placements, from);
 	if (!moving) return { ok: false, reason: 'There is no piece there to move.' };
 	if (samePos(from, to)) return { ok: false, reason: 'That piece is already there.' };
-	if (!ownsRow(player, to.row)) return { ok: false, reason: 'Pieces start on your own half of the board.' };
+	const geometry = geometryFor(gameOfKind(moving.kind));
+	if (!geometry.ownsRow(player, to.row)) return { ok: false, reason: 'Pieces start on your own half of the board.' };
 
 	const blocked = new Set(restricted.map(posKey));
 	const mayStand = (kind: PieceKind, cell: Pos) => !(isImmovable(kind) && blocked.has(posKey(cell)));

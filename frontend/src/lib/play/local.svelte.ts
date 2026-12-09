@@ -5,7 +5,17 @@ import { EngineError, loadEngine } from '$lib/engine/wasm';
 import { LocalGame } from '$lib/engine/game';
 import { EngineWorker } from '$lib/engine/worker-client';
 import { opponent } from '$lib/engine/types';
-import type { Difficulty, GameRecord, Move, PieceKind, Player, PlayerView, Pos, RuleSet } from '$lib/engine/types';
+import type {
+	AnyRuleSet,
+	Difficulty,
+	GameRecord,
+	Move,
+	PieceKind,
+	Player,
+	PlayerView,
+	Pos,
+	Variant
+} from '$lib/engine/types';
 import { REASONS } from './reasons';
 import { planRearrange, undoSteps, type SetupStep } from './setup';
 import type { PlaySession, SessionKind, SessionNames } from './types';
@@ -23,7 +33,9 @@ const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 
 export interface LocalOptions {
 	kind: Extract<SessionKind, 'bot' | 'hotseat'>;
-	rules?: Partial<RuleSet>;
+	/** Which game to play; Field Tactics when left out. */
+	variant?: Variant;
+	rules?: Partial<AnyRuleSet>;
 	/** The computer's strength; ignored for pass-and-play. */
 	difficulty?: Difficulty;
 	/** Which seat the person at the screen takes against the computer. */
@@ -75,14 +87,15 @@ export class LocalSession implements PlaySession {
 	static async create(options: LocalOptions): Promise<LocalSession> {
 		await loadEngine();
 		const seed = options.seed ?? randomSeed();
-		const game = LocalGame.create(options.rules ?? {}, seed);
+		const variant = options.variant ?? 'field_tactics';
+		const game = LocalGame.create(variant, options.rules ?? {}, seed);
 		let worker: EngineWorker | null = null;
 		let botSeat: Player | null = null;
 		try {
 			if (options.kind === 'bot') {
 				botSeat = opponent(options.humanSeat ?? 'south');
 				worker = new EngineWorker();
-				await worker.addBot(options.difficulty ?? 'commander', botSeat, randomSeed());
+				await worker.addBot(variant, options.difficulty ?? 'commander', botSeat, randomSeed());
 				game.randomFill(botSeat);
 				game.ready(botSeat);
 			}

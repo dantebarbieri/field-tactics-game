@@ -11,5 +11,8 @@ export const REASONS: Record<string, string> = {
 	setup_incomplete: 'Place every piece first.',
 	no_piece_there: 'There is no piece there.',
 	not_your_piece: 'That is not your piece.',
-	illegal_move: 'That move is not allowed.'
+	illegal_move: 'That move is not allowed.',
+	repeated_move: 'A piece may not shuttle between the same two squares three turns in a row. Move something else or go elsewhere.',
+	off_board: 'That square is not on the board.',
+	unknown_piece: 'That piece is not part of this game.'
 };

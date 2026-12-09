@@ -1,5 +1,5 @@
 import { EngineError } from './wasm';
-import type { Difficulty, EngineErrorCode, MatchStats, Move, Player, PlayerView, RuleSet } from './types';
+import type { Difficulty, EngineErrorCode, MatchStats, Move, Player, PlayerView, RuleSet, Variant } from './types';
 import type { WorkerRequest, WorkerResponse } from './engine.worker';
 
 type Distribute<T> = T extends unknown ? Omit<T, 'id'> : never;
@@ -38,8 +38,8 @@ export class EngineWorker {
 		});
 	}
 
-	async addBot(difficulty: Difficulty, player: Player, seed: number): Promise<void> {
-		await this.call({ type: 'bot', difficulty, player, seed });
+	async addBot(variant: Variant, difficulty: Difficulty, player: Player, seed: number): Promise<void> {
+		await this.call({ type: 'bot', variant, difficulty, player, seed });
 	}
 
 	/** `null` when it is not that bot's turn. */

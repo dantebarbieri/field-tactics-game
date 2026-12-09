@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
+import { createRoom } from './api';
 import { backoffMs, closePolicy, formatClock, inviteLink, normaliseCode, parseInvite, socketUrl, timerLabel } from './protocol';
 import type { RoomSummary } from './protocol';
 import { loadSaved, saveRoom } from './saved';
@@ -66,6 +67,7 @@ function room(extra: Partial<RoomSummary> = {}): RoomSummary {
 
 function view(extra: Partial<PlayerView> = {}): PlayerView {
 	return {
+		variant: 'field_tactics',
 		viewer: 'south',
 		phase: 'setup',
 		rules,
@@ -491,5 +493,31 @@ describe('saved room', () => {
 		expect(loadSaved(store)).toBeNull();
 		data.set('field-tactics.online.room', 'not json');
 		expect(loadSaved(store)).toBeNull();
+	});
+});
+
+describe('createRoom', () => {
+	const entered = { code: 'K7QXD', token: 't', seat: 'south' };
+
+	function capture() {
+		const bodies: Record<string, unknown>[] = [];
+		const fetcher = (async (_url: string, init?: RequestInit) => {
+			bodies.push(JSON.parse(String(init?.body)));
+			return new Response(JSON.stringify(entered), { status: 200 });
+		}) as unknown as typeof fetch;
+		return { bodies, fetcher };
+	}
+
+	it('asks for Field Tactics unless told otherwise', async () => {
+		const { bodies, fetcher } = capture();
+		await createRoom({ name: 'Ann', seat: 'random', timerSeconds: null }, fetcher);
+		expect(bodies[0].variant).toBe('field_tactics');
+	});
+
+	it('sends the chosen variant and leaves the rules out when there are none', async () => {
+		const { bodies, fetcher } = capture();
+		await createRoom({ name: 'Ann', seat: 'random', variant: 'stratego', rules: undefined, timerSeconds: 60 }, fetcher);
+		expect(bodies[0]).toMatchObject({ variant: 'stratego', timer_seconds: 60 });
+		expect('rules' in bodies[0]).toBe(false);
 	});
 });

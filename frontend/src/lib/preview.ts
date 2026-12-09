@@ -1,6 +1,10 @@
 import { ROSTER } from './pieces';
-import { allCells, canonical, ownsRow, posKey, ROWS } from './geometry';
-import type { Pos, Player, PieceKind } from './engine/types';
+import { geometryFor, posKey } from './geometry';
+import type { DsKind, Pos, Player, PieceKind } from './engine/types';
+
+// The theme preview shows a Field Tactics position; Stratego has no preview fixture.
+const ds = geometryFor('field_tactics');
+const ROWS = ds.rows;
 
 export interface PreviewPiece {
 	id: number;
@@ -39,7 +43,7 @@ function shuffle<T>(items: T[], rand: () => number): T[] {
 
 /** The cells of one side's four rows. The headquarters counts once, so there are 23. */
 export function halfBoard(player: Player): Pos[] {
-	return allCells().filter((pos) => ownsRow(player, pos.row));
+	return ds.allCells().filter((pos) => ds.ownsRow(player, pos.row));
 }
 
 /** Mines and the Flag may not start on the two cells in front of the bridges. */
@@ -49,7 +53,7 @@ function isBridgeFront(pos: Pos, player: Player): boolean {
 }
 
 export function kindsFor(): PieceKind[] {
-	return (Object.keys(ROSTER) as PieceKind[]).flatMap((kind) => Array<PieceKind>(ROSTER[kind]).fill(kind));
+	return (Object.keys(ROSTER) as DsKind[]).flatMap((kind) => Array<PieceKind>(ROSTER[kind]).fill(kind));
 }
 
 /** A random full setup for one side that respects the bridge-front restriction. */
@@ -85,7 +89,7 @@ export interface InventoryRow {
  * always add up to what each side began with.
  */
 export function inventory(state: PreviewState, player: Player): InventoryRow[] {
-	return (Object.keys(ROSTER) as PieceKind[]).map((kind) => ({
+	return (Object.keys(ROSTER) as DsKind[]).map((kind) => ({
 		kind,
 		start: ROSTER[kind],
 		onBoard: state.pieces.filter((piece) => piece.owner === player && piece.kind === kind).length,
@@ -128,6 +132,6 @@ export function previewState(seed = 7): PreviewState {
 	return {
 		pieces: [...south, ...north].filter((piece) => !gone.has(piece)),
 		captured: { south: lostSouth, north: lostNorth },
-		lastMove: { from, to: canonical(to), mover: mover.id, outcome: 'attacker_wins' }
+		lastMove: { from, to: ds.canonical(to), mover: mover.id, outcome: 'attacker_wins' }
 	};
 }
