@@ -1,11 +1,13 @@
 <script lang="ts">
 	import * as THREE from 'three';
 	import { onMount } from 'svelte';
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, BRIDGE_COLS, CELL, cellCenter, cellName, cellRect, isHq } from '$lib/geometry';
+	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
+	import { paintFor, type Paint } from '$lib/colours';
+	import { colours } from '$lib/colours.svelte';
+	import type { PieceKind, Player, Pos } from '$lib/engine/types';
+	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, BRIDGE_COLS, CELL, cellCenter, cellName, cellRect, isHq, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
 	import { pieceName, PIECES } from '$lib/pieces';
-	import type { PreviewPiece } from '$lib/preview';
 	import { TEAM } from '$lib/themes';
 	import { disposeAll, disposeObject, labelSprite, labelTexture, material, rankLabel, rippleCloth } from '$lib/three/models';
 	import { getModelSet } from '$lib/three/sets';
@@ -13,29 +15,47 @@
 	let {
 		variant,
 		perspective = 'south',
+		viewer: viewerProp,
 		pieces,
 		revealed = false,
 		seals = {},
 		lastMove = null,
 		snap = false,
 		armedSeal = null,
-		onplaceseal
+		onplaceseal,
+		marks = [],
+		oncell,
+		ondropcell
 	}: {
 		/** A model set id from `MODEL_SETS`. */
 		variant?: string;
 		perspective?: Player;
-		pieces: (PreviewPiece & { fading?: boolean; raised?: boolean })[];
+		/**
+		 * Whose army is "mine" for colouring: `null` for a spectator, who sees fixed
+		 * army colours. Defaults to the player the board faces.
+		 */
+		viewer?: Player | null;
+		pieces: BoardPiece[];
 		revealed?: boolean;
 		seals?: Record<number, PieceKind>;
 		lastMove?: { from: { row: number; col: number }; to: { row: number; col: number } } | null;
 		snap?: boolean;
 		armedSeal?: PieceKind | null;
+		/** Preview mode: hidden pieces take seals directly. Ignored when `oncell` is set. */
 		onplaceseal?: (pieceId: number, kind?: PieceKind) => void;
+		marks?: BoardMark[];
+		/** Play mode: every cell reports taps, and the parent decides what a tap means. */
+		oncell?: (pos: Pos) => void;
+		/** Play mode: something (a seal or a piece from the pool) was dropped on a cell. */
+		ondropcell?: (pos: Pos, data: string) => void;
 	} = $props();
 
 	interface Entry {
 		id: number;
 		owner: Player;
+		/** The paint the current model was built with, so a colour change rebuilds it. */
+		paint: Paint;
+		pos: Pos;
 		group: THREE.Group;
 		model: THREE.Object3D | null;
 		label: THREE.Sprite | null;
@@ -71,6 +91,7 @@
 	let camera: THREE.PerspectiveCamera;
 	const boardGroup = new THREE.Group();
 	const marksGroup = new THREE.Group();
+	const hintsGroup = new THREE.Group();
 	const piecesGroup = new THREE.Group();
 	const entries = new Map<number, Entry>();
 	let waterTexture: THREE.CanvasTexture | null = null;
@@ -83,7 +104,11 @@
 	const raycaster = new THREE.Raycaster();
 	const pointer = new THREE.Vector2();
 
-	const sealable = $derived(pieces.filter((piece) => !(revealed || piece.owner === perspective) && !piece.fading));
+	const interactive = $derived(oncell !== undefined);
+	const viewer = $derived(viewerProp === undefined ? perspective : viewerProp);
+	const sealable = $derived(
+		interactive ? [] : pieces.filter((piece) => !(piece.kind !== null && (revealed || piece.owner === perspective)) && !piece.fading)
+	);
 
 	function worldOf(pos: { row: number; col: number }): THREE.Vector3 {
 		const c = cellCenter(pos, perspective);
@@ -188,7 +213,7 @@
 			if (hq) {
 				// One continuous camp: a single raised pad with a team-coloured border.
 				const owner: Player = cell.row === 0 ? 'north' : 'south';
-				const trim = material(TEAM[owner].main);
+				const trim = material(TEAM[paintFor(owner, viewer, colours.mode)].main);
 				const w = rect.width / CELL - 0.16;
 				const d = rect.height / CELL - 0.16;
 				for (const [tw, td, tx, tz] of [
@@ -287,6 +312,38 @@
 		dirty = true;
 	}
 
+	/** Cell highlights for play: chosen piece, move and strike targets, setup cells and the keyboard cursor. */
+	function updateHints() {
+		clear(hintsGroup);
+		const flat = (geometry: THREE.BufferGeometry, color: number, opacity: number, at: THREE.Vector3, y: number) => {
+			const mesh = new THREE.Mesh(
+				geometry,
+				new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false })
+			);
+			mesh.rotation.x = -Math.PI / 2;
+			mesh.position.set(at.x, y, at.z);
+			hintsGroup.add(mesh);
+		};
+		for (const mark of marks) {
+			const at = worldOf(mark.pos);
+			const wide = isHq(mark.pos) ? 1 : 0;
+			if (mark.kind === 'selected') {
+				flat(new THREE.PlaneGeometry(0.9 + wide, 0.9), 0xffcd75, 0.4, at, 0.045);
+				flat(new THREE.RingGeometry(0.42, 0.5, 32), 0xffcd75, 1, at, 0.05);
+			} else if (mark.kind === 'move') {
+				flat(new THREE.CircleGeometry(0.16, 24), 0xffcd75, 0.95, at, 0.06);
+			} else if (mark.kind === 'attack') {
+				flat(new THREE.PlaneGeometry(0.9 + wide, 0.9), 0xff5d5d, 0.3, at, 0.045);
+				flat(new THREE.RingGeometry(0.4, 0.5, 4, 1, Math.PI / 4), 0xff5d5d, 1, at, 0.05);
+			} else if (mark.kind === 'place') {
+				flat(new THREE.PlaneGeometry(0.9 + wide, 0.9), 0x9be28f, 0.22, at, 0.04);
+			} else {
+				flat(new THREE.RingGeometry(0.46, 0.56, 4, 1, Math.PI / 4), 0xffffff, 1, at, 0.07);
+			}
+		}
+		dirty = true;
+	}
+
 	function yawFor(kind: PieceKind | null, owner: Player) {
 		if (kind === 'flag') return 0;
 		if (kind && DIRECTIONAL.has(kind)) return (owner === perspective ? 0 : Math.PI) + 0.45;
@@ -308,8 +365,10 @@
 			disposeObject(entry.label);
 		}
 		const models = getModelSet(variant);
-		const model = kind ? models.build(kind, entry.owner) : models.buildHidden(entry.owner);
+		const paint = paintFor(entry.owner, viewer, colours.mode);
+		const model = kind ? models.build(kind, paint) : models.buildHidden(paint);
 		entry.model = model;
+		entry.paint = paint;
 		entry.shown = kind;
 		entry.setId = models.id;
 		entry.cloth = (model.getObjectByName('cloth') as THREE.Mesh | undefined) ?? null;
@@ -355,6 +414,8 @@
 				entry = {
 					id: piece.id,
 					owner: piece.owner,
+					paint: paintFor(piece.owner, viewer, colours.mode),
+					pos: piece.pos,
 					group,
 					model: null,
 					label: null,
@@ -379,12 +440,19 @@
 				entry.travel = instant ? 1 : 0;
 			}
 			if (entry.travel >= 1) entry.group.position.copy(entry.target);
+			entry.pos = piece.pos;
 
-			const shown = revealed || piece.owner === perspective;
+			const shown = piece.kind !== null && (revealed || piece.owner === perspective);
 			const kind = shown ? piece.kind : null;
-			if (entry.shown !== kind || entry.setId !== getModelSet(variant).id) rebuild(entry, kind);
+			if (
+				entry.shown !== kind ||
+				entry.setId !== getModelSet(variant).id ||
+				entry.paint !== paintFor(entry.owner, viewer, colours.mode)
+			) {
+				rebuild(entry, kind);
+			}
 			entry.model!.rotation.y = yawFor(kind, piece.owner);
-			entry.sealable = !shown;
+			entry.sealable = !shown && !interactive;
 			setSeal(entry, shown ? null : (sealMap[piece.id] ?? null));
 
 			if (piece.fading && entry.fadeAt === null) {
@@ -488,6 +556,34 @@
 		return node ? (entries.get(node.userData.entryId as number) ?? null) : null;
 	}
 
+	const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+	/** The cell under the pointer: a piece's own cell if one is hit, otherwise the board point behind the pointer. */
+	function pickCell(event: { clientX: number; clientY: number }): Pos | null {
+		if (!canvas || !camera) return null;
+		const rect = canvas.getBoundingClientRect();
+		pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+		raycaster.setFromCamera(pointer, camera);
+		const targets = [...entries.values()].filter((entry) => entry.group.visible).map((entry) => entry.group);
+		const hit = raycaster.intersectObjects(targets, true).find((result) => !(result.object as THREE.Sprite).isSprite);
+		if (hit) {
+			let node: THREE.Object3D | null = hit.object;
+			while (node && node.userData.entryId === undefined) node = node.parent;
+			const entry = node ? entries.get(node.userData.entryId as number) : undefined;
+			if (entry) return entry.pos;
+		}
+		const point = raycaster.ray.intersectPlane(ground, new THREE.Vector3());
+		if (!point) return null;
+		const x = point.x * CELL + BOARD_WIDTH / 2;
+		const y = point.z * CELL + BOARD_HEIGHT / 2;
+		return (
+			allCells().find((cell) => {
+				const r = cellRect(cell, perspective);
+				return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+			}) ?? null
+		);
+	}
+
 	onMount(() => {
 		if (!canvas || !host) return;
 		try {
@@ -511,7 +607,7 @@
 		Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 7, bottom: -7, near: 1, far: 24 });
 		sun.shadow.bias = -0.0005;
 		sun.shadow.normalBias = 0.02;
-		scene.add(sun, boardGroup, marksGroup, piecesGroup);
+		scene.add(sun, boardGroup, marksGroup, hintsGroup, piecesGroup);
 
 		ring = new THREE.Mesh(
 			new THREE.RingGeometry(0.44, 0.54, 32),
@@ -537,6 +633,7 @@
 			observer.disconnect();
 			clear(boardGroup);
 			clear(marksGroup);
+			clear(hintsGroup);
 			clear(piecesGroup);
 			entries.clear();
 			waterTexture?.dispose();
@@ -553,6 +650,8 @@
 	$effect(() => {
 		if (!mounted) return;
 		void perspective;
+		void viewer;
+		void colours.mode;
 		buildBoard();
 	});
 
@@ -563,6 +662,8 @@
 		void seals;
 		void snap;
 		void perspective;
+		void viewer;
+		void colours.mode;
 		void variant;
 		syncPieces();
 	});
@@ -572,6 +673,13 @@
 		void lastMove;
 		void perspective;
 		updateMarks();
+	});
+
+	$effect(() => {
+		if (!mounted) return;
+		void marks;
+		void perspective;
+		updateHints();
 	});
 
 	$effect(() => {
@@ -589,12 +697,19 @@
 
 	function dragOver(event: DragEvent) {
 		event.preventDefault();
+		if (interactive) return;
 		const hit = pick(event);
 		hoverId = hit ? hit.id : null;
 	}
 
 	function drop(event: DragEvent) {
 		event.preventDefault();
+		if (interactive) {
+			const cell = pickCell(event);
+			const data = event.dataTransfer?.getData('text/plain');
+			if (cell && data) ondropcell?.(cell, data);
+			return;
+		}
 		const hit = pick(event);
 		hoverId = null;
 		if (!hit) return;
@@ -602,25 +717,31 @@
 		onplaceseal?.(hit.id, kind || undefined);
 	}
 
-	function label(piece: PreviewPiece) {
+	function label(piece: BoardPiece) {
 		return `Enemy hidden piece on ${cellName(piece.pos)}`;
 	}
 </script>
 
 <div class="stage" class:armed={armedSeal !== null} bind:this={host} data-ready={ready ? 'true' : 'false'} data-renderer="three">
-	<!-- The sealable pieces also get real buttons below, so the canvas needs no keyboard handling of its own. -->
+	<!-- The sealable pieces also get real buttons below, and in play mode the board wrapper handles the keyboard. -->
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events, a11y_no_interactive_element_to_noninteractive_role -->
 	<canvas
 		bind:this={canvas}
 		role="img"
 		aria-label="Field Tactics board in 3D"
-		class:pickable={hoverId !== null}
+		class:pickable={hoverId !== null || interactive}
 		onpointermove={(event) => {
+			if (interactive) return;
 			const hit = pick(event);
 			hoverId = hit ? hit.id : null;
 		}}
 		onpointerleave={() => (hoverId = null)}
 		onclick={(event) => {
+			if (interactive) {
+				const cell = pickCell(event);
+				if (cell) oncell?.(cell);
+				return;
+			}
 			const hit = pick(event);
 			if (hit) onplaceseal?.(hit.id);
 		}}
@@ -635,7 +756,7 @@
 		{#each sealable as piece (piece.id)}
 			<li>
 				<button type="button" aria-label={label(piece)} onfocus={() => (focusId = piece.id)} onblur={() => (focusId = null)} onclick={() => onplaceseal?.(piece.id)}>
-					{label(piece)}{seals[piece.id] ? `, sealed as ${pieceName(seals[piece.id])}` : ''}
+					{label(piece)}{seals[piece.id] ? `					, stamped as ${pieceName(seals[piece.id])}` : ''}
 				</button>
 			</li>
 		{/each}

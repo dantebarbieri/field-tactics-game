@@ -4,6 +4,8 @@
 	import CapturedBank from '$lib/components/CapturedBank.svelte';
 	import NoJumpDemo from '$lib/components/NoJumpDemo.svelte';
 	import SealTray from '$lib/components/SealTray.svelte';
+	import { COLOUR_MODES, colourName, isColourMode } from '$lib/colours';
+	import { colours } from '$lib/colours.svelte';
 	import type { PieceKind, Player } from '$lib/engine/types';
 	import { cellName, posKey } from '$lib/geometry';
 	import { motion } from '$lib/motion.svelte';
@@ -52,6 +54,9 @@
 	let revealed = $state(params.get('view') === 'revealed');
 	let seat = $state<Player>(params.get('seat') === 'north' ? 'north' : 'south');
 	if (params.get('motion') === 'reduce') motion.setting = 'reduce';
+	const askedColours = params.get('colours');
+	// The layout has already read the saved choice; a requested mode applies on top for this visit.
+	if (isColourMode(askedColours)) colours.mode = askedColours;
 
 	const base = previewState();
 	const last = base.lastMove;
@@ -234,8 +239,18 @@
 		<div class="group">
 			<span class="label" id="seat-label">Playing as</span>
 			<div class="tabs" role="group" aria-labelledby="seat-label">
-				<button type="button" class="tab" aria-pressed={seat === 'south'} onclick={() => (seat = 'south')}>Blue (south)</button>
-				<button type="button" class="tab" aria-pressed={seat === 'north'} onclick={() => (seat = 'north')}>Red (north)</button>
+				<button type="button" class="tab" aria-pressed={seat === 'south'} onclick={() => (seat = 'south')}>South seat</button>
+				<button type="button" class="tab" aria-pressed={seat === 'north'} onclick={() => (seat = 'north')}>North seat</button>
+			</div>
+		</div>
+		<div class="group">
+			<span class="label" id="colour-label">Army colours</span>
+			<div class="tabs" role="group" aria-labelledby="colour-label">
+				{#each COLOUR_MODES as entry (entry.id)}
+					<button type="button" class="tab" aria-pressed={colours.mode === entry.id} title={entry.blurb} onclick={() => colours.set(entry.id)}>
+						{entry.label}
+					</button>
+				{/each}
 			</div>
 		</div>
 		<div class="group">
@@ -258,16 +273,18 @@
 		<section class="stage" aria-label="Board">
 			<div class="banks">
 				<CapturedBank
-					title={`Captured by ${seat === 'south' ? 'blue' : 'red'}`}
+					title="Taken by you"
 					owner={enemy}
+					viewer={seat}
 					pieces={base.captured[enemy]}
 					showKinds={true}
 					style={flatStyle}
 					variant={choice.piece}
 				/>
 				<CapturedBank
-					title={`Lost by ${seat === 'south' ? 'blue' : 'red'}`}
+					title="Your lost pieces"
 					owner={seat}
+					viewer={seat}
 					pieces={base.captured[seat]}
 					showKinds={true}
 					style={flatStyle}
@@ -337,21 +354,21 @@
 				<section class="card">
 					<SealTray {armed} onarm={(kind) => (armed = kind)} />
 					<p class="small">
-						Seals are your own memos on hidden enemy pieces. They never leave this screen and have no effect on the
+						Stamps are your own memos on hidden enemy pieces. They never leave this screen and have no effect on the
 						rules. A few examples are already stuck on the board.
 					</p>
 				</section>
 			{:else}
 				<section class="card">
 					<h2>Game over</h2>
-					<p>Both armies are face-up and seals are hidden. Identities are only shown at the end of a game.</p>
+					<p>Both armies are face-up and stamps are hidden. Identities are only shown at the end of a game.</p>
 				</section>
 			{/if}
 
 			<section class="card">
 				<h2>Replay</h2>
 				<p>
-					Replay re-runs the previous move so you can seal the piece you missed. It only shows what the original
+					Replay re-runs the previous move so you can stamp the piece you missed. It only shows what the original
 					showed: who moved, where, and the outcome. With reduced motion it keeps the from/to highlight and a text
 					note instead.
 				</p>
@@ -376,8 +393,8 @@
 						<tr>
 							<th scope="col">Piece</th>
 							<th scope="col">Start</th>
-							<th scope="col" class="blue">Blue on board / lost</th>
-							<th scope="col" class="red">Red on board / lost</th>
+							<th scope="col" class={colourName('south', seat, colours.mode) === 'Blue' ? 'blue' : 'red'}>South {colourName('south', seat, colours.mode).toLowerCase()} on board / lost</th>
+							<th scope="col" class={colourName('north', seat, colours.mode) === 'Blue' ? 'blue' : 'red'}>North {colourName('north', seat, colours.mode).toLowerCase()} on board / lost</th>
 						</tr>
 					</thead>
 					<tbody>

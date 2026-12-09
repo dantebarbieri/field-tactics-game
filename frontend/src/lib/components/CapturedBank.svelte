@@ -1,20 +1,25 @@
 <script lang="ts">
 	import type { PieceKind, Player } from '$lib/engine/types';
+	import { paintFor } from '$lib/colours';
+	import { colours } from '$lib/colours.svelte';
 	import { pieceName } from '$lib/pieces';
-	import type { PreviewPiece } from '$lib/preview';
 	import PieceToken from './PieceToken.svelte';
 
 	let {
 		title,
 		owner,
+		viewer,
 		pieces,
 		showKinds,
 		style,
 		variant
 	}: {
 		title: string;
+		/** The seat these pieces belong to. */
 		owner: Player;
-		pieces: PreviewPiece[];
+		/** The seat looking at the board, or `null` for a spectator; this decides the army colour. */
+		viewer: Player | null;
+		pieces: { id: number; kind: PieceKind | null }[];
 		/** Whether the viewer may see what these pieces were (captured pieces are face-up in the DS). */
 		showKinds: boolean;
 		style: 'minimal' | '2d' | '8bit';
@@ -22,15 +27,17 @@
 	} = $props();
 
 	const sorted = $derived([...pieces].sort((a, b) => a.id - b.id));
+	const paint = $derived(paintFor(owner, viewer, colours.mode));
+	const nameOf = (piece: { kind: PieceKind | null }) => (showKinds && piece.kind ? pieceName(piece.kind) : 'Hidden piece');
 </script>
 
 <section class="bank" aria-label={title}>
 	<h3>{title} <span>{pieces.length}</span></h3>
 	<ul>
 		{#each sorted as piece (piece.id)}
-			<li title={showKinds ? pieceName(piece.kind) : 'Hidden piece'}>
-				<svg viewBox="0 0 100 100" role="img" aria-label={showKinds ? pieceName(piece.kind) : 'Hidden piece'}>
-					<PieceToken kind={showKinds ? (piece.kind as PieceKind) : null} {owner} {style} {variant} />
+			<li title={nameOf(piece)}>
+				<svg viewBox="0 0 100 100" role="img" aria-label={nameOf(piece)}>
+					<PieceToken kind={showKinds ? piece.kind : null} owner={paint} {style} {variant} />
 				</svg>
 			</li>
 		{:else}

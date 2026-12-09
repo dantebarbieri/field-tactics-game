@@ -18,10 +18,10 @@
 	}
 </script>
 
-<section class="tray" aria-label="Seal tray">
-	<h3>Seals <span>private notes, only you see them</span></h3>
+<section class="tray" aria-label="Stamp tray">
+	<h3>Stamps <span>private notes, only you see them</span></h3>
 	<div class="row">
-		<button type="button" class="arrow" aria-label="Scroll seals left" onclick={() => scroll(-1)}>‹</button>
+		<button type="button" class="arrow" aria-label="Scroll stamps left" onclick={() => scroll(-1)}>‹</button>
 		<ul bind:this={strip}>
 			{#each PIECE_ORDER as kind}
 				<li>
@@ -30,7 +30,7 @@
 						class="seal"
 						class:armed={armed === kind}
 						aria-pressed={armed === kind}
-						aria-label={`${PIECES[kind].name} seal`}
+						aria-label={`${PIECES[kind].name} stamp`}
 						title={PIECES[kind].name}
 						draggable="true"
 						ondragstart={(event) => {
@@ -47,13 +47,13 @@
 				</li>
 			{/each}
 		</ul>
-		<button type="button" class="arrow" aria-label="Scroll seals right" onclick={() => scroll(1)}>›</button>
+		<button type="button" class="arrow" aria-label="Scroll stamps right" onclick={() => scroll(1)}>›</button>
 	</div>
 	<p class="hint">
 		{#if armed}
-			<strong>{PIECES[armed].name}</strong> seal in hand. Tap a hidden enemy piece to stick it on, or tap the piece again to peel it off.
+			<strong>{PIECES[armed].name}</strong> stamp in hand. Tap a hidden enemy piece to stick it on, or tap the piece again to peel it off.
 		{:else}
-			Pick a seal, then tap a hidden enemy piece, or drag a seal onto one.
+			Pick a stamp, then tap a hidden enemy piece, or drag a stamp onto one.
 		{/if}
 	</p>
 </section>

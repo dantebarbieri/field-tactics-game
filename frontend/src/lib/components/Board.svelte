@@ -1,8 +1,10 @@
 <script lang="ts">
-	import type { PieceKind, Player } from '$lib/engine/types';
-	import { BOARD_HEIGHT, BOARD_WIDTH, cellCenter, cellName, cellRect, MARGIN } from '$lib/geometry';
+	import type { BoardMark, BoardPiece } from '$lib/boardTypes';
+	import { paintFor } from '$lib/colours';
+	import { colours } from '$lib/colours.svelte';
+	import type { PieceKind, Player, Pos } from '$lib/engine/types';
+	import { allCells, BOARD_HEIGHT, BOARD_WIDTH, cellCenter, cellName, cellRect, MARGIN, posKey } from '$lib/geometry';
 	import { pieceName } from '$lib/pieces';
-	import type { PreviewPiece } from '$lib/preview';
 	import { PIXEL } from '$lib/themes';
 	import PieceToken from './PieceToken.svelte';
 	import Scenery from './Scenery.svelte';
@@ -14,13 +16,17 @@
 		variant,
 		palette,
 		perspective = 'south',
+		viewer: viewerProp,
 		pieces,
 		revealed = false,
 		seals = {},
 		lastMove = null,
 		snap = false,
 		armedSeal = null,
-		onplaceseal
+		onplaceseal,
+		marks = [],
+		oncell,
+		ondropcell
 	}: {
 		style: Style;
 		/** How pieces are drawn within the style; see `PIECE_VARIANTS`. */
@@ -28,7 +34,12 @@
 		/** Board colours within the style; see `BOARD_PALETTES`. */
 		palette?: string;
 		perspective?: Player;
-		pieces: (PreviewPiece & { fading?: boolean; raised?: boolean })[];
+		/**
+		 * Whose army is "mine" for colouring: `null` for a spectator, who sees fixed
+		 * army colours. Defaults to the player the board faces.
+		 */
+		viewer?: Player | null;
+		pieces: BoardPiece[];
 		/** Show every piece's identity, as at the end of a game. */
 		revealed?: boolean;
 		/** The viewer's private guesses, by piece id. */
@@ -37,25 +48,43 @@
 		/** Jump pieces to their cells without animating. */
 		snap?: boolean;
 		armedSeal?: PieceKind | null;
+		/** Preview mode: hidden pieces take seals directly. Ignored when `oncell` is set. */
 		onplaceseal?: (pieceId: number, kind?: PieceKind) => void;
+		marks?: BoardMark[];
+		/** Play mode: every cell reports taps, and the parent decides what a tap means. */
+		oncell?: (pos: Pos) => void;
+		/** Play mode: something (a seal or a piece from the pool) was dropped on a cell. */
+		ondropcell?: (pos: Pos, data: string) => void;
 	} = $props();
+
+	const interactive = $derived(oncell !== undefined);
+	const viewer = $derived(viewerProp === undefined ? perspective : viewerProp);
+	const cells = allCells();
 
 	// Pieces are drawn in id order, with the moving piece last so it slides over the one it takes.
 	const ordered = $derived([...pieces].sort((a, b) => Number(a.raised ?? false) - Number(b.raised ?? false) || a.id - b.id));
+	const cursor = $derived(marks.filter((mark) => mark.kind === 'cursor'));
+	const lower = $derived(marks.filter((mark) => mark.kind !== 'cursor'));
 
-	function label(piece: PreviewPiece, shown: boolean): string {
+	function label(piece: BoardPiece, shown: boolean): string {
 		const side = piece.owner === perspective ? 'Your' : 'Enemy';
-		return `${side} ${shown ? pieceName(piece.kind) : 'hidden piece'} on ${cellName(piece.pos)}`;
+		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${cellName(piece.pos)}`;
 	}
 
-	function place(piece: PreviewPiece, kind?: PieceKind) {
+	function place(piece: BoardPiece, kind?: PieceKind) {
 		onplaceseal?.(piece.id, kind);
 	}
 
-	function drop(event: DragEvent, piece: PreviewPiece) {
+	function drop(event: DragEvent, piece: BoardPiece) {
 		event.preventDefault();
 		const kind = event.dataTransfer?.getData('text/plain') as PieceKind | undefined;
 		place(piece, kind || undefined);
+	}
+
+	function dropOnCell(event: DragEvent, pos: Pos) {
+		event.preventDefault();
+		const data = event.dataTransfer?.getData('text/plain');
+		if (data) ondropcell?.(pos, data);
 	}
 </script>
 
@@ -86,11 +115,27 @@
 		<line x1={a.x} y1={a.y} x2={z.x} y2={z.y + (a.y < z.y ? -34 : 34)} stroke={PIXEL.accent} stroke-width="5" stroke-opacity="0.9" marker-end="url(#move-arrow)" class="mark" />
 	{/if}
 
+	<!-- Highlights: the chosen piece, where it may go, where it may strike, where a setup piece may land -->
+	{#each lower as mark (`${mark.kind}-${posKey(mark.pos)}`)}
+		{@const r = cellRect(mark.pos, perspective)}
+		{@const mid = cellCenter(mark.pos, perspective)}
+		{#if mark.kind === 'selected'}
+			<rect x={r.x + 3} y={r.y + 3} width={r.width - 6} height={r.height - 6} fill={PIXEL.accent} fill-opacity="0.28" stroke={PIXEL.accent} stroke-width="5" rx="8" class="mark" />
+		{:else if mark.kind === 'move'}
+			<circle cx={mid.x} cy={mid.y} r="15" fill={PIXEL.accent} fill-opacity="0.95" stroke="#1a1c2c" stroke-width="3" class="mark" />
+		{:else if mark.kind === 'attack'}
+			<rect x={r.x + 4} y={r.y + 4} width={r.width - 8} height={r.height - 8} fill="#ff5d5d" fill-opacity="0.2" stroke="#ff5d5d" stroke-width="6" rx="8" class="mark" />
+			<path d={`M${r.x + r.width - 30} ${r.y + 12} l16 16 m0 -16 l-16 16`} stroke="#ff5d5d" stroke-width="5" stroke-linecap="round" class="mark" />
+		{:else if mark.kind === 'place'}
+			<rect x={r.x + 5} y={r.y + 5} width={r.width - 10} height={r.height - 10} fill="#9be28f" fill-opacity="0.18" stroke="#9be28f" stroke-width="3" stroke-dasharray="9 7" rx="8" class="mark" />
+		{/if}
+	{/each}
+
 	<!-- Pieces -->
 	{#each ordered as piece (piece.id)}
 		{@const c = cellCenter(piece.pos, perspective)}
-		{@const shown = revealed || piece.owner === perspective}
-		{@const sealable = !shown}
+		{@const shown = piece.kind !== null && (revealed || piece.owner === perspective)}
+		{@const sealable = !shown && !interactive}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<g
 			class="piece"
@@ -99,7 +144,8 @@
 			style={`transform: translate(${c.x - 50}px, ${c.y - 50}px)`}
 			role={sealable ? 'button' : 'img'}
 			tabindex={sealable ? 0 : undefined}
-			aria-label={label(piece, shown)}
+			aria-label={interactive ? undefined : label(piece, shown)}
+			aria-hidden={interactive ? 'true' : undefined}
 			onclick={sealable ? () => place(piece) : undefined}
 			onkeydown={sealable
 				? (event) => {
@@ -114,13 +160,39 @@
 		>
 			<PieceToken
 				kind={shown ? piece.kind : null}
-				owner={piece.owner}
+				owner={paintFor(piece.owner, viewer, colours.mode)}
 				{style}
 				{variant}
 				seal={shown ? null : (seals[piece.id] ?? null)}
 			/>
 		</g>
 	{/each}
+
+	{#each cursor as mark (posKey(mark.pos))}
+		{@const r = cellRect(mark.pos, perspective)}
+		<rect x={r.x + 1} y={r.y + 1} width={r.width - 2} height={r.height - 2} fill="none" stroke="#fff" stroke-width="5" rx="9" class="mark cursor" />
+		<rect x={r.x + 1} y={r.y + 1} width={r.width - 2} height={r.height - 2} fill="none" stroke="#1a1c2c" stroke-width="2" rx="9" class="mark" />
+	{/each}
+
+	<!-- Every cell reports taps and drops; the board draws nothing here. -->
+	{#if interactive}
+		{#each cells as pos (posKey(pos))}
+			{@const r = cellRect(pos, perspective)}
+			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+			<rect
+				class="hit"
+				data-cell={posKey(pos)}
+				x={r.x}
+				y={r.y}
+				width={r.width}
+				height={r.height}
+				fill="transparent"
+				onclick={() => oncell?.(pos)}
+				ondragover={(event) => event.preventDefault()}
+				ondrop={(event) => dropOnCell(event, pos)}
+			/>
+		{/each}
+	{/if}
 </svg>
 
 <style>
@@ -164,6 +236,10 @@
 
 	.mark {
 		pointer-events: none;
+	}
+
+	.hit {
+		cursor: pointer;
 	}
 
 	@media (prefers-reduced-motion: reduce) {
