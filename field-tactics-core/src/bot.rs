@@ -1,15 +1,17 @@
 //! Computer opponents.
 //!
 //! A bot only ever reads the `PlayerView` its side is allowed to see, plus
-//! what it remembers from earlier views (which hidden pieces have moved and how
-//! far, and every type a fight has revealed). It never looks at the hidden
-//! half of the board.
+//! what it remembers from earlier views: which hidden pieces have moved and how
+//! far, and what the outcome of each fight says about the enemy piece in it
+//! (identities are never shown, so a lost fight is the only clue). It never
+//! looks at the hidden half of the board.
 //!
 //! The stronger tiers guess where the unseen enemy types are, play out short
 //! searches in each guessed world and pick the move that does best on average.
 
 use serde::{Deserialize, Serialize};
 
+use crate::board::vertical_step;
 use crate::combat::{Outcome, resolve};
 use crate::game::{Game, GameError, MoveReport, Phase, RuleSet};
 use crate::rng::Rng;
@@ -27,11 +29,14 @@ pub enum Difficulty {
     /// Wanders forward more or less at random.
     Recruit,
     /// Weighs each move on average over a few guessed enemy layouts, one move
-    /// deep, and sometimes plays a random move instead.
+    /// deep, and fairly often plays a random move instead. Roughly the DS
+    /// "Easy" CPU.
     Sergeant,
-    /// Looks at the enemy's best reply too, over more guessed layouts.
+    /// Looks three moves ahead over more guessed layouts, with a rare slip.
+    /// Roughly the DS "Normal" CPU.
     Commander,
-    /// Looks one move further and tries more layouts; noticeably slower.
+    /// As deep, but follows captures past the horizon and never slips;
+    /// noticeably slower. Roughly the DS "Hard" CPU.
     General,
 }
 
@@ -43,12 +48,13 @@ impl Difficulty {
         Difficulty::General,
     ];
 
+    // Odd depths beat even ones in self-play: an even search ends on the
+    // opponent's reply.
     fn depth(self) -> u8 {
         match self {
             Difficulty::Recruit => 0,
             Difficulty::Sergeant => 1,
-            Difficulty::Commander => 2,
-            Difficulty::General => 3,
+            Difficulty::Commander | Difficulty::General => 3,
         }
     }
 
@@ -56,8 +62,7 @@ impl Difficulty {
         match self {
             Difficulty::Recruit => 0,
             Difficulty::Sergeant => 6,
-            Difficulty::Commander => 14,
-            Difficulty::General => 8,
+            Difficulty::Commander | Difficulty::General => 14,
         }
     }
 
@@ -65,7 +70,16 @@ impl Difficulty {
     fn blunder_per_mille(self) -> usize {
         match self {
             Difficulty::Recruit => 1000,
-            Difficulty::Sergeant => 250,
+            Difficulty::Sergeant => 350,
+            Difficulty::Commander => 100,
+            Difficulty::General => 0,
+        }
+    }
+
+    /// Plies of captures to follow past the search horizon.
+    fn quiescence(self) -> u8 {
+        match self {
+            Difficulty::General => 4,
             _ => 0,
         }
     }
@@ -86,7 +100,8 @@ struct Memory {
     moved: [bool; ID_SPACE],
     /// Longest single move seen, in cells.
     reach: [u8; ID_SPACE],
-    known: [Option<PieceKind>; ID_SPACE],
+    /// Kinds each enemy piece can still be, given how its fights ended.
+    mask: [u16; ID_SPACE],
     my_last: Option<Move>,
 }
 
@@ -98,13 +113,23 @@ fn bits(kinds: &[PieceKind]) -> u16 {
     kinds.iter().fold(0, |mask, &kind| mask | kind_bit(kind))
 }
 
+/// The type of one of `me`'s own pieces, alive or captured.
+fn my_kind(view: &PlayerView, me: Player, id: u8) -> Option<PieceKind> {
+    view.pieces
+        .iter()
+        .map(|entry| &entry.piece)
+        .chain(view.captured[me].iter())
+        .find(|piece| piece.owner == me && piece.id == id)
+        .and_then(|piece| piece.kind)
+}
+
 impl Memory {
     fn new() -> Memory {
         Memory {
             last_pos: [None; ID_SPACE],
             moved: [false; ID_SPACE],
             reach: [0; ID_SPACE],
-            known: [None; ID_SPACE],
+            mask: [ALL_KINDS; ID_SPACE],
             my_last: None,
         }
     }
@@ -117,6 +142,25 @@ impl Memory {
             .abs_diff(to.row())
             .max(from.col().abs_diff(to.col()));
         self.reach[id] = self.reach[id].max(distance);
+    }
+
+    /// The type of an enemy piece once only one is left, if any.
+    fn known(&self, id: u8) -> Option<PieceKind> {
+        let mask = self.mask[id as usize];
+        if mask.count_ones() != 1 {
+            return None;
+        }
+        PieceKind::ALL
+            .into_iter()
+            .find(|&kind| mask & kind_bit(kind) != 0)
+    }
+
+    fn narrow(&mut self, id: u8, allowed: u16) {
+        let narrowed = self.mask[id as usize] & allowed;
+        // Never let a mistaken inference empty the set.
+        if narrowed != 0 {
+            self.mask[id as usize] = narrowed;
+        }
     }
 
     fn observe(&mut self, view: &PlayerView, me: Player) {
@@ -132,15 +176,17 @@ impl Memory {
             }
             self.last_pos[id] = Some(entry.pos);
             if let Some(kind) = entry.piece.kind {
-                self.known[id] = Some(kind);
+                self.mask[id] = kind_bit(kind);
             }
         }
         for lost in &view.captured[me.opponent()] {
             if let Some(kind) = lost.kind {
-                self.known[lost.id as usize] = Some(kind);
+                self.mask[lost.id as usize] = kind_bit(kind);
             }
         }
-        if let Some(report) = view.last_move {
+        // The enemy's last move and my own one before it: a player only ever
+        // learns how their own fight ended from the second report.
+        for report in [view.prior_move, view.last_move].into_iter().flatten() {
             if report.mover == me {
                 self.my_last = Some(Move {
                     from: report.from,
@@ -149,17 +195,56 @@ impl Memory {
             } else {
                 self.note_move(report.piece_id, report.from, report.to);
             }
-            if let Some(combat) = report.combat {
-                self.known[combat.attacker.id as usize] = Some(combat.attacker.kind);
-                self.known[combat.defender.id as usize] = Some(combat.defender.kind);
-            }
+            self.learn_from_fight(&report, view, me);
         }
     }
 
-    /// Types a hidden enemy piece could still be, judging by how it has moved.
+    /// Narrows what the enemy piece in a fight can be, from who won.
+    fn learn_from_fight(&mut self, report: &MoveReport, view: &PlayerView, me: Player) {
+        let Some(combat) = report.combat else { return };
+        let outcome = combat.outcome;
+        if combat.attacker.owner == me {
+            let Some(mine) = my_kind(view, me, combat.attacker.id) else {
+                return;
+            };
+            // A defending Flag fights as whatever stands behind it, so it can
+            // always be the enemy piece.
+            let allowed = PieceKind::ALL
+                .into_iter()
+                .filter(|&kind| kind == PieceKind::Flag || resolve(mine, kind) == outcome)
+                .fold(0, |mask, kind| mask | kind_bit(kind));
+            self.narrow(combat.defender.id, allowed);
+        } else {
+            let Some(mut mine) = my_kind(view, me, combat.defender.id) else {
+                return;
+            };
+            if mine == PieceKind::Flag {
+                // It fought as the piece of mine standing behind it.
+                let behind = vertical_step(report.to.col(), report.to.row(), -me.forward());
+                let behind_kind = behind.and_then(|cell| {
+                    view.pieces
+                        .iter()
+                        .find(|entry| entry.pos == cell && entry.piece.owner == me)
+                        .and_then(|entry| entry.piece.kind)
+                });
+                match behind_kind {
+                    Some(kind) => mine = kind,
+                    None => return,
+                }
+            }
+            let allowed = PieceKind::ALL
+                .into_iter()
+                .filter(|&kind| !kind.is_immobile() && resolve(kind, mine) == outcome)
+                .fold(0, |mask, kind| mask | kind_bit(kind));
+            self.narrow(combat.attacker.id, allowed);
+        }
+    }
+
+    /// Types a hidden enemy piece could still be, judging by its fights and
+    /// how it has moved.
     fn possible_kinds(&self, id: u8, rules: &RuleSet) -> u16 {
         let id = id as usize;
-        let mut mask = ALL_KINDS;
+        let mut mask = self.mask[id];
         if self.moved[id] {
             mask &= !bits(&[PieceKind::Mine, PieceKind::Flag]);
         }
@@ -179,6 +264,8 @@ impl Memory {
     }
 
     /// One consistent guess for every enemy piece whose type is not known.
+    /// Captured pieces of unknown type are sampled too, so they use up their
+    /// share of the roster, but the guess for them is never read.
     fn sample_world(
         &self,
         view: &PlayerView,
@@ -191,15 +278,27 @@ impl Memory {
             remaining[kind as usize] = kind.roster_count();
         }
         let mut hidden = Vec::new();
-        for lost in &view.captured[enemy] {
-            if let Some(kind) = lost.kind {
-                remaining[kind as usize] = remaining[kind as usize].saturating_sub(1);
-            }
-        }
-        for entry in view.pieces.iter().filter(|e| e.piece.owner == enemy) {
-            match entry.piece.kind.or(self.known[entry.piece.id as usize]) {
+        let unknown = view.captured[enemy]
+            .iter()
+            .map(|lost| &lost.id)
+            .chain(
+                view.pieces
+                    .iter()
+                    .filter(|entry| entry.piece.owner == enemy)
+                    .map(|entry| &entry.piece.id),
+            )
+            .copied();
+        for id in unknown {
+            let shown = view
+                .pieces
+                .iter()
+                .map(|entry| &entry.piece)
+                .chain(view.captured[enemy].iter())
+                .find(|piece| piece.id == id)
+                .and_then(|piece| piece.kind);
+            match shown.or(self.known(id)) {
                 Some(kind) => remaining[kind as usize] = remaining[kind as usize].saturating_sub(1),
-                None => hidden.push(entry.piece.id),
+                None => hidden.push(id),
             }
         }
 
@@ -258,7 +357,7 @@ fn pick_kind(left: &mut [u8; 16], allowed: u16, rng: &mut Rng) -> Option<PieceKi
     None
 }
 
-fn kind_value(kind: PieceKind, rules: &RuleSet) -> f32 {
+fn kind_value(kind: PieceKind) -> f32 {
     use PieceKind::*;
     match kind {
         General => 90.0,
@@ -276,8 +375,8 @@ fn kind_value(kind: PieceKind, rules: &RuleSet) -> f32 {
         Engineer => 25.0,
         Spy => 30.0,
         Mine => 18.0,
-        Flag if rules.victory.flag_capture_wins => 400.0,
-        Flag => 12.0,
+        // Only a blocker: it never wins the game when taken.
+        Flag => 10.0,
     }
 }
 
@@ -289,17 +388,18 @@ fn progress(player: Player, pos: Pos) -> f32 {
 }
 
 /// Search over a fully guessed world, scored from `me`'s side.
-struct Search<'a> {
+struct Search {
     me: Player,
-    rules: &'a RuleSet,
     nodes: u32,
     budget: u32,
-    /// Kinds of `me`'s pieces the enemy has not seen yet: all the enemy can
-    /// know about them is this multiset.
+    /// How many plies of captures to follow past the search horizon.
+    quiesce_plies: u8,
+    /// Kinds of `me`'s pieces. The enemy never sees them, so all it can know
+    /// about them is this multiset.
     my_hidden: Vec<PieceKind>,
 }
 
-impl Search<'_> {
+impl Search {
     /// Whether the enemy would gamble `attacker` on a piece it cannot see.
     /// It does so only when the attacker wins against most of what could be
     /// there, so the search does not assume the enemy reads hidden pieces.
@@ -319,7 +419,7 @@ impl Search<'_> {
         let side = |player: Player| -> f32 {
             game.pieces(player)
                 .map(|(pos, piece)| {
-                    let mut score = kind_value(piece.kind, self.rules);
+                    let mut score = kind_value(piece.kind);
                     if !piece.kind.is_immobile() {
                         score += 0.15 * progress(player, pos);
                         if piece.kind.can_capture_hq() {
@@ -341,10 +441,64 @@ impl Search<'_> {
         }
     }
 
+    /// Follows captures a little past the search horizon, so a position is not
+    /// scored in the middle of an exchange. The side to move may always decline.
+    fn quiesce(&mut self, game: &Game, plies: u8, mut alpha: f32, mut beta: f32) -> f32 {
+        self.nodes += 1;
+        if game.phase() == Phase::Over {
+            return self.terminal(game);
+        }
+        let stand_pat = self.evaluate(game);
+        if plies == 0 || self.nodes > self.budget {
+            return stand_pat;
+        }
+        let mover = game.turn();
+        let maximizing = mover == self.me;
+        let captures: Vec<Move> = game
+            .legal_moves(mover)
+            .into_iter()
+            .filter(|mv| match (game.piece_at(mv.from), game.piece_at(mv.to)) {
+                (Some(attacker), Some(_)) => maximizing || self.gamble_is_sensible(attacker.kind),
+                _ => false,
+            })
+            .collect();
+
+        let mut best = stand_pat;
+        if maximizing {
+            alpha = alpha.max(best);
+        } else {
+            beta = beta.min(best);
+        }
+        if alpha >= beta {
+            return best;
+        }
+        for mv in captures {
+            let mut next = game.clone();
+            if next.play(mover, mv).is_err() {
+                continue;
+            }
+            let score = self.quiesce(&next, plies - 1, alpha, beta);
+            if maximizing {
+                best = best.max(score);
+                alpha = alpha.max(best);
+            } else {
+                best = best.min(score);
+                beta = beta.min(best);
+            }
+            if alpha >= beta {
+                break;
+            }
+        }
+        best
+    }
+
     fn search(&mut self, game: &Game, depth: u8, mut alpha: f32, mut beta: f32) -> f32 {
         self.nodes += 1;
         if game.phase() == Phase::Over {
             return self.terminal(game);
+        }
+        if depth == 0 && self.nodes <= self.budget && self.quiesce_plies > 0 {
+            return self.quiesce(game, self.quiesce_plies, alpha, beta);
         }
         if depth == 0 || self.nodes > self.budget {
             return self.evaluate(game);
@@ -356,9 +510,7 @@ impl Search<'_> {
                 .iter()
                 .copied()
                 .filter(|mv| match (game.piece_at(mv.from), game.piece_at(mv.to)) {
-                    (Some(attacker), Some(target)) if !target.revealed => {
-                        self.gamble_is_sensible(attacker.kind)
-                    }
+                    (Some(attacker), Some(_)) => self.gamble_is_sensible(attacker.kind),
                     _ => true,
                 })
                 .collect();
@@ -479,7 +631,7 @@ impl Bot {
             .pieces
             .iter()
             .map(|board_piece| &board_piece.piece)
-            .filter(|piece| piece.owner == self.me && !piece.revealed)
+            .filter(|piece| piece.owner == self.me)
             .filter_map(|piece| piece.kind)
             .collect();
 
@@ -498,9 +650,9 @@ impl Bot {
                 }
                 let mut search = Search {
                     me: self.me,
-                    rules: &view.rules,
                     nodes: 0,
                     budget: self.difficulty.node_budget(),
+                    quiesce_plies: self.difficulty.quiescence(),
                     my_hidden: my_hidden.clone(),
                 };
                 totals[index] += search.search(&next, depth - 1, -INF, INF);
@@ -600,19 +752,109 @@ mod tests {
             let guess = bot.memory.sample_world(&view, me, &mut rng);
             let mut counts = [0u8; 16];
             for entry in view.pieces.iter().filter(|e| e.piece.owner == mover) {
-                let kind = entry.piece.kind.or(guess[entry.piece.id as usize]).unwrap();
+                assert_eq!(entry.piece.kind, None, "enemy pieces stay hidden");
+                let kind = guess[entry.piece.id as usize].unwrap();
                 counts[kind as usize] += 1;
-            }
-            for lost in &view.captured[mover] {
-                counts[lost.kind.unwrap() as usize] += 1;
             }
             for kind in PieceKind::ALL {
                 assert_eq!(counts[kind as usize], kind.roster_count(), "{kind:?}");
             }
-            if report.combat.is_none() {
-                let moved = guess[report.piece_id as usize].unwrap();
-                assert!(!moved.is_immobile());
-            }
+            let moved = guess[report.piece_id as usize].unwrap();
+            assert!(!moved.is_immobile());
+        }
+    }
+
+    // South's General attacks North's Spy on the bridge and loses; North then
+    // makes a quiet move, so South's view carries the fight in `prior_move`.
+    fn lost_general_game() -> Game {
+        let mut game = Game::custom(
+            RuleSet::default(),
+            Player::South,
+            &[
+                (Player::South, PieceKind::General, p(4, 1)),
+                (Player::South, PieceKind::Spy, p(7, 5)),
+                (Player::North, PieceKind::Spy, p(3, 1)),
+                (Player::North, PieceKind::Captain, p(0, 5)),
+            ],
+        )
+        .unwrap();
+        let report = game
+            .play(
+                Player::South,
+                Move {
+                    from: p(4, 1),
+                    to: p(3, 1),
+                },
+            )
+            .unwrap();
+        assert_eq!(report.combat.unwrap().outcome, Outcome::DefenderWins);
+        game.play(
+            Player::North,
+            Move {
+                from: p(0, 5),
+                to: p(1, 5),
+            },
+        )
+        .unwrap();
+        game
+    }
+
+    #[test]
+    fn a_fight_the_bot_lost_tells_it_what_beat_it() {
+        let game = lost_general_game();
+        let view = game.view(Some(Player::South));
+        assert!(view.prior_move.unwrap().combat.is_some());
+        let spy_id = game.piece_at(p(3, 1)).unwrap().id;
+        let mut memory = Memory::new();
+        memory.observe(&view, Player::South);
+        // Only a Spy beats a General outright, and a Flag with a Spy behind it
+        // would too. The fight never showed the piece itself.
+        assert_eq!(
+            view.pieces
+                .iter()
+                .find(|e| e.pos == p(3, 1))
+                .unwrap()
+                .piece
+                .kind,
+            None
+        );
+        assert_eq!(
+            memory.mask[spy_id as usize],
+            bits(&[PieceKind::Spy, PieceKind::Flag])
+        );
+    }
+
+    #[test]
+    fn a_fight_the_enemy_started_tells_the_bot_what_attacked() {
+        // North's piece takes South's Major on the bridge and wins.
+        let mut game = Game::custom(
+            RuleSet::default(),
+            Player::North,
+            &[
+                (Player::South, PieceKind::Major, p(4, 1)),
+                (Player::South, PieceKind::Spy, p(7, 5)),
+                (Player::North, PieceKind::Colonel, p(3, 1)),
+                (Player::North, PieceKind::Captain, p(0, 5)),
+            ],
+        )
+        .unwrap();
+        game.play(
+            Player::North,
+            Move {
+                from: p(3, 1),
+                to: p(4, 1),
+            },
+        )
+        .unwrap();
+        let view = game.view(Some(Player::South));
+        let attacker = game.piece_at(p(4, 1)).unwrap().id;
+        let mut memory = Memory::new();
+        memory.observe(&view, Player::South);
+        let allowed = memory.mask[attacker as usize];
+        for kind in PieceKind::ALL {
+            let beats_major =
+                !kind.is_immobile() && resolve(kind, PieceKind::Major) == Outcome::AttackerWins;
+            assert_eq!(allowed & kind_bit(kind) != 0, beats_major, "{kind:?}");
         }
     }
 }

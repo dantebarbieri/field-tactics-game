@@ -213,16 +213,10 @@ fn attacker_wins_and_slides_into_the_cell() {
     let report = g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
     let combat = report.combat.unwrap();
     assert_eq!(combat.outcome, Outcome::AttackerWins);
-    assert_eq!(
-        (combat.attacker.kind, combat.defender.kind),
-        (Colonel, Major)
-    );
     assert_eq!(g.piece_at(p(4, 1)), None);
     let winner = g.piece_at(p(3, 1)).unwrap();
-    assert_eq!(
-        (winner.kind, winner.owner, winner.revealed),
-        (Colonel, South, true)
-    );
+    assert_eq!((winner.kind, winner.owner), (Colonel, South));
+    assert_eq!(winner.id, combat.attacker.id);
     assert_eq!(kinds(g.captured(North)), vec![Major]);
     assert!(g.captured(South).is_empty());
 }
@@ -254,26 +248,88 @@ fn equal_pieces_remove_each_other() {
 }
 
 #[test]
-fn winner_is_hidden_again_when_the_rule_says_so() {
-    let rules = RuleSet {
-        winner_stays_revealed: false,
-        ..RuleSet::default()
-    };
-    let mut g = game_with(
-        rules,
+fn board_identities_stay_hidden_during_play_but_captured_pieces_turn_face_up() {
+    let mut g = game(
         South,
         &base(&[(South, Colonel, p(4, 1)), (North, Major, p(3, 1))]),
     );
     g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
-    assert!(!g.piece_at(p(3, 1)).unwrap().revealed);
-    let view = g.view(Some(North));
-    let shown = view.pieces.iter().find(|b| b.pos == p(3, 1)).unwrap();
-    assert_eq!(shown.piece.kind, None);
-    // The fight itself is still reported to both sides.
-    assert_eq!(
-        view.last_move.unwrap().combat.unwrap().attacker.kind,
-        Colonel
+    for viewer in [Some(South), Some(North), None] {
+        let view = g.view(viewer);
+        for entry in &view.pieces {
+            let visible = viewer == Some(entry.piece.owner);
+            assert_eq!(entry.piece.kind.is_some(), visible, "{viewer:?} {entry:?}");
+        }
+    }
+    // A fight reports who won, never what the pieces were...
+    let north = g.view(Some(North));
+    let combat = north.last_move.unwrap().combat.unwrap();
+    assert_eq!(combat.outcome, Outcome::AttackerWins);
+    assert_eq!(north.captured[North][0].id, combat.defender.id);
+    // ...but the loser is turned face-up in the capture bank, for everyone.
+    for viewer in [Some(South), Some(North), None] {
+        assert_eq!(
+            g.view(viewer).captured[North][0].kind,
+            Some(Major),
+            "{viewer:?}"
+        );
+    }
+    // The winner stays hidden from the side that lost the fight.
+    assert!(
+        north
+            .pieces
+            .iter()
+            .filter(|e| e.piece.owner == South)
+            .all(|e| e.piece.kind.is_none())
     );
+    // The option can keep captured enemy pieces face-down.
+    let hidden = RuleSet {
+        captured_enemy_visible: false,
+        ..RuleSet::default()
+    };
+    let mut closed = game_with(
+        hidden,
+        South,
+        &base(&[(South, Colonel, p(4, 1)), (North, Major, p(3, 1))]),
+    );
+    closed.play(South, mv(p(4, 1), p(3, 1))).unwrap();
+    assert_eq!(closed.view(Some(South)).captured[North][0].kind, None);
+    assert_eq!(
+        closed.view(Some(North)).captured[North][0].kind,
+        Some(Major)
+    );
+    // Once the game is over every piece is shown.
+    let mut g = game(South, &base(&[(South, General, p(1, 2))]));
+    g.play(South, mv(p(1, 2), p(0, 2))).unwrap();
+    let view = g.view(Some(North));
+    assert!(view.pieces.iter().all(|entry| entry.piece.kind.is_some()));
+}
+
+#[test]
+fn a_tie_turns_both_pieces_face_up_in_their_banks() {
+    let mut g = game(
+        South,
+        &base(&[(South, Colonel, p(4, 1)), (North, Colonel, p(3, 1))]),
+    );
+    g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
+    let view = g.view(Some(South));
+    assert_eq!(view.captured[South][0].kind, Some(Colonel));
+    assert_eq!(view.captured[North][0].kind, Some(Colonel));
+}
+
+#[test]
+fn the_previous_move_is_kept_so_a_player_learns_how_their_own_fight_ended() {
+    let mut g = game(
+        South,
+        &base(&[(South, Colonel, p(4, 1)), (North, Colonel, p(3, 1))]),
+    );
+    assert_eq!(g.view(Some(South)).prior_move, None);
+    let first = g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
+    let second = g.play(North, mv(p(0, 5), p(0, 4))).unwrap();
+    let view = g.view(Some(South));
+    assert_eq!(view.last_move, Some(second));
+    assert_eq!(view.prior_move, Some(first));
+    assert_eq!(first.combat.unwrap().outcome, Outcome::BothRemoved);
 }
 
 // ---- end of game ------------------------------------------------------------
@@ -318,7 +374,6 @@ fn headquarters_rule_variants() {
     let off = RuleSet {
         victory: VictoryRules {
             hq_entry: HqEntry::Off,
-            ..VictoryRules::default()
         },
         ..RuleSet::default()
     };
@@ -329,7 +384,6 @@ fn headquarters_rule_variants() {
     let any = RuleSet {
         victory: VictoryRules {
             hq_entry: HqEntry::AnyMovablePiece,
-            ..VictoryRules::default()
         },
         ..RuleSet::default()
     };
@@ -357,85 +411,99 @@ fn winning_a_fight_inside_the_headquarters_counts_but_a_tie_does_not() {
 }
 
 #[test]
-fn a_flag_fights_as_a_general_and_losing_it_loses_the_game() {
-    // Spy beats a General, so it takes the Flag.
+fn capturing_a_flag_does_not_end_the_game() {
+    // Nothing is behind this Flag, so even a lone Spy takes it.
     let mut g = game(
         South,
         &base(&[(South, Spy, p(4, 1)), (North, Flag, p(3, 1))]),
     );
     let report = g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
     assert_eq!(report.combat.unwrap().outcome, Outcome::AttackerWins);
-    assert_eq!(
-        g.result().unwrap(),
-        GameResult {
-            winner: Some(South),
-            reason: EndReason::FlagCaptured
-        }
-    );
-
-    // A Colonel loses to it and the game goes on.
-    let mut g = game(
-        South,
-        &base(&[(South, Colonel, p(4, 1)), (North, Flag, p(3, 1))]),
-    );
-    g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
-    assert_eq!(g.phase(), Phase::Play);
-    assert_eq!(g.piece_at(p(3, 1)).map(|piece| piece.kind), Some(Flag));
-
-    // A General ties with it; the Flag is still lost.
-    let mut g = game(
-        South,
-        &base(&[(South, General, p(4, 1)), (North, Flag, p(3, 1))]),
-    );
-    g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
-    assert_eq!(g.result().unwrap().reason, EndReason::FlagCaptured);
-}
-
-#[test]
-fn flag_capture_can_be_switched_off() {
-    let rules = RuleSet {
-        victory: VictoryRules {
-            flag_capture_wins: false,
-            ..VictoryRules::default()
-        },
-        ..RuleSet::default()
-    };
-    let mut g = game_with(
-        rules,
-        South,
-        &base(&[(South, Spy, p(4, 1)), (North, Flag, p(3, 1))]),
-    );
-    g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
     assert_eq!(g.phase(), Phase::Play);
     assert_eq!(kinds(g.captured(North)), vec![Flag]);
+    assert_eq!(g.piece_at(p(3, 1)).map(|piece| piece.kind), Some(Spy));
 }
 
 #[test]
-fn flag_can_instead_copy_the_piece_behind_it() {
-    let copy = RuleSet {
-        flag_copies_piece_behind: true,
-        ..RuleSet::default()
-    };
-    let attack = |rules: RuleSet, behind: Option<PieceKind>, attacker: PieceKind| {
+fn a_flag_fights_as_the_piece_directly_behind_it() {
+    let attack = |behind: Option<(Player, PieceKind)>, attacker: PieceKind| {
         let mut pieces = base(&[(South, attacker, p(4, 1)), (North, Flag, p(3, 1))]);
-        pieces.extend(behind.map(|kind| (North, kind, p(2, 1))));
-        let mut g = game_with(rules, South, &pieces);
+        pieces.extend(behind.map(|(owner, kind)| (owner, kind, p(2, 1))));
+        let mut g = game(South, &pieces);
         g.play(South, mv(p(4, 1), p(3, 1)))
             .unwrap()
             .combat
             .unwrap()
             .outcome
     };
-    assert_eq!(attack(copy, Some(Engineer), Cavalry), Outcome::AttackerWins);
-    assert_eq!(attack(copy, Some(Colonel), Major), Outcome::DefenderWins);
-    assert_eq!(attack(copy, Some(Mine), Colonel), Outcome::BothRemoved);
-    assert_eq!(attack(copy, Some(Flag), Major), Outcome::DefenderWins); // a Flag behind counts as a General
-    assert_eq!(attack(copy, None, Spy), Outcome::AttackerWins);
-    // Default rules: always a General.
+    // A General behind it: everything but the Spy loses.
     assert_eq!(
-        attack(RuleSet::default(), Some(Engineer), Cavalry),
+        attack(Some((North, General)), Colonel),
         Outcome::DefenderWins
     );
+    assert_eq!(
+        attack(Some((North, General)), General),
+        Outcome::BothRemoved
+    );
+    assert_eq!(attack(Some((North, General)), Spy), Outcome::AttackerWins);
+    // A Captain behind it: it ties a Captain and loses to a Major.
+    assert_eq!(
+        attack(Some((North, Captain)), Captain),
+        Outcome::BothRemoved
+    );
+    assert_eq!(attack(Some((North, Captain)), Major), Outcome::AttackerWins);
+    assert_eq!(
+        attack(Some((North, Captain)), SecondLieutenant),
+        Outcome::DefenderWins
+    );
+    // A Mine behind it makes it a Mine.
+    assert_eq!(attack(Some((North, Mine)), Engineer), Outcome::AttackerWins);
+    assert_eq!(attack(Some((North, Mine)), Colonel), Outcome::BothRemoved);
+    // Nothing behind it, or only an enemy piece: it loses to anything.
+    assert_eq!(attack(None, SecondLieutenant), Outcome::AttackerWins);
+    assert_eq!(
+        attack(Some((South, General)), SecondLieutenant),
+        Outcome::AttackerWins
+    );
+}
+
+#[test]
+fn a_flag_follows_whatever_is_behind_it_at_the_time_of_the_fight() {
+    let mut g = game(
+        South,
+        &base(&[
+            (South, Major, p(4, 1)),
+            (North, Flag, p(3, 1)),
+            (North, General, p(2, 1)),
+        ]),
+    );
+    // Taken away, the General leaves the Flag defenseless.
+    g.play(South, mv(p(4, 1), p(4, 0))).unwrap();
+    g.play(North, mv(p(2, 1), p(2, 0))).unwrap();
+    g.play(South, mv(p(4, 0), p(4, 1))).unwrap();
+    g.play(North, mv(p(2, 0), p(1, 0))).unwrap();
+    let report = g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
+    assert_eq!(report.combat.unwrap().outcome, Outcome::AttackerWins);
+}
+
+#[test]
+fn a_flag_in_the_back_row_has_nothing_behind_it() {
+    let mut g = game(
+        South,
+        &base(&[(South, SecondLieutenant, p(1, 0)), (North, Flag, p(0, 0))]),
+    );
+    let report = g.play(South, mv(p(1, 0), p(0, 0))).unwrap();
+    assert_eq!(report.combat.unwrap().outcome, Outcome::AttackerWins);
+}
+
+#[test]
+fn flags_and_mines_never_move() {
+    let g = game(
+        South,
+        &base(&[(South, Flag, p(5, 3)), (South, Mine, p(5, 2))]),
+    );
+    let moves = g.legal_moves(South);
+    assert!(moves.iter().all(|m| m.from != p(5, 3) && m.from != p(5, 2)));
 }
 
 #[test]
@@ -465,19 +533,35 @@ fn losing_your_last_piece_loses() {
 }
 
 #[test]
-fn both_sides_losing_everything_is_a_draw() {
+fn both_sides_losing_everything_is_a_draw_that_counts_as_a_loss_for_both() {
     let mut g = game(
         South,
         &[(South, Colonel, p(4, 1)), (North, Colonel, p(3, 1))],
     );
     g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
+    let result = g.result().unwrap();
     assert_eq!(
-        g.result().unwrap(),
+        result,
         GameResult {
             winner: None,
             reason: EndReason::MutualAnnihilation
         }
     );
+    assert!(result.is_loss_for(South) && result.is_loss_for(North));
+}
+
+#[test]
+fn a_decided_game_is_a_loss_only_for_the_loser_and_an_idle_draw_for_nobody() {
+    let won = GameResult {
+        winner: Some(North),
+        reason: EndReason::HeadquartersEntered,
+    };
+    assert!(won.is_loss_for(South) && !won.is_loss_for(North));
+    let idle = GameResult {
+        winner: None,
+        reason: EndReason::IdleLimit,
+    };
+    assert!(!idle.is_loss_for(South) && !idle.is_loss_for(North));
 }
 
 #[test]
@@ -589,45 +673,38 @@ fn views_only_show_what_a_player_may_know() {
 }
 
 #[test]
-fn a_fight_reveals_both_pieces_to_everyone_and_the_game_end_reveals_all() {
+fn the_game_end_reveals_every_piece() {
     let mut g = game(
         South,
-        &base(&[
-            (South, Colonel, p(4, 1)),
-            (North, Major, p(3, 1)),
-            (North, Spy, p(2, 2)),
-        ]),
+        &base(&[(South, Colonel, p(4, 1)), (North, Spy, p(2, 2))]),
     );
-    g.play(South, mv(p(4, 1), p(3, 1))).unwrap();
-    for viewer in [Some(South), Some(North), None] {
-        let view = g.view(viewer);
-        let revealed = view.pieces.iter().find(|b| b.pos == p(3, 1)).unwrap();
-        assert_eq!(revealed.piece.kind, Some(Colonel));
-        assert_eq!(
-            view.captured
-                .north
-                .iter()
-                .map(|c| c.kind)
-                .collect::<Vec<_>>(),
-            vec![Some(Major)]
-        );
-    }
-    // North's unrevealed Spy stays hidden from South.
-    let spy = g
+    let hidden = g
         .view(Some(South))
         .pieces
         .into_iter()
         .find(|b| b.pos == p(2, 2))
         .unwrap();
-    assert_eq!(spy.piece.kind, None);
+    assert_eq!(hidden.piece.kind, None);
     g.resign(North).unwrap();
-    let spy = g
+    let shown = g
         .view(Some(South))
         .pieces
         .into_iter()
         .find(|b| b.pos == p(2, 2))
         .unwrap();
-    assert_eq!(spy.piece.kind, Some(Spy));
+    assert_eq!(shown.piece.kind, Some(Spy));
+}
+
+#[test]
+fn your_flag_view_names_the_piece_behind_it() {
+    let g = game(
+        South,
+        &base(&[(South, Flag, p(5, 3)), (South, Captain, p(6, 3))]),
+    );
+    let flag = g.view(Some(South)).your_flag.unwrap();
+    assert_eq!((flag.pos, flag.behind), (p(5, 3), Some(Captain)));
+    assert!(g.view(Some(North)).your_flag.is_none());
+    assert!(g.view(None).your_flag.is_none());
 }
 
 #[test]

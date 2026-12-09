@@ -104,6 +104,7 @@ pub enum PieceKind {
     Engineer,
     Spy,
     Mine,
+    /// The DS game's Regiment. The id stays `flag` in saved games; players only see "Regiment".
     Flag,
 }
 
@@ -254,6 +255,34 @@ mod tests {
     fn roster_has_23_pieces_and_board_46_cells() {
         assert_eq!(roster_total(), 23);
         assert_eq!(Pos::all().len(), 46);
+    }
+
+    /// The DS rules list these counts; the frontend's `ROSTER` must match.
+    #[test]
+    fn roster_counts_match_the_ds_inventory() {
+        use PieceKind::*;
+        let counts = [
+            (General, 1),
+            (LtGeneral, 1),
+            (MajorGeneral, 1),
+            (Colonel, 1),
+            (LtColonel, 1),
+            (Major, 1),
+            (Captain, 2),
+            (FirstLieutenant, 2),
+            (SecondLieutenant, 2),
+            (Airplane, 2),
+            (Tank, 2),
+            (Cavalry, 1),
+            (Engineer, 2),
+            (Spy, 1),
+            (Mine, 2),
+            (Flag, 1),
+        ];
+        assert_eq!(counts.len(), PieceKind::ALL.len());
+        for (kind, count) in counts {
+            assert_eq!(kind.roster_count(), count, "{kind:?}");
+        }
     }
 
     #[test]

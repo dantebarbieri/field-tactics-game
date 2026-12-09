@@ -55,7 +55,6 @@ pub struct MatchStats {
 /// Matches the snake_case names `EndReason` serializes to.
 fn reason_name(reason: EndReason) -> &'static str {
     match reason {
-        EndReason::FlagCaptured => "flag_captured",
         EndReason::HeadquartersEntered => "headquarters_entered",
         EndReason::NoPieces => "no_pieces",
         EndReason::NoMoves => "no_moves",
@@ -112,7 +111,6 @@ mod tests {
     #[test]
     fn reason_names_match_the_serialized_names() {
         for reason in [
-            EndReason::FlagCaptured,
             EndReason::HeadquartersEntered,
             EndReason::NoPieces,
             EndReason::NoMoves,

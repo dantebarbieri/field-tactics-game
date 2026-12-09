@@ -16,13 +16,15 @@ pub use game::{
     Action, CombatReport, EndReason, Game, GameError, GameRecord, GameResult, HqEntry, LayoutEntry,
     MoveReport, Phase, Piece, PieceRef, RuleSet, VictoryRules,
 };
+pub use movegen::LateralMovement;
 pub use types::{Move, PerPlayer, PieceKind, Player, Pos};
-pub use view::PlayerView;
+pub use view::{PlayerView, YourFlag};
 
 use serde::Serialize;
 
-/// How settled the rules are. `Unconfirmed` while the victory conditions are
-/// still being checked against the original game; see docs/RULES-DECISIONS.md.
+/// How settled the rules are. `Confirmed` means every rule follows the DS
+/// game's own in-game rules text; the few remaining assumptions are listed in
+/// docs/RULES-DECISIONS.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RulesStatus {
@@ -30,7 +32,7 @@ pub enum RulesStatus {
     Confirmed,
 }
 
-pub const RULES_STATUS: RulesStatus = RulesStatus::Unconfirmed;
+pub const RULES_STATUS: RulesStatus = RulesStatus::Confirmed;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BuildInfo {
@@ -52,9 +54,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_info_reports_unconfirmed_rules() {
+    fn build_info_reports_confirmed_rules() {
         let json = serde_json::to_string(&build_info()).unwrap();
-        assert!(json.contains("\"rules_status\":\"unconfirmed\""));
+        assert!(json.contains("\"rules_status\":\"confirmed\""));
         assert!(json.contains("field-tactics-core"));
     }
 }

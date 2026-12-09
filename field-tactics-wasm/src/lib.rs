@@ -24,6 +24,12 @@ pub fn default_rules() -> String {
     serde_json::to_string(&field_tactics_core::RuleSet::default()).expect("rules serialize")
 }
 
+/// The combat table (`kinds` plus one row per piece that can attack) as JSON.
+#[wasm_bindgen]
+pub fn combat_chart() -> Result<String, JsError> {
+    session::combat_chart().map_err(js)
+}
+
 /// Bot-versus-bot statistics as JSON. Slow for many games; run it in a worker.
 #[wasm_bindgen]
 pub fn simulate(
@@ -155,7 +161,7 @@ mod tests {
     #[test]
     fn build_info_is_json() {
         let value: serde_json::Value = serde_json::from_str(&build_info()).unwrap();
-        assert_eq!(value["rules_status"], "unconfirmed");
+        assert_eq!(value["rules_status"], "confirmed");
     }
 
     #[test]

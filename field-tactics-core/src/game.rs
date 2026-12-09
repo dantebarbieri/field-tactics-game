@@ -6,60 +6,59 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::board::{bridge_front_cells, vertical_step};
-use crate::combat::{Outcome, resolve};
-use crate::movegen::{MoveOptions, destinations};
+use crate::combat::{Outcome, resolve, resolve_flag};
+use crate::movegen::{LateralMovement, MoveOptions, destinations};
 use crate::rng::Rng;
 use crate::types::{Move, PerPlayer, PieceKind, Player, Pos, SLOTS, roster_total};
 
-/// Which pieces win the game by reaching the enemy headquarters.
+/// Which pieces win the game by reaching the enemy headquarters (the DS "base camp").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HqEntry {
     /// Entering the headquarters has no special effect.
     Off,
-    /// General through Major, when they survive on the cell.
+    /// General through Major, when they survive on the cell. The DS rule.
     TopSixOfficers,
-    /// Any piece that can move.
+    /// Any piece that can move. A house variant, not in the DS game.
     AnyMovablePiece,
 }
 
-/// Victory conditions. Running out of pieces or of legal moves always loses;
-/// the two options below are not confirmed against the original game.
+/// Victory conditions. Capturing the Flag never wins (DS rule); running out of
+/// pieces or of legal moves always loses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VictoryRules {
-    /// Losing your Flag in combat (including a tie) loses the game. UNCONFIRMED.
-    pub flag_capture_wins: bool,
-    /// UNCONFIRMED.
     pub hq_entry: HqEntry,
 }
 
 impl Default for VictoryRules {
     fn default() -> Self {
         VictoryRules {
-            flag_capture_wins: true,
             hq_entry: HqEntry::TopSixOfficers,
         }
     }
 }
 
-/// Every rule variation the engine supports. Defaults are the current best
-/// guess; each one that is not confirmed by the project owner is listed in
+/// Every rule variation the engine supports. Defaults are the DS rules; each
+/// option that is not a DS rule or not fully confirmed is listed in
 /// docs/RULES-DECISIONS.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleSet {
-    /// Engineers slide any distance along open lines. UNCONFIRMED.
+    /// Engineers slide any distance along open lines (DS rule); off limits them to one step.
     pub engineer_long_move: bool,
-    /// A Flag fights as the piece directly behind it instead of as a General.
-    pub flag_copies_piece_behind: bool,
-    /// The surviving piece of a fight stays face-up. UNCONFIRMED.
-    pub winner_stays_revealed: bool,
+    /// How far an Airplane may fly left or right: the DS "Lateral Movement"
+    /// setting, "1 Space" or "Unlimited". It only affects Airplanes.
+    pub lateral_movement: LateralMovement,
+    /// Show the kinds of captured pieces in the capture banks while the game
+    /// is on. The DS does: a captured piece is turned face-up in the bank.
+    pub captured_enemy_visible: bool,
     pub victory: VictoryRules,
-    /// Draw after this many consecutive plies without a fight. UNCONFIRMED safety net.
+    /// Draw after this many consecutive plies without a fight. A safety net, not a DS rule.
     pub idle_plies_draw: Option<u32>,
-    /// Allow Mines and Flags on the four cells beside the bridges. Off keeps the
-    /// opening position from leaving the first player without a move.
+    /// Allow Mines and Flags on the four cells beside the bridges. Off follows
+    /// the DS rule and keeps the opening position from leaving the first
+    /// player without a move.
     pub immovables_may_start_on_bridge_fronts: bool,
 }
 
@@ -67,8 +66,8 @@ impl Default for RuleSet {
     fn default() -> Self {
         RuleSet {
             engineer_long_move: true,
-            flag_copies_piece_behind: false,
-            winner_stays_revealed: true,
+            lateral_movement: LateralMovement::OneSpace,
+            captured_enemy_visible: true,
             victory: VictoryRules::default(),
             idle_plies_draw: Some(200),
             immovables_may_start_on_bridge_fronts: false,
@@ -87,7 +86,6 @@ pub enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndReason {
-    FlagCaptured,
     HeadquartersEntered,
     NoPieces,
     NoMoves,
@@ -104,19 +102,30 @@ pub struct GameResult {
     pub reason: EndReason,
 }
 
+impl GameResult {
+    /// Whether this result goes down as a loss for `player` in a win/loss
+    /// tally. A mutual annihilation is a draw in which both sides lose.
+    pub fn is_loss_for(&self, player: Player) -> bool {
+        match self.winner {
+            Some(winner) => winner != player,
+            None => self.reason == EndReason::MutualAnnihilation,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
     pub id: u8,
     pub owner: Player,
     pub kind: PieceKind,
-    pub revealed: bool,
 }
 
+/// A piece named in a public report. Identities stay hidden during play, so
+/// no kind is included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceRef {
     pub id: u8,
     pub owner: Player,
-    pub kind: PieceKind,
 }
 
 impl From<&Piece> for PieceRef {
@@ -124,7 +133,6 @@ impl From<&Piece> for PieceRef {
         PieceRef {
             id: piece.id,
             owner: piece.owner,
-            kind: piece.kind,
         }
     }
 }
@@ -136,8 +144,8 @@ pub struct CombatReport {
     pub outcome: Outcome,
 }
 
-/// Public record of the last move. The mover's type is only included when a
-/// fight revealed it.
+/// Public record of a move: who moved where and how a fight ended. It never
+/// names a piece type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveReport {
     pub mover: Player,
@@ -198,7 +206,7 @@ impl fmt::Display for GameError {
             GameError::OutsideYourHalf => "pieces can only be placed in your own half",
             GameError::CellOccupied => "that cell already holds a piece",
             GameError::PoolEmpty => "you have no more pieces of that type to place",
-            GameError::ImmovableOnBridgeFront => "Mines and Flags cannot start beside a bridge",
+            GameError::ImmovableOnBridgeFront => "Mines and the Regiment cannot start beside a bridge",
             GameError::NeedsMobilePiece => "keep a movable piece for each cell beside a bridge",
             GameError::SetupIncomplete => "place every piece before getting ready",
             GameError::NoPieceThere => "there is no piece there",
@@ -249,6 +257,9 @@ pub struct Game {
     pub(crate) idle_plies: u32,
     pub(crate) result: Option<GameResult>,
     pub(crate) last_move: Option<MoveReport>,
+    /// The move before `last_move`; a player never sees the outcome of their
+    /// own move any other way once identities stay hidden.
+    pub(crate) prior_move: Option<MoveReport>,
     layouts: PerPlayer<Vec<LayoutEntry>>,
     actions: Vec<Action>,
 }
@@ -269,6 +280,7 @@ impl Game {
             idle_plies: 0,
             result: None,
             last_move: None,
+            prior_move: None,
             layouts: PerPlayer::default(),
             actions: Vec::new(),
         }
@@ -308,7 +320,6 @@ impl Game {
                     id: entry.id,
                     owner: player,
                     kind: entry.kind,
-                    revealed: false,
                 });
             }
         }
@@ -561,7 +572,6 @@ impl Game {
                     id,
                     owner: player,
                     kind,
-                    revealed: false,
                 });
                 self.layouts[player].push(LayoutEntry { id, pos, kind });
             }
@@ -577,6 +587,7 @@ impl Game {
     fn move_options(&self) -> MoveOptions {
         MoveOptions {
             engineer_long_move: self.rules.engineer_long_move,
+            lateral_movement: self.rules.lateral_movement,
         }
     }
 
@@ -604,17 +615,20 @@ impl Game {
         moves
     }
 
-    fn piece_behind(&self, pos: Pos, owner: Player) -> Option<&Piece> {
+    /// The Flag owner's piece on the cell directly behind `pos`, one step
+    /// toward `owner`'s back row. An enemy piece there does not count.
+    pub(crate) fn piece_behind(&self, pos: Pos, owner: Player) -> Option<&Piece> {
         let behind = vertical_step(pos.col(), pos.row(), -owner.forward())?;
-        self.piece_at(behind)
+        self.piece_at(behind).filter(|piece| piece.owner == owner)
     }
 
+    /// A Flag fights as the piece behind it and loses when nothing stands there.
     fn fight(&self, attacker: &Piece, defender_pos: Pos, defender: &Piece) -> Outcome {
-        if defender.kind == PieceKind::Flag && self.rules.flag_copies_piece_behind {
-            return match self.piece_behind(defender_pos, defender.owner) {
-                None => Outcome::AttackerWins,
-                Some(behind) => resolve(attacker.kind, behind.kind),
-            };
+        if defender.kind == PieceKind::Flag {
+            let behind = self
+                .piece_behind(defender_pos, defender.owner)
+                .map(|piece| piece.kind);
+            return resolve_flag(attacker.kind, behind);
         }
         resolve(attacker.kind, defender.kind)
     }
@@ -626,7 +640,7 @@ impl Game {
         if player != self.turn {
             return Err(GameError::NotYourTurn);
         }
-        let mut piece = self.board[mv.from.slot()].ok_or(GameError::NoPieceThere)?;
+        let piece = self.board[mv.from.slot()].ok_or(GameError::NoPieceThere)?;
         if piece.owner != player {
             return Err(GameError::NotYourPiece);
         }
@@ -636,41 +650,31 @@ impl Game {
 
         self.board[mv.from.slot()] = None;
         let mut combat = None;
-        let mut flag_lost = false;
         match self.board[mv.to.slot()].take() {
             None => {
                 self.board[mv.to.slot()] = Some(piece);
                 self.idle_plies += 1;
             }
-            Some(mut defender) => {
+            Some(defender) => {
                 let outcome = self.fight(&piece, mv.to, &defender);
                 combat = Some(CombatReport {
                     attacker: PieceRef::from(&piece),
                     defender: PieceRef::from(&defender),
                     outcome,
                 });
-                piece.revealed = true;
-                defender.revealed = true;
-                let mut survivor = None;
                 match outcome {
                     Outcome::AttackerWins => {
                         self.captured[defender.owner].push(defender);
-                        flag_lost = defender.kind == PieceKind::Flag;
-                        survivor = Some(piece);
+                        self.board[mv.to.slot()] = Some(piece);
                     }
                     Outcome::DefenderWins => {
                         self.captured[piece.owner].push(piece);
-                        survivor = Some(defender);
+                        self.board[mv.to.slot()] = Some(defender);
                     }
                     Outcome::BothRemoved => {
-                        flag_lost = defender.kind == PieceKind::Flag;
                         self.captured[defender.owner].push(defender);
                         self.captured[piece.owner].push(piece);
                     }
-                }
-                if let Some(mut winner) = survivor {
-                    winner.revealed = self.rules.winner_stays_revealed;
-                    self.board[mv.to.slot()] = Some(winner);
                 }
                 self.idle_plies = 0;
             }
@@ -683,23 +687,20 @@ impl Game {
             to: mv.to,
             combat,
         };
+        self.prior_move = self.last_move;
         self.last_move = Some(report);
         self.actions.push(Action::Move { player, mv });
         self.ply += 1;
         self.turn = player.opponent();
 
-        if flag_lost && self.rules.victory.flag_capture_wins {
-            self.finish(Some(player), EndReason::FlagCaptured);
-        } else {
-            let entered = self.board[mv.to.slot()]
-                .filter(|p| p.owner == player && mv.to == player.opponent().hq());
-            let hq_win = entered.is_some_and(|p| match self.rules.victory.hq_entry {
-                HqEntry::Off => false,
-                HqEntry::TopSixOfficers => p.kind.can_capture_hq(),
-                HqEntry::AnyMovablePiece => !p.kind.is_immobile(),
-            });
-            self.evaluate_end(player, hq_win);
-        }
+        let entered = self.board[mv.to.slot()]
+            .filter(|p| p.owner == player && mv.to == player.opponent().hq());
+        let hq_win = entered.is_some_and(|p| match self.rules.victory.hq_entry {
+            HqEntry::Off => false,
+            HqEntry::TopSixOfficers => p.kind.can_capture_hq(),
+            HqEntry::AnyMovablePiece => !p.kind.is_immobile(),
+        });
+        self.evaluate_end(player, hq_win);
         Ok(report)
     }
 

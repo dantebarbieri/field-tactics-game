@@ -4,14 +4,38 @@
 //! piece, never an enemy's type, so the same code serves the full game and a
 //! player's partial view of it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::board::{columns_of, neighbors, row_line, vertical_step};
 use crate::types::{PieceKind, Player, Pos, ROWS};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LateralMovement {
+    /// An Airplane steps one cell left or right.
+    #[default]
+    OneSpace,
+    /// An Airplane flies any distance left or right, over pieces like it does
+    /// along its column.
+    Unlimited,
+}
+
+impl LateralMovement {
+    fn reach(self) -> usize {
+        match self {
+            LateralMovement::OneSpace => 1,
+            LateralMovement::Unlimited => usize::MAX,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MoveOptions {
     /// Engineers slide any distance along a row (and along a column inside
     /// their half or across a bridge) instead of stepping one cell.
     pub engineer_long_move: bool,
+    /// How far an Airplane may fly left or right. Only Airplanes use it.
+    pub lateral_movement: LateralMovement,
 }
 
 type OwnerAt<'a> = dyn Fn(Pos) -> Option<Player> + 'a;
@@ -39,10 +63,15 @@ pub fn destinations(
                     }
                 }
             }
-            // Plus one step sideways.
-            for n in neighbors(from) {
-                if n.row() == from.row() && can_land(n) {
-                    out.push(n);
+            // Plus the lateral setting's reach sideways, over anything.
+            let line = row_line(from.row());
+            let index = line.iter().position(|&p| p == from).expect("on its row");
+            let reach = options.lateral_movement.reach();
+            let first = index.saturating_sub(reach);
+            let last = index.saturating_add(reach).min(line.len() - 1);
+            for &cell in &line[first..=last] {
+                if cell != from && can_land(cell) {
+                    out.push(cell);
                 }
             }
         }
@@ -135,9 +164,11 @@ mod tests {
 
     const LONG: MoveOptions = MoveOptions {
         engineer_long_move: true,
+        lateral_movement: LateralMovement::OneSpace,
     };
     const SHORT: MoveOptions = MoveOptions {
         engineer_long_move: false,
+        lateral_movement: LateralMovement::OneSpace,
     };
 
     fn moves(
@@ -197,6 +228,57 @@ mod tests {
         assert!(m.contains(&p(6, 2)) && m.contains(&p(6, 3)));
         assert!(m.contains(&p(0, 1)) && m.contains(&p(0, 4)));
         assert_eq!(m.iter().filter(|c| **c == p(7, 2)).count(), 1);
+    }
+
+    #[test]
+    fn unlimited_lateral_movement_flies_the_whole_row_over_pieces_but_only_for_airplanes() {
+        let wide = MoveOptions {
+            engineer_long_move: true,
+            lateral_movement: LateralMovement::Unlimited,
+        };
+        let m = moves(
+            p(5, 1),
+            PieceKind::Airplane,
+            South,
+            wide,
+            &[(p(5, 2), North), (p(5, 3), South)],
+        );
+        for cell in [p(5, 0), p(5, 2), p(5, 4), p(5, 5)] {
+            assert!(m.contains(&cell), "{cell:?}");
+        }
+        assert!(!m.contains(&p(5, 3)), "cannot land on a friend");
+        // One space is the default, and the HQ counts as a single cell on its row.
+        let m = moves(p(0, 1), PieceKind::Airplane, North, LONG, &[]);
+        assert!(m.contains(&p(0, 0)) && m.contains(&p(0, 2)) && !m.contains(&p(0, 4)));
+        let m = moves(p(0, 1), PieceKind::Airplane, North, wide, &[]);
+        assert!(m.contains(&p(0, 4)) && m.contains(&p(0, 5)));
+        // No other piece gains anything from the setting.
+        for kind in [
+            PieceKind::Tank,
+            PieceKind::Cavalry,
+            PieceKind::Engineer,
+            PieceKind::Spy,
+        ] {
+            assert_eq!(
+                moves(p(5, 1), kind, South, wide, &[]),
+                moves(p(5, 1), kind, South, LONG, &[]),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tank_and_cavalry_cannot_jump_a_piece_on_a_bridge_column() {
+        for kind in [PieceKind::Tank, PieceKind::Cavalry] {
+            // A piece on the near bridge entrance ends the move there.
+            let m = moves(p(5, 1), kind, South, LONG, &[(p(4, 1), North)]);
+            assert!(m.contains(&p(4, 1)) && !m.contains(&p(3, 1)), "{kind:?}");
+            let m = moves(p(5, 1), kind, South, LONG, &[(p(4, 1), South)]);
+            assert!(!m.contains(&p(4, 1)) && !m.contains(&p(3, 1)), "{kind:?}");
+            // A piece on the far entrance can only be attacked, not passed.
+            let m = moves(p(4, 1), kind, South, LONG, &[(p(3, 1), South)]);
+            assert!(!m.contains(&p(3, 1)) && !m.contains(&p(2, 1)), "{kind:?}");
+        }
     }
 
     #[test]

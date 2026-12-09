@@ -69,10 +69,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn meta_reports_unconfirmed_rules() {
+    async fn meta_reports_confirmed_rules() {
         let (status, body) = get_json(app(&Config::default()), "/api/meta").await;
         assert_eq!(status, 200);
-        assert_eq!(body["rules_status"], "unconfirmed");
+        assert_eq!(body["rules_status"], "confirmed");
     }
 
     #[tokio::test]

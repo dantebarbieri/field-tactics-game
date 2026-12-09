@@ -4,7 +4,8 @@
 //! Errors are JSON too: `{"code": "...", "message": "..."}`.
 
 use field_tactics_core::{
-    Bot, Difficulty, Game, GameError, GameRecord, Move, PieceKind, Player, PlayerView, Pos, RuleSet,
+    Bot, Difficulty, Game, GameError, GameRecord, Move, Outcome, PieceKind, Player, PlayerView,
+    Pos, RuleSet, combat,
 };
 use serde::Serialize;
 
@@ -185,6 +186,43 @@ pub fn simulate(rules_json: &str, a: &str, b: &str, games: u32, seed: u64) -> Ap
     json(&stats)
 }
 
+#[derive(Serialize)]
+struct ChartRow {
+    attacker: PieceKind,
+    /// One result per entry of `kinds`, for this attacker against that defender.
+    /// The Flag column is `null`: a Flag fights as the piece standing behind
+    /// it, so it depends on the layout and is filled in from the player's view.
+    results: Vec<Option<Outcome>>,
+}
+
+#[derive(Serialize)]
+struct CombatChart {
+    kinds: Vec<PieceKind>,
+    /// Only pieces that can move appear as attackers.
+    rows: Vec<ChartRow>,
+}
+
+/// The combat table straight from the rules, so the UI never keeps a copy.
+pub fn combat_chart() -> ApiResult<String> {
+    let rows = PieceKind::ALL
+        .into_iter()
+        .filter(|kind| !kind.is_immobile())
+        .map(|attacker| ChartRow {
+            attacker,
+            results: PieceKind::ALL
+                .into_iter()
+                .map(|defender| {
+                    (defender != PieceKind::Flag).then(|| combat::resolve(attacker, defender))
+                })
+                .collect(),
+        })
+        .collect();
+    json(&CombatChart {
+        kinds: PieceKind::ALL.to_vec(),
+        rows,
+    })
+}
+
 /// A record's actions replayed to `actions`, shown with every piece type.
 pub fn replay_view(record_json: &str, actions: usize) -> ApiResult<String> {
     Session::from_record(record_json, Some(actions))?.view("all")
@@ -214,7 +252,8 @@ mod tests {
         let view = value(&session.view("south").unwrap());
         assert_eq!(view["phase"], "setup");
         assert_eq!(view["rules"]["engineer_long_move"], false);
-        assert_eq!(view["rules"]["flag_copies_piece_behind"], false);
+        assert_eq!(view["rules"]["lateral_movement"], "one_space");
+        assert_eq!(view["rules"]["captured_enemy_visible"], true);
 
         session.setup_place("south", "flag", 7, 0).unwrap();
         let after = value(&session.view("south").unwrap());
@@ -236,6 +275,24 @@ mod tests {
         let view = value(&session.view("spectator").unwrap());
         assert_eq!(view["phase"], "play");
         assert!(session.record().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_combat_chart_has_a_row_per_mobile_piece() {
+        let chart = value(&combat_chart().unwrap());
+        assert_eq!(chart["kinds"].as_array().unwrap().len(), 16);
+        let rows = chart["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 14);
+        let spy = rows.iter().find(|row| row["attacker"] == "spy").unwrap();
+        let kinds = chart["kinds"].as_array().unwrap();
+        let against_general = kinds.iter().position(|k| k == "general").unwrap();
+        assert_eq!(spy["results"][against_general], "attacker_wins");
+        // The Flag column is live, so the chart leaves it blank.
+        let against_flag = kinds.iter().position(|k| k == "flag").unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| row["results"][against_flag].is_null())
+        );
     }
 
     #[test]
