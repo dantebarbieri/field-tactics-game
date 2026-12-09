@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::{Game, GameResult, MoveReport, Phase, RuleSet};
+use crate::game::{Game, GameResult, MoveReport, Phase, Piece, RuleSet};
 use crate::types::{Move, PerPlayer, PieceKind, Player, Pos};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +70,46 @@ pub struct PlayerView {
 }
 
 impl Game {
+    /// Rebuilds a game in progress from what a viewer knows, filling in each
+    /// hidden piece with `guess`. Search bots use it to try out possible
+    /// worlds. The result cannot be replayed from its record.
+    pub fn from_view(
+        view: &PlayerView,
+        guess: impl Fn(&PieceView) -> Option<PieceKind>,
+        seed: u64,
+    ) -> Option<Game> {
+        if view.phase != Phase::Play {
+            return None;
+        }
+        let mut game = Game::new(view.rules, seed);
+        for entry in &view.pieces {
+            let kind = entry.piece.kind.or_else(|| guess(&entry.piece))?;
+            game.board[entry.pos.slot()] = Some(Piece {
+                id: entry.piece.id,
+                owner: entry.piece.owner,
+                kind,
+                revealed: entry.piece.revealed,
+            });
+        }
+        for player in Player::BOTH {
+            for lost in &view.captured[player] {
+                game.captured[player].push(Piece {
+                    id: lost.id,
+                    owner: lost.owner,
+                    kind: lost.kind?,
+                    revealed: true,
+                });
+            }
+        }
+        game.phase = Phase::Play;
+        game.turn = view.turn?;
+        game.first = view.first;
+        game.ply = view.ply;
+        game.idle_plies = view.idle_plies;
+        game.last_move = view.last_move;
+        Some(game)
+    }
+
     /// The game as `viewer` may see it. Enemy piece types stay hidden until a
     /// fight reveals them or the game is over.
     pub fn view(&self, viewer: Option<Player>) -> PlayerView {

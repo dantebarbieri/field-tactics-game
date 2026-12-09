@@ -1,13 +1,16 @@
 //! Field Tactics rules core.
 
 pub mod board;
+pub mod bot;
 pub mod combat;
 pub mod game;
 pub mod movegen;
 pub mod rng;
+pub mod sim;
 pub mod types;
 pub mod view;
 
+pub use bot::{Bot, Difficulty};
 pub use combat::Outcome;
 pub use game::{
     Action, CombatReport, EndReason, Game, GameError, GameRecord, GameResult, HqEntry, LayoutEntry,
