@@ -1,11 +1,28 @@
 # Deployment contract
 
-This file is what Field Tactics needs from whoever hosts it. It lists
-requirements only: nothing in this repository touches a home server, and
-nothing here is a record of what the server already does.
+This file is what the app needs from whoever hosts it. It lists requirements
+only: nothing in this repository touches a home server, and nothing here is a
+record of what the server already does.
 
-The site is two containers built from this repository, no database, no
-volumes.
+The app is published as **Stratego** and offers two clearly separate modes from
+one codebase: **Field Tactics** (the DS rules) and **Classic Stratego**
+(Hasbro's 1999 rules). Both run on the same two containers: no database, no
+volumes. The repository, crate names, `FIELD_TACTICS_*` variables and wire ids
+keep their original names.
+
+## Public hostnames
+
+| Host                         | Role                                                          |
+| ---------------------------- | ------------------------------------------------------------- |
+| `stratego.danteb.com`        | **Canonical host.** Serves the app; the PWA installs from here. |
+| `field-tactics.danteb.com`   | Permanent redirect (`301`) to the canonical host, keeping path and query. |
+
+- Only the canonical host proxies to `frontend`. The redirect host needs no
+  upstream, no WebSocket support and no cache rules; room links and the PWA
+  never use it.
+- Invite links are built from the origin the page was loaded from, so they
+  always point at the canonical host.
+- The app must sit at the **root** of its host (service-worker scope `/`).
 
 | Service    | Image built from              | Listens | Role                                                    |
 | ---------- | ----------------------------- | ------- | ------------------------------------------------------- |
@@ -14,6 +31,11 @@ volumes.
 
 ## Build
 
+- Build from an **immutable full commit SHA** of
+  `https://github.com/dantebarbieri/field-tactics-game` (public). Do not build
+  from a branch name: the release-ready handoff names the exact SHA that CI
+  tested. No registry image is published; the host builds both images from
+  source.
 - Build context is the **repository root** for both images.
 - Dockerfiles are `docker/frontend.Dockerfile` and `docker/backend.Dockerfile`.
 - Both need BuildKit (`# syntax=docker/dockerfile:1.7`, cache mounts).
@@ -61,8 +83,8 @@ service worker and the install prompt on a **secure origin**, so the public
 hostname must be served over HTTPS (localhost is exempt for local testing).
 
 - `frontend`'s nginx already sends `Cache-Control: no-cache` for
-  `/service-worker.js`, `/manifest.webmanifest`, `/precache-extra.json` and the
-  HTML. A host proxy or CDN in front must not override these with long
+  `/service-worker.js`, `/manifest.webmanifest` (as
+  `application/manifest+json`), `/precache-extra.json` and the HTML. A host proxy or CDN in front must not override these with long
   lifetimes, or installed copies will not notice a new deploy. Hashed files under
   `/_app/immutable/` stay `immutable`.
 - The worker is served at the site root (`/service-worker.js`) and controls
@@ -85,9 +107,20 @@ keep them pointed at `127.0.0.1`. (The Alpine/busybox `wget` resolves
 | `frontend` | `GET http://127.0.0.1/healthz`         | answered by nginx itself                   |
 | `backend`  | `GET http://127.0.0.1:8080/api/health` | `{"status":"ok","rooms":n,"connections":n}` |
 
-The backend image has no shell. Its health check runs the bundled static
-busybox (`/busybox wget ...`) and assumes port 8080, so keep
-`FIELD_TACTICS_PORT=8080`.
+The backend image (`gcr.io/distroless/cc-debian12:nonroot`) has no shell, no
+`curl` and no `wget`, and the server binary has no health subcommand. The image
+bundles one static executable for this: `/busybox`. Its `HEALTHCHECK` is, in
+exec form:
+
+```
+CMD ["/busybox", "wget", "--quiet", "--output-document=/dev/null", "http://127.0.0.1:8080/api/health"]
+```
+
+A compose override can reuse the same command as
+`healthcheck.test: ["CMD", "/busybox", "wget", "--quiet", "--output-document=/dev/null", "http://127.0.0.1:8080/api/health"]`
+(interval 30 s, timeout 3 s, start period 5 s, retries 3 match the image). It
+assumes port 8080, so keep `FIELD_TACTICS_PORT=8080`. The frontend check is
+`wget --quiet --spider http://127.0.0.1/healthz` (nginx image, shell form).
 
 ## Environment
 
@@ -189,11 +222,34 @@ server's own repository. None of it is done here.
 6. **Homepage** `services.yaml` entry for the site, with `siteMonitor`
    pointing at the frontend container.
 
-Open question for the host: how external repository checkouts are cloned and
-updated on the machine (the build context is a Field Tactics checkout, so
-something has to `git clone`/`git pull` it before `docker compose build`).
+Something on the host has to check out the tested commit before
+`docker compose build` (the build context is this repository at that SHA).
 
-The subdomain is decided later; the convention is to use the container name.
+The hostnames are decided: see *Public hostnames* above (`stratego.danteb.com`
+canonical, `field-tactics.danteb.com` redirecting).
+
+## Smoke test after a deploy
+
+Replace `$H` with the canonical origin (for local checks, `http://localhost:8090`).
+
+1. `GET $H/healthz` returns `200 ok`; `GET $H/api/health` returns
+   `{"status":"ok",...}`.
+2. `GET $H/api/meta` lists `"variants":["field_tactics","stratego"]`.
+3. Headers: `/`, `/service-worker.js`, `/manifest.webmanifest` and
+   `/precache-extra.json` are `Cache-Control: no-cache`; a file under
+   `/_app/immutable/` is `public, max-age=31536000, immutable`.
+4. Redirect host: `GET https://field-tactics.danteb.com/online?x=1` returns
+   `301` with `Location: https://stratego.danteb.com/online?x=1`.
+5. Open the site in two browsers (or one normal and one private window). In
+   *Play with a friend*, create a room for **Field Tactics**, copy the invite
+   link into the second window, join, and place pieces for both seats; make a
+   few moves, then resign and check both sides see the result. Repeat with
+   **Classic Stratego**. The WebSocket upgrade must succeed through the public
+   proxy (a failure shows as "Reconnecting…" forever).
+6. PWA: in Chrome, DevTools > Application shows the manifest named *Stratego*
+   and an activated service worker; with the network switched to *Offline*,
+   a game against the computer still starts and the online lobby says it needs
+   a connection.
 
 Rules for operators:
 
