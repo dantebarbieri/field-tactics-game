@@ -526,7 +526,7 @@ async fn the_variant_and_rules_are_chosen_when_the_room_is_created() {
     assert_eq!(status, 201, "{created}");
     assert_eq!(created["seat"], "north");
     assert_eq!(created["room"]["variant"], "stratego");
-    assert_eq!(created["room"]["rules"], json!({ "idle_plies_draw": 400 }));
+    assert_eq!(created["room"]["rules"], json!({ "idle_plies_draw": null }));
     let code = created["code"].as_str().unwrap();
 
     let (status, summary) = server.get(&format!("/api/rooms/{code}")).await;
@@ -546,8 +546,8 @@ async fn the_variant_and_rules_are_chosen_when_the_room_is_created() {
     assert_eq!(status, 200);
     assert_eq!(watched["room"]["variant"], "stratego");
 
-    // The idle draw is the one Stratego rule; fields of the other game's rules
-    // are ignored rather than echoed back.
+    // The idle draw is the one Stratego option, off unless a room asks for it;
+    // fields of the other game's rules are ignored rather than echoed back.
     let (status, custom) = server
         .post(
             "/api/rooms",

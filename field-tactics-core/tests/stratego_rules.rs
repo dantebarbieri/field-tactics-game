@@ -539,7 +539,48 @@ fn serde_json_round_trip(record: &stratego::GameRecord) -> stratego::GameRecord 
 }
 
 #[test]
-fn the_idle_limit_draws_a_stalled_game() {
+fn classic_stratego_has_no_automatic_idle_draw() {
+    // Hasbro's instructions never draw a game for lack of fights. Each side
+    // walks a piece round a 2x2 block, which the repetition rule allows, for
+    // far longer than any stall guard would tolerate.
+    assert_eq!(RuleSet::default().idle_plies_draw, None);
+    let mut game = position(
+        South,
+        &[(South, Sergeant, p(6, 0)), (North, Sergeant, p(1, 0))],
+    );
+    let south_loop = [p(6, 1), p(7, 1), p(7, 0), p(6, 0)];
+    let north_loop = [p(1, 1), p(2, 1), p(2, 0), p(1, 0)];
+    let (mut from_south, mut from_north) = (p(6, 0), p(1, 0));
+    for step in 0..1200 {
+        let (player, from, to) = if step % 2 == 0 {
+            let to = south_loop[(step / 2) % 4];
+            (South, std::mem::replace(&mut from_south, to), to)
+        } else {
+            let to = north_loop[(step / 2) % 4];
+            (North, std::mem::replace(&mut from_north, to), to)
+        };
+        game.play(player, mv(from, to)).unwrap();
+        assert_eq!(game.phase(), Phase::Play, "ended after {} plies", step + 1);
+    }
+    assert!(game.result().is_none());
+    // The edition's own limit still applies: the same piece may not go
+    // back and forth between two squares three turns running.
+    let mut shuffle = position(
+        South,
+        &[(South, Sergeant, p(6, 0)), (North, Sergeant, p(1, 0))],
+    );
+    shuffle.play(South, mv(p(6, 0), p(6, 1))).unwrap();
+    shuffle.play(North, mv(p(1, 0), p(1, 1))).unwrap();
+    shuffle.play(South, mv(p(6, 1), p(6, 0))).unwrap();
+    shuffle.play(North, mv(p(1, 1), p(1, 0))).unwrap();
+    assert_eq!(
+        shuffle.play(South, mv(p(6, 0), p(6, 1))),
+        Err(GameError::RepeatedMove)
+    );
+}
+
+#[test]
+fn an_explicit_idle_limit_still_draws_a_stalled_game() {
     let rules = RuleSet {
         idle_plies_draw: Some(4),
     };

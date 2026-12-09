@@ -14,22 +14,14 @@ use crate::variant::Variant;
 /// Red, who moves first, is always `South`; Blue is `North`.
 pub const FIRST: Player = Player::South;
 
-/// Plies without a fight after which a game is drawn. The instruction sheet
-/// has no such rule; it is a stall guard, listed in docs/RULES-DECISIONS.md.
-pub const IDLE_PLIES_DRAW: u32 = 400;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Optional stall guard, off by default: Hasbro's 1999 instructions have no
+/// rule that draws a game after a number of plies without a fight, so Classic
+/// Stratego never ends that way unless a caller explicitly asks for it. The
+/// edition's own anti-shuffle rule is the repetition restriction (S12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct RuleSet {
     pub idle_plies_draw: Option<u32>,
-}
-
-impl Default for RuleSet {
-    fn default() -> Self {
-        RuleSet {
-            idle_plies_draw: Some(IDLE_PLIES_DRAW),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

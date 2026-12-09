@@ -385,9 +385,11 @@ redaction) is the same for both games.
 **Rules.** `rules` in a create request is read by the room's variant; missing
 fields take that variant's defaults and fields it does not have are ignored
 (so Field Tactics options sent to a Stratego room are dropped, not an error).
-The summary always echoes the complete rules in force. Stratego has one option:
-`idle_plies_draw`, the number of plies without a fight after which the game is a
-draw (default 400, `null` switches it off, `0` is `400 bad_rules`).
+The summary always echoes the complete rules in force. Stratego has one option,
+off by default: `idle_plies_draw`, the number of plies without a fight after
+which the game is a draw (default `null`, which means no automatic draw as in
+the Hasbro 1999 edition; `0` is `400 bad_rules`). Field Tactics keeps its own
+default of 200.
 
 **Piece names.** A `setup` `place` carries the piece as a plain string. The room
 parses it as one of *its own* game's names, so a Field Tactics name in a

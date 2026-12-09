@@ -1301,7 +1301,7 @@ mod tests {
         assert_eq!(summary.variant, field_tactics_core::Variant::Stratego);
         let json = serde_json::to_value(&summary).unwrap();
         assert_eq!(json["variant"], "stratego");
-        assert!(json["rules"]["idle_plies_draw"].is_number());
+        assert!(json["rules"]["idle_plies_draw"].is_null());
 
         f.start_play();
         f.resign(Player::South);

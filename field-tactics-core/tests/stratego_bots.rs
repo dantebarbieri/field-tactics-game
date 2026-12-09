@@ -4,8 +4,16 @@
 use field_tactics_core::stratego::{Bot, Game, RuleSet};
 use field_tactics_core::{Difficulty, EndReason, Phase, Player};
 
+/// Classic Stratego has no automatic cutoff, so the harness bounds its own
+/// games with an explicit opt-in stall guard.
+fn bounded_rules() -> RuleSet {
+    RuleSet {
+        idle_plies_draw: Some(400),
+    }
+}
+
 fn play(seed: u64, south: Difficulty, north: Difficulty) -> Game {
-    let mut game = Game::new(RuleSet::default(), seed);
+    let mut game = Game::new(bounded_rules(), seed);
     let mut bots = [
         Bot::new(south, Player::South, seed),
         Bot::new(north, Player::North, seed ^ 1),

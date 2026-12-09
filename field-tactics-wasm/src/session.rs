@@ -376,7 +376,11 @@ mod tests {
     }
 
     fn started(variant: &str, seed: u64) -> Session {
-        let mut session = Session::new(variant, "", seed).unwrap();
+        started_with(variant, "", seed)
+    }
+
+    fn started_with(variant: &str, rules: &str, seed: u64) -> Session {
+        let mut session = Session::new(variant, rules, seed).unwrap();
         for player in ["south", "north"] {
             session.setup_random_fill(player).unwrap();
             session.setup_ready(player).unwrap();
@@ -385,7 +389,14 @@ mod tests {
     }
 
     fn play_out(variant: &str, difficulty: [&str; 2]) -> (Session, usize) {
-        let mut session = started(variant, 3);
+        // Classic Stratego has no automatic cutoff, so a bot-vs-bot test
+        // bounds its own game with the opt-in stall guard.
+        let rules = if variant == "stratego" {
+            r#"{"idle_plies_draw": 400}"#
+        } else {
+            ""
+        };
+        let mut session = started_with(variant, rules, 3);
         let mut bots = [
             BotSession::new(variant, difficulty[0], "south", 1).unwrap(),
             BotSession::new(variant, difficulty[1], "north", 2).unwrap(),
@@ -515,7 +526,7 @@ mod tests {
         let ds = value(&default_rules("field_tactics").unwrap());
         assert_eq!(ds["lateral_movement"], "one_space");
         let st = value(&default_rules("stratego").unwrap());
-        assert_eq!(st["idle_plies_draw"], 400);
+        assert!(st["idle_plies_draw"].is_null());
         assert!(st.get("lateral_movement").is_none());
         let error = value(&default_rules("checkers").unwrap_err());
         assert_eq!(error["code"], "bad_input");

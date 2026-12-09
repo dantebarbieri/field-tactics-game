@@ -92,7 +92,7 @@ export interface RuleSet {
 	immovables_may_start_on_bridge_fronts: boolean;
 }
 
-/** The only Stratego setting: after this many plies without a fight the game is a draw (null turns it off). */
+/** The only Stratego setting: after this many plies without a fight the game is a draw. Null, the default, means no automatic draw. */
 export interface StrategoRuleSet {
 	idle_plies_draw: number | null;
 }

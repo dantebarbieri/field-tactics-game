@@ -626,6 +626,28 @@ fn long_stretches_without_a_fight_are_drawn() {
 }
 
 #[test]
+fn the_default_ds_rules_still_draw_after_two_hundred_plies_without_a_fight() {
+    let mut g = game(South, &[(South, Spy, p(6, 0)), (North, Spy, p(1, 5))]);
+    for ply in 1..=200 {
+        let (player, from, to) = match ply % 4 {
+            1 => (South, p(6, 0), p(5, 0)),
+            2 => (North, p(1, 5), p(2, 5)),
+            3 => (South, p(5, 0), p(6, 0)),
+            _ => (North, p(2, 5), p(1, 5)),
+        };
+        assert_eq!(g.phase(), Phase::Play, "ended early, before ply {ply}");
+        g.play(player, mv(from, to)).unwrap();
+    }
+    assert_eq!(
+        g.result().unwrap(),
+        GameResult {
+            winner: None,
+            reason: EndReason::IdleLimit
+        }
+    );
+}
+
+#[test]
 fn resigning_and_timing_out() {
     let mut g = game(South, &base(&[]));
     g.resign(South).unwrap();

@@ -59,9 +59,9 @@
 		<section>
 			<h3>Ending the game</h3>
 			<p>
-				You lose if your Flag is captured, if none of your pieces can move, or if you resign. This app also draws a game after 400 moves in a row
-				without a fight, and in an online game with a timer, running out of time loses; games against the computer are never timed. The rules
-				follow Hasbro's 1999 Stratego instructions, the classic two-player game, without the optional tournament variations.
+				You lose if your Flag is captured, if none of your pieces can move, or if you resign. In an online game with a timer, running out of time
+				loses; games against the computer are never timed. The rules follow Hasbro's 1999 Stratego instructions, the classic two-player game,
+				without the optional tournament variations. There is no automatic draw: the game goes on until someone wins.
 			</p>
 		</section>
 	{:else}
