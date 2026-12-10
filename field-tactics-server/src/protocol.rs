@@ -222,8 +222,8 @@ pub struct CreateRoomRequest {
     /// seat the creator did not.
     #[serde(default)]
     pub bot: Option<String>,
-    /// With `bot`, a signed-in creator may ask for a rated game (Rated vs
-    /// bots). Accounts decides whether it counts.
+    /// Always refused (`bad_rated`): private rooms and games against bots
+    /// are never rated. Rated games come only from the accounts queue.
     #[serde(default)]
     pub rated: bool,
 }

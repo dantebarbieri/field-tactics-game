@@ -46,8 +46,9 @@ against *every* opponent — Sergeant, Commander and General alike — so no
 single rating predicts its games: with it in the fit, its held-out cells
 miss by 2–4 points (for example 3.9 % observed against Sergeant where the
 fit predicts 8.2 %) and the import's held-out test fails at any number of
-games. Its account still exists and still plays; rated games against it are
-unrated (`missing_calibration`) until a future Recruit fits the model.
+games. Its account still exists and still plays; it just shows no rating
+until a future Recruit fits the model. (Games against bots are never rated
+anyway: bot ratings are only for comparison.)
 
 ## When to recalibrate
 

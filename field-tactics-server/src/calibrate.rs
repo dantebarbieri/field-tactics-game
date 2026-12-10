@@ -38,7 +38,7 @@ pub const MAX_PLIES: u32 = 4000;
 pub struct Plan {
     pub variant: Variant,
     /// The bots that play, as indices into [`Difficulty::ALL`]; a bot left
-    /// out is not calibrated at all, so rated games against it are unrated.
+    /// out is not calibrated at all, so it shows no rating.
     pub strategies: Vec<usize>,
     /// Why each bot of [`Difficulty::ALL`] outside `strategies` was left
     /// out, for the report.
@@ -654,8 +654,7 @@ pub fn report(outcome: &Outcome) -> String {
     }
     for (id, why) in &outcome.omitted {
         out.push_str(&format!(
-            "\nNot calibrated: `{id}`. {why} Rated games against it are unrated \
-             (`missing_calibration`).\n"
+            "\nNot calibrated: `{id}`. {why} It shows no rating.\n"
         ));
     }
     out.push_str("\nWin rates (draws count ½):\n\n| Bot | Games | Score |\n|---|---:|---:|\n");

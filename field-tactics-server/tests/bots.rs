@@ -63,11 +63,11 @@ async fn bot_requests_are_validated() {
     assert_eq!((status, &body["code"]), (400, &json!("bad_bot")));
     let (status, body) = server.post("/api/rooms", &json!({ "rated": true })).await;
     assert_eq!((status, &body["code"]), (400, &json!("bad_rated")));
-    // Rated games need accounts.
+    // Games against bots are never rated.
     let (status, body) = server
         .post("/api/rooms", &json!({ "bot": "general", "rated": true }))
         .await;
-    assert_eq!((status, &body["code"]), (401, &json!("sign_in_required")));
+    assert_eq!((status, &body["code"]), (400, &json!("bad_rated")));
 }
 
 #[tokio::test]

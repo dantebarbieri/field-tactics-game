@@ -8,7 +8,7 @@
 | `stratego-commander` (anchor) | 1500 | 0.0 | 1500–1500 | 30.0 | 1500, 1500, 1500, 1500, 1500 |
 | `stratego-general` | 1635 | 4.1 | 1627–1643 | 30.0 | 1620, 1634, 1638, 1641, 1641 |
 
-Not calibrated: `stratego-recruit`. Its results do not fit the rating model; see calibration/README.md. Rated games against it are unrated (`missing_calibration`).
+Not calibrated: `stratego-recruit`. Its results do not fit the rating model; see calibration/README.md. It shows no rating.
 
 Win rates (draws count ½):
 

@@ -714,8 +714,6 @@ impl Room {
             rules_version: field_tactics_core::RULES_REV.to_string(),
             source: if matching.request_id.is_some() {
                 MatchSource::Queue
-            } else if bots && matching.rated {
-                MatchSource::RatedBots
             } else {
                 MatchSource::Room
             },
@@ -725,7 +723,9 @@ impl Room {
             time_control: TimeControl::Realtime {
                 turn_secs: self.timer_seconds.unwrap_or(0),
             },
-            rated: matching.rated,
+            // A game with a bot seat is always casual: bots have ratings for
+            // comparison only, so a human never gains or loses points to one.
+            rated: matching.rated && !bots,
             variant: variant_name(self.game.variant()).to_string(),
             config: serde_json::json!({
                 "rules": self.game.rules(),
@@ -1215,16 +1215,6 @@ impl Room {
     pub fn seat_bot(&mut self, seat: Player, bot: &BotSeat, now: Instant) {
         let member = self.bot_member(bot, now);
         self.seats[seat] = Some(member);
-    }
-
-    /// Makes the room's games Rated vs bots in `pool`: reported with source
-    /// `rated_bots`, and rated if accounts agrees. Used right after
-    /// `enable_accounts`.
-    pub fn rate_vs_bots(&mut self, pool: String) {
-        if let Some(matching) = &mut self.matching {
-            matching.pool = pool;
-            matching.rated = true;
-        }
     }
 
     fn bot_of(&self, seat: Player) -> Option<Difficulty> {

@@ -168,7 +168,8 @@ it nothing below applies and play is anonymous exactly as described elsewhere.
   another tab or device. `404` on a server without accounts.
 - Private rooms are casual (pools `stratego:casual`, `fieldtactics:casual`).
   Rated games come from the accounts service's realtime queue (pools
-  `stratego:1v1`, `fieldtactics:1v1`): the server makes the room, both
+  `stratego:1v1`, `fieldtactics:1v1`) and never have a bot seat (the server
+  declines a rated queue room with one): the server makes the room, both
   players find it in `/api/me/rooms` (and in the accounts client's game list),
   and until the accounts service confirms the match every action is refused
   with `match_starting`.
@@ -196,9 +197,9 @@ export interface CreateRoomRequest {
 	 */
 	bot?: Difficulty;
 	/**
-	 * Accounts on only: rate the game against the bot in the variant's 1v1
-	 * pool (`stratego:1v1` / `fieldtactics:1v1`). Needs `bot`, a bot with an
-	 * account, the default rules and a signed-in player. Rematches are casual.
+	 * `true` is always refused (`400 bad_rated`): private rooms and games
+	 * against bots are never rated. Bots have ratings to compare against,
+	 * but a human never wins or loses points to one.
 	 */
 	rated?: boolean;
 }
@@ -215,8 +216,7 @@ example a `variant` that is not a string), `400 bad_input` (`variant` is a
 string but not one of `Meta.variants`), `400 bad_rules` (`rules` is invalid for
 that variant), `400 bad_timer` (not in `timer_options`),
 `400 bad_seat`, `400 bad_bot` (`bot` is not a difficulty), `400 bad_rated`
-(`rated` without a bot, a bot without an account, or custom rules),
-`401 sign_in_required` (`rated` without accounts or a signed-in player),
+(`rated: true`; only the accounts queue makes rated games),
 `503 server_full` (room limit reached).
 
 A room with a bot is otherwise an ordinary room: spectators may watch, the
