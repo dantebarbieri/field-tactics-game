@@ -24,9 +24,9 @@ use crate::protocol::{
     ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, RoomSummary,
     SpectateResponse,
 };
-use crate::room::{Conn, Refusal, Restored, Room, RoomError, Who};
+use crate::room::{BotSeat, Conn, QueueSeat, Refusal, Restored, Room, RoomError, Who, rated_pool};
 use crate::store::{self, Matching, Status, Store, StoreError};
-use crate::{ledger, util};
+use crate::{bots, ledger, util};
 
 type RoomHandle = Arc<Mutex<Room>>;
 
@@ -74,7 +74,7 @@ pub struct AppState {
     shutting_down: AtomicBool,
     /// When the current quiesce releases itself. Memory only: a new process
     /// always starts unpaused.
-    quiesce: Mutex<Option<Instant>>,
+    quiesce: Arc<Mutex<Option<Instant>>>,
     /// Set once at startup when `ACCOUNTS_INTERNAL_URL` is configured.
     accounts: OnceLock<Arc<Accounts>>,
     /// Rooms the accounts queue asked for, by request, so a redelivered
@@ -122,7 +122,7 @@ impl AppState {
             connections: AtomicUsize::new(0),
             next_conn_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
-            quiesce: Mutex::new(None),
+            quiesce: Arc::new(Mutex::new(None)),
             accounts: OnceLock::new(),
             queue_requests: Mutex::new(HashMap::new()),
         };
@@ -237,6 +237,7 @@ impl AppState {
             }
         }
         let events = client.events();
+        accounts.load_bots().await;
         if self.accounts.set(accounts.clone()).is_err() {
             return Err(ClientError::Config("accounts are already set".into()));
         }
@@ -375,19 +376,45 @@ impl AppState {
         if rules_version != field_tactics_core::RULES_REV.to_string() {
             return Err(format!("rules version {rules_version} is not served here"));
         }
-        if seats.len() != 2 || seats.iter().any(|s| s.bot) {
-            return Err("only two human players are supported".into());
+        if seats.len() != 2 {
+            return Err("only two players are supported".into());
         }
-        let mut accounts_by_seat = [Uuid::nil(); 2];
+        let mut by_seat: [Option<QueueSeat>; 2] = [None, None];
         for seat in seats {
-            let slot = accounts_by_seat
+            let slot = by_seat
                 .get_mut(usize::from(seat.seat))
                 .ok_or("seats must be 0 and 1")?;
-            *slot = seat.account_id;
+            *slot = Some(if seat.bot {
+                let strategy = accounts
+                    .bot_strategy(seat.account_id)
+                    .ok_or("unknown bot account")?;
+                let (bot_variant, difficulty) =
+                    bots::parse_strategy(&strategy).ok_or("unknown bot strategy")?;
+                if bot_variant != variant {
+                    return Err(format!("bot {strategy} plays another variant"));
+                }
+                let account = accounts.bot_account(&strategy);
+                QueueSeat::Bot(BotSeat {
+                    difficulty,
+                    account,
+                })
+            } else {
+                QueueSeat::Human(seat.account_id)
+            });
         }
-        if accounts_by_seat.contains(&Uuid::nil()) || accounts_by_seat[0] == accounts_by_seat[1] {
-            return Err("seats must be 0 and 1, held by two players".into());
+        let [Some(first), Some(second)] = by_seat else {
+            return Err("seats must be 0 and 1".into());
+        };
+        match (&first, &second) {
+            (QueueSeat::Bot(_), QueueSeat::Bot(_)) => {
+                return Err("a queue room needs a human player".into());
+            }
+            (QueueSeat::Human(a), QueueSeat::Human(b)) if a == b => {
+                return Err("seats must be held by two players".into());
+            }
+            _ => {}
         }
+        let accounts_by_seat = [first, second];
         let timer = match time_control {
             TimeControl::Realtime { turn_secs: 0 } => None,
             TimeControl::Realtime { turn_secs }
@@ -460,12 +487,15 @@ impl AppState {
     /// When the current quiesce ends, if one is in force. One whose time is
     /// up is released here, so it never outlives its TTL.
     fn quiesce_until(&self, now: Instant) -> Option<Instant> {
-        let mut until = self.quiesce.lock().unwrap_or_else(PoisonError::into_inner);
-        if until.is_some_and(|at| now >= at) {
-            *until = None;
-            tracing::warn!("quiesce ran out; released");
-        }
-        *until
+        quiesce_until(&self.quiesce, now)
+    }
+
+    /// Starts any bot move due in the room. The move is worked out on a
+    /// blocking thread (inline without a runtime) and played once the room
+    /// lock is taken again; a pause or a newer action in the meantime makes
+    /// the room drop it and ask again later.
+    fn drive_bots(&self, handle: &RoomHandle) {
+        drive_bots_in(handle, &self.quiesce);
     }
 
     /// Lines a room up with the quiesce; called under the room's lock before
@@ -664,6 +694,7 @@ impl AppState {
                 ApiError::bad_request("bad_input", "variant must be field_tactics or stratego")
             })?,
         };
+        let custom_rules = req.rules.as_ref().is_some_and(|r| !r.is_null());
         let rules = parse_rules(variant, req.rules)?;
         if req
             .timer_seconds
@@ -681,6 +712,44 @@ impl AppState {
                 Player::North
             }
         });
+        let bot = match req.bot.as_deref() {
+            None => None,
+            Some(name) => {
+                let difficulty = bots::parse_difficulty(name).ok_or_else(|| {
+                    ApiError::bad_request(
+                        "bad_bot",
+                        "bot must be recruit, sergeant, commander or general",
+                    )
+                })?;
+                let account = self
+                    .accounts()
+                    .and_then(|a| a.bot_account(&bots::strategy_id(variant, difficulty)));
+                Some(BotSeat {
+                    difficulty,
+                    account,
+                })
+            }
+        };
+        let rated_pool = if req.rated {
+            let Some(bot) = &bot else {
+                return Err(ApiError::bad_request(
+                    "bad_rated",
+                    "only games against a bot can be rated here; use the queue",
+                ));
+            };
+            if player.is_none() || self.accounts().is_none() || self.store.is_none() {
+                return Err(crate::accounts::sign_in_required());
+            }
+            if bot.account.is_none() || custom_rules {
+                return Err(ApiError::bad_request(
+                    "bad_rated",
+                    "rated games use the standard rules against a known bot",
+                ));
+            }
+            Some(rated_pool(variant))
+        } else {
+            None
+        };
 
         let now = Instant::now();
         let mut rooms = self.write_rooms();
@@ -698,6 +767,12 @@ impl AppState {
         );
         if let Some(accounts) = self.accounts() {
             room.enable_accounts(accounts.penalty_gate());
+        }
+        if let Some(pool) = rated_pool {
+            room.rate_vs_bots(pool);
+        }
+        if let Some(bot) = &bot {
+            room.seat_bot(seat.opponent(), bot, now);
         }
         let token = match player {
             Some(player) => {
@@ -803,8 +878,12 @@ impl AppState {
         })?;
         let mut room = lock(&handle);
         self.sync_pause(&mut room, Instant::now());
-        room.attach(token, conn, Instant::now())
-            .ok_or(AttachFailure::BadToken)
+        let who = room
+            .attach(token, conn, Instant::now())
+            .ok_or(AttachFailure::BadToken)?;
+        drop(room);
+        self.drive_bots(&handle);
+        Ok(who)
     }
 
     /// Binds a socket to the seat a signed-in player holds. In a queue room
@@ -836,14 +915,19 @@ impl AppState {
         {
             let client = accounts.client().clone();
             let handle = handle.clone();
+            let quiesce = self.quiesce.clone();
             tokio::spawn(async move {
                 let result = client
                     .open_queued_match(open.open, open.deadline)
                     .await
                     .map_err(|e| e.to_string());
-                lock(&handle).queue_opened(result, Instant::now());
+                let now = Instant::now();
+                lock(&handle).queue_opened(result, now);
+                drive_bots_in(&handle, &quiesce);
             });
         }
+        drop(room);
+        self.drive_bots(&handle);
         Ok(who)
     }
 
@@ -861,7 +945,10 @@ impl AppState {
             .map_err(|e| RoomError::new(e.code, e.message))?;
         let mut room = lock(&handle);
         self.sync_pause(&mut room, Instant::now());
-        room.handle(who, msg, Instant::now())
+        let result = room.handle(who, msg, Instant::now());
+        drop(room);
+        self.drive_bots(&handle);
+        result
     }
 
     /// One janitor pass: run deadlines, then drop rooms that expired.
@@ -884,6 +971,9 @@ impl AppState {
                 let rooms = self.read_rooms();
                 self.queue_requests()
                     .retain(|_, code| rooms.contains_key(code));
+            } else {
+                drop(room);
+                self.drive_bots(&handle);
             }
         }
     }
@@ -948,6 +1038,38 @@ pub(crate) fn parse_rules(variant: Variant, value: Option<Value>) -> Result<AnyR
         ));
     }
     Ok(rules)
+}
+
+/// See [`AppState::drive_bots`].
+fn drive_bots_in(handle: &RoomHandle, quiesce: &Arc<Mutex<Option<Instant>>>) {
+    let Some(job) = lock(handle).bot_job() else {
+        return;
+    };
+    let handle = handle.clone();
+    let quiesce = quiesce.clone();
+    let work = move || {
+        let done = job.run();
+        let now = Instant::now();
+        let mut room = lock(&handle);
+        room.sync_pause(quiesce_until(&quiesce, now), now);
+        room.bot_done(done, now);
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn_blocking(work);
+        }
+        Err(_) => work(),
+    }
+}
+
+/// When the quiesce held in `quiesce` ends, releasing one whose time is up.
+fn quiesce_until(quiesce: &Mutex<Option<Instant>>, now: Instant) -> Option<Instant> {
+    let mut until = quiesce.lock().unwrap_or_else(PoisonError::into_inner);
+    if until.is_some_and(|at| now >= at) {
+        *until = None;
+        tracing::warn!("quiesce ran out; released");
+    }
+    *until
 }
 
 fn room_not_found() -> ApiError {

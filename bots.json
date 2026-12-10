@@ -1,0 +1,53 @@
+{
+  "game": "stratego",
+  "bots": [
+    {
+      "strategy": "fieldtactics-recruit",
+      "version": "1",
+      "name": "Tactics-Recruit",
+      "description": "Field Tactics bot. Wanders forward more or less at random."
+    },
+    {
+      "strategy": "fieldtactics-sergeant",
+      "version": "1",
+      "name": "Tactics-Sergeant",
+      "description": "Field Tactics bot. Weighs each move one ply deep over a few guessed enemy layouts and often slips. Roughly the DS Easy CPU."
+    },
+    {
+      "strategy": "fieldtactics-commander",
+      "version": "1",
+      "name": "Tactics-Commander",
+      "description": "Field Tactics bot. Looks three plies ahead over more guessed layouts, with a rare slip. Roughly the DS Normal CPU."
+    },
+    {
+      "strategy": "fieldtactics-general",
+      "version": "1",
+      "name": "Tactics-General",
+      "description": "Field Tactics bot. As deep as the Commander, follows captures past the horizon and never slips. Roughly the DS Hard CPU."
+    },
+    {
+      "strategy": "stratego-recruit",
+      "version": "1",
+      "name": "Stratego-Recruit",
+      "description": "Classic Stratego bot. Wanders forward more or less at random."
+    },
+    {
+      "strategy": "stratego-sergeant",
+      "version": "1",
+      "name": "Stratego-Sergeant",
+      "description": "Classic Stratego bot. Scores each move against what it believes about the enemy pieces, noisily and with frequent slips."
+    },
+    {
+      "strategy": "stratego-commander",
+      "version": "1",
+      "name": "Stratego-Commander",
+      "description": "Classic Stratego bot. Tracks every revealed piece, probes unknown pieces and plays its best-scored move, with an occasional slip."
+    },
+    {
+      "strategy": "stratego-general",
+      "version": "1",
+      "name": "Stratego-General",
+      "description": "Classic Stratego bot. The strongest tier: full piece tracking, no slips and the least noise."
+    }
+  ]
+}

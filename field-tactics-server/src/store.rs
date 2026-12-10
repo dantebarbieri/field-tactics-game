@@ -155,6 +155,9 @@ pub struct StoredSeat {
     pub token_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<uuid::Uuid>,
+    /// Set for a seat the server plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<field_tactics_core::Difficulty>,
 }
 
 /// Everything needed to rebuild a game before its first action.
@@ -575,6 +578,7 @@ mod tests {
                     name: "Ann".into(),
                     token_hash: "aa".into(),
                     account_id: None,
+                    bot: None,
                 }),
                 north: None,
             },

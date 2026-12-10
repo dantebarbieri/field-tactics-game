@@ -247,6 +247,20 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   5. The frontend's Content-Security-Policy (`docker/nginx.conf`) allows
      `https://accounts.danteb.com` for frames and fetches; change it there if
      the accounts origin differs.
+  6. Register the server bots once, and again whenever `bots.json` changes:
+     `accounts-admin bots sync --manifest bots.json` (run in the accounts
+     service; the manifest is at the root of this repo). It creates one bot
+     account per strategy, `Tactics-*` for Field Tactics and `Stratego-*` for
+     Classic Stratego. The backend fetches the bot list from accounts, so
+     bots seated in rooms play and are reported under those accounts. Bots
+     missing from accounts still play, unreported, under a plain name.
+     Strategy ids are `<variant>-<difficulty>` (`stratego-general`, ...) with
+     a `version` (`STRATEGY_VERSION`); bump it in
+     `field-tactics-server/src/bots.rs` and in `bots.json` whenever a bot's
+     play changes, so its rating restarts.
+     The accounts queue does not assign bots yet; a queue room with a bot
+     seat would seat the engine bot, but accounts only offers rated bot
+     games through private rooms (`rated: true`).
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are
   withheld until it is back; creating or joining rooms needs a fresh token

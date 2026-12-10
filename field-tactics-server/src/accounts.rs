@@ -3,12 +3,17 @@
 //! set; without it the server behaves exactly as it did before accounts.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use game_accounts::Player;
 use game_accounts::auth::AuthError;
 use game_accounts::client::{AccountsClient, BackgroundTasks, ClientConfig, ClientError};
+use game_accounts::protocol::BotProfile;
+use uuid::Uuid;
+
+use crate::bots;
 
 use crate::http::ApiError;
 use crate::room::PenaltyGate;
@@ -18,7 +23,13 @@ pub struct Accounts {
     client: AccountsClient,
     public_url: String,
     tasks: Mutex<Option<BackgroundTasks>>,
+    /// The game's bot accounts, by strategy (`GET /internal/v1/bots`).
+    bots: RwLock<Vec<BotProfile>>,
+    bot_refresh: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
+
+/// How often the bot accounts are fetched again.
+const BOT_REFRESH: Duration = Duration::from_secs(300);
 
 impl Accounts {
     /// Connects using the `ACCOUNTS_*` environment. `Ok(None)` when
@@ -62,7 +73,49 @@ impl Accounts {
             client,
             public_url: public_url.trim_end_matches('/').to_string(),
             tasks: Mutex::new(None),
+            bots: RwLock::new(Vec::new()),
+            bot_refresh: Mutex::new(None),
         })
+    }
+
+    /// Fetches the game's bot accounts, falling back to the last copy
+    /// cached in `STATE_DIR` when accounts cannot be reached.
+    pub async fn load_bots(&self) {
+        let bots = match self.client.refresh_bots().await {
+            Ok(bots) => bots,
+            Err(error) => {
+                tracing::warn!(%error, "could not fetch the bot accounts; using the cached ones");
+                match self.client.bots().await {
+                    Ok(bots) => bots,
+                    Err(error) => {
+                        tracing::error!(%error, "could not read the cached bot accounts");
+                        return;
+                    }
+                }
+            }
+        };
+        tracing::info!(bots = bots.len(), "bot accounts loaded");
+        *self.bots.write().unwrap_or_else(PoisonError::into_inner) = bots;
+    }
+
+    /// The account (and name) of a bot strategy at this server's version.
+    pub fn bot_account(&self, strategy: &str) -> Option<(Uuid, String)> {
+        self.bots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|b| b.strategy == strategy && b.strategy_version == bots::STRATEGY_VERSION)
+            .map(|b| (b.account_id, b.name.clone()))
+    }
+
+    /// The strategy behind a bot account.
+    pub fn bot_strategy(&self, account: Uuid) -> Option<String> {
+        self.bots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|b| b.account_id == account && b.strategy_version == bots::STRATEGY_VERSION)
+            .map(|b| b.strategy.clone())
     }
 
     pub fn client(&self) -> &AccountsClient {
@@ -80,10 +133,25 @@ impl Accounts {
         Arc::new(move || client.penalties_allowed())
     }
 
-    /// Starts delivery, health polling and the event stream.
-    pub(crate) fn start(&self) {
+    /// Starts delivery, health polling, the event stream and the bot
+    /// account refresh.
+    pub(crate) fn start(self: &Arc<Self>) {
         let tasks = self.client.start();
         *self.tasks.lock().unwrap_or_else(PoisonError::into_inner) = Some(tasks);
+        let weak = Arc::downgrade(self);
+        let refresh = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(BOT_REFRESH).await;
+                let Some(accounts) = weak.upgrade() else {
+                    break;
+                };
+                accounts.load_bots().await;
+            }
+        });
+        *self
+            .bot_refresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(refresh);
     }
 
     /// Records a clean shutdown (so the downtime is credited back to
@@ -101,6 +169,14 @@ impl Accounts {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        if let Some(refresh) = self
+            .bot_refresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            refresh.abort();
+        }
     }
 
     /// The signed-in player behind an `Authorization: Bearer` header.
