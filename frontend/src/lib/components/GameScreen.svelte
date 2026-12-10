@@ -593,7 +593,7 @@
 	.game {
 		display: flex;
 		flex-direction: column;
-		min-height: 100dvh;
+		min-height: calc(100dvh - var(--topbar, 0px));
 	}
 
 	.bar {
@@ -678,7 +678,7 @@
 	.board-col {
 		display: grid;
 		gap: 0.4rem;
-		width: min(100%, max(15rem, calc((100dvh - var(--reserve)) * var(--ratio))));
+		width: min(100%, max(15rem, calc((100dvh - var(--reserve) - var(--topbar, 0px)) * var(--ratio))));
 		min-width: 0;
 	}
 
@@ -818,7 +818,7 @@
 		}
 
 		.board-col {
-			width: clamp(20rem, calc((100dvh - var(--reserve)) * var(--ratio)), 46rem);
+			width: clamp(20rem, calc((100dvh - var(--reserve) - var(--topbar, 0px)) * var(--ratio)), 46rem);
 		}
 
 		.side {

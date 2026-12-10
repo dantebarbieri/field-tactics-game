@@ -22,8 +22,8 @@ rand = "0.9"
 rusqlite = { version = "0.32", features = ["bundled"] }
 zstd = "0.14.5"
 sha2 = "0.11.3"
-game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "5f7fc296a6e68623dd903b05ce1fc00abdc0505a" }
-game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "5f7fc296a6e68623dd903b05ce1fc00abdc0505a" }
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "046033f3fc8c4b7a8640135770fc732cda00c2ff" }
+game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "046033f3fc8c4b7a8640135770fc732cda00c2ff" }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
@@ -32,4 +32,4 @@ http-body-util = "0.1"
 tokio-tungstenite = "0.26"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3.27.0"
-game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "5f7fc296a6e68623dd903b05ce1fc00abdc0505a", features = ["dev-fake"] }
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "046033f3fc8c4b7a8640135770fc732cda00c2ff", features = ["dev-fake"] }
