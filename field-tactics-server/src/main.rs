@@ -1,7 +1,8 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use field_tactics_server::{Config, app_with_state};
+use field_tactics_server::{Config, try_app_with_state};
 use tracing_subscriber::EnvFilter;
 
 /// How long open sockets get to finish after a shutdown signal.
@@ -68,6 +69,11 @@ struct Args {
     /// A connection silent for this long is dropped.
     #[arg(long, env = "FIELD_TACTICS_IDLE_TIMEOUT_SECS", default_value_t = 60)]
     idle_timeout_secs: u64,
+
+    /// Directory for game.db (the game log and replays). Unset keeps every
+    /// room in memory only, as before.
+    #[arg(long, env = "STATE_DIR")]
+    state_dir: Option<PathBuf>,
 }
 
 impl Args {
@@ -87,6 +93,10 @@ impl Args {
             abandon_after: Duration::from_secs(self.abandon_secs),
             ping_interval: Duration::from_secs(self.ping_interval_secs.max(1)),
             idle_timeout: Duration::from_secs(self.idle_timeout_secs.max(1)),
+            state_dir: self
+                .state_dir
+                .clone()
+                .filter(|dir| !dir.as_os_str().is_empty()),
             ..Config::default()
         }
     }
@@ -103,13 +113,17 @@ async fn main() -> std::io::Result<()> {
 
     let args = Args::parse();
     let config = args.config();
-    let (router, state) = app_with_state(&config);
+    let (router, state) = try_app_with_state(&config).map_err(|error| {
+        tracing::error!(%error, "could not open the game store");
+        std::io::Error::other(error.to_string())
+    })?;
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;
     tracing::info!(
         addr = %listener.local_addr()?,
         max_rooms = config.max_rooms,
         max_connections = config.max_connections,
+        state_dir = ?config.state_dir,
         "listening"
     );
 

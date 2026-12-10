@@ -146,6 +146,10 @@ expected to be set; the limits have working defaults.
 | `FIELD_TACTICS_ABANDON_SECS`       | `300`   | A seat left empty this long during play forfeits the game.   |
 | `FIELD_TACTICS_PING_INTERVAL_SECS` | `20`    | How often the server pings each socket.                      |
 | `FIELD_TACTICS_IDLE_TIMEOUT_SECS`  | `60`    | A socket silent for this long is dropped.                    |
+| `STATE_DIR`                        | unset   | Directory for `game.db` (game log and replays). Unset = memory only, as before. In the image use `/var/lib/field-tactics` with a volume. |
+
+Build argument `ENGINE_BUILD` (default `dev`; e.g. the short commit SHA) is
+recorded in every replay bundle.
 
 No secret is needed anywhere. The protocol is documented in
 [PROTOCOL.md](PROTOCOL.md).
@@ -161,9 +165,9 @@ kilobytes, so memory is dominated by the process baseline and open sockets.
 | CPU                  | 0.5 core is plenty     | 0.25 core                      |
 | Image size           | about 45 MB (distroless) | nginx alpine plus the static build |
 | User                 | non-root (`nonroot`)   | nginx default (master as root, workers unprivileged) |
-| Disk                 | none, no volumes       | none, no volumes               |
+| Disk                 | one small volume for `STATE_DIR` (optional, see below) | none, no volumes |
 | Restart policy       | `unless-stopped`       | `unless-stopped`               |
-| Stop grace period    | default (10 s) is enough; the server closes sockets with code 1001 within about 3 s | default |
+| Stop grace period    | default (10 s) is enough; the server closes sockets with code 1001 (1012 with `STATE_DIR`) within about 3 s | default |
 
 Built-in ceilings (see the environment table): 200 rooms, 1000 sockets, 20
 spectators per room, 4 KiB per message, 30-message bursts at 10 per second,
@@ -183,14 +187,26 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   shows live counts (`rooms`, `connections`). `GET /api/meta` shows the active
   limits.
 - **Scaling.** Run exactly **one** backend instance. Rooms and games live in
-  that process's memory; there is no shared state, so a second instance would
+  that process's memory (and its own `game.db`); there is no shared state, so a second instance would
   not know about the first one's rooms.
-- **Restarts and deploys.** Restarting or recreating the backend drops every
-  room. On a graceful stop the server closes sockets with WebSocket code 1001
-  and clients see their room as gone (`room_not_found`). Deploy when few games
-  are running (check `rooms` in `/api/health`). Updating only the frontend
-  does not interrupt games.
-- **Backups.** Nothing to back up.
+- **Restarts and deploys.** Without `STATE_DIR`, restarting or recreating the
+  backend drops every room: on a graceful stop the server closes sockets with
+  WebSocket code 1001 and clients see their room as gone (`room_not_found`).
+  With `STATE_DIR` on a volume, every action is logged to SQLite
+  (`game.db`, WAL, synchronous writes) before it is broadcast; a stop closes
+  sockets with `server_updating` / 1012, and on start each unfinished game is
+  replayed from its log, checked against the logged state hashes, and resumed
+  (players reconnect with their saved tokens and get a full turn clock). A game
+  that fails to replay is marked unrecoverable and its players see "This game
+  couldn't be restored" (logged at error level with the reason). Updating only
+  the frontend does not interrupt games.
+- **Persistence setup.** Mount a named volume at `/var/lib/field-tactics` and
+  set `STATE_DIR=/var/lib/field-tactics` on the backend. The image's directory
+  is owned by `nonroot` (uid 65532), so a new named volume is writable; a bind
+  mount must be `chown 65532:65532`. Finished games keep their replay bundle
+  (zstd-compressed) in the same database, served at `/api/replays/{id}`.
+- **Backups.** Without `STATE_DIR`, nothing. With it, `game.db` (copy it with
+  `sqlite3 game.db ".backup out.db"` or while the backend is stopped).
 - **Hidden information.** The server is authoritative and never sends a
   player the other player's pieces before the game ends; a flaw there is a
   security bug, not a gameplay bug. Run the server tests (`cargo test -p
@@ -209,7 +225,9 @@ server's own repository. None of it is done here.
    - `field_tactics_server` (backend): image built from
      `docker/backend.Dockerfile`, `init: true`, joined **only** to the internal
      network with alias `backend`, with `FIELD_TACTICS_PORT=8080`,
-     `FIELD_TACTICS_CORS_ORIGIN=""` and `RUST_LOG`.
+     `FIELD_TACTICS_CORS_ORIGIN=""` and `RUST_LOG`. To keep games across
+     updates also set `STATE_DIR=/var/lib/field-tactics` with a named volume
+     mounted there, and pass `ENGINE_BUILD` as a build argument.
 2. **`${FIELD_TACTICS_PATH}`** in `.env` and `docker/sample.env`: the path of
    the Field Tactics checkout used as the build context.
 3. **Network declaration** for the internal network in that compose file.

@@ -35,6 +35,18 @@ export function replayView(record: GameRecord, actions: number): PlayerView {
 	return guard(() => JSON.parse(wasm.replay_view(JSON.stringify(record), actions)) as PlayerView);
 }
 
+/** A recorded game after `actions` actions, as `viewer` would have seen it at the time. */
+export function replayViewAs(record: GameRecord, actions: number, viewer: Viewer): PlayerView {
+	return guard(
+		() => JSON.parse(wasm.replay_view_as(JSON.stringify(record), actions, viewer)) as PlayerView
+	);
+}
+
+/** One label per recorded action, in words. */
+export function replayLabels(record: GameRecord): string[] {
+	return guard(() => JSON.parse(wasm.replay_labels(JSON.stringify(record))) as string[]);
+}
+
 export function simulateMatch(
 	rules: Partial<RuleSet>,
 	a: string,

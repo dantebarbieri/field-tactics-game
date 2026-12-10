@@ -9,6 +9,7 @@
 		onrematch,
 		rematchLabel = 'Play again',
 		note = null,
+		onreplay = null,
 		onexit
 	}: {
 		open: boolean;
@@ -19,6 +20,8 @@
 		rematchLabel?: string;
 		/** Who has asked for a rematch, when it is a vote between two people. */
 		note?: string | null;
+		/** Opens the whole game, move by move, on the replay page. */
+		onreplay?: (() => void) | null;
 		onexit: () => void;
 	} = $props();
 </script>
@@ -31,6 +34,7 @@
 		{#if note}<p class="note" role="status">{note}</p>{/if}
 		<div class="actions">
 			<button type="button" class="ghost" onclick={onreview}>Review the board</button>
+			{#if onreplay}<button type="button" class="ghost" onclick={onreplay}>Step through the game</button>{/if}
 			{#if onrematch}<button type="button" class="primary" onclick={onrematch}>{rematchLabel}</button>{/if}
 			<button type="button" class="ghost" onclick={onexit}>Menu</button>
 		</div>

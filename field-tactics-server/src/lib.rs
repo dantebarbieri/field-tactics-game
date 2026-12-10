@@ -6,8 +6,10 @@
 pub mod config;
 pub mod http;
 pub mod protocol;
+pub mod replay;
 pub mod room;
 pub mod state;
+pub mod store;
 pub mod util;
 pub mod ws;
 
@@ -26,10 +28,19 @@ pub fn app(config: &Config) -> Router {
 
 /// Like [`app`], and also hands back the shared state (for graceful shutdown
 /// and for tests that want to look inside).
+///
+/// Panics when `config.state_dir` is set and the store cannot be opened; use
+/// [`try_app_with_state`] to handle that.
 pub fn app_with_state(config: &Config) -> (Router, Arc<AppState>) {
-    let state = AppState::new(config);
+    try_app_with_state(config).expect("the game store opens")
+}
+
+/// Like [`app_with_state`], but reports a store that cannot be opened. With a
+/// store, games left unfinished by the last run are restored first.
+pub fn try_app_with_state(config: &Config) -> Result<(Router, Arc<AppState>), store::StoreError> {
+    let state = AppState::try_new(config)?;
     state.spawn_janitor();
-    (http::router(state.clone(), config), state)
+    Ok((http::router(state.clone(), config), state))
 }
 
 #[cfg(test)]

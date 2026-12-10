@@ -1,0 +1,555 @@
+//! The durable game store: one SQLite file (`STATE_DIR/game.db`) holding every
+//! room's seeded action log and the replay bundle of every finished game.
+//!
+//! Every accepted game action is committed here before anyone hears about it,
+//! so a restart replays the log and the game carries on where it stopped.
+//! Without `STATE_DIR` there is no store and rooms live only in memory.
+
+use std::fmt;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use field_tactics_core::{AnyGame, AnyReport, GameError, PerPlayer, Player, Variant};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Version of the replay bundle layout served by `/api/replays`.
+pub const REPLAY_FORMAT: u32 = 1;
+
+/// The commit this server was built from, when the build passed it in.
+pub const ENGINE_BUILD: &str = match option_env!("ENGINE_BUILD") {
+    Some(build) => build,
+    None => "dev",
+};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS game_rooms (
+    local_ref    TEXT PRIMARY KEY,
+    room_code    TEXT NOT NULL,
+    seats        TEXT NOT NULL,
+    config       TEXT NOT NULL,
+    rules_rev    INTEGER NOT NULL,
+    engine_build TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS game_rooms_status ON game_rooms (status);
+CREATE TABLE IF NOT EXISTS game_actions (
+    local_ref  TEXT NOT NULL,
+    idx        INTEGER NOT NULL,
+    actor_seat TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    state_hash TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (local_ref, idx)
+);
+CREATE TABLE IF NOT EXISTS game_replays (
+    local_ref     TEXT PRIMARY KEY,
+    replay_format INTEGER NOT NULL,
+    rules_rev     INTEGER NOT NULL,
+    engine_build  TEXT NOT NULL,
+    bundle        BLOB NOT NULL,
+    finished_at   INTEGER NOT NULL
+);
+";
+
+#[derive(Debug)]
+pub struct StoreError(String);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> StoreError {
+        StoreError(format!("sqlite: {error}"))
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(error: serde_json::Error) -> StoreError {
+        StoreError(format!("json: {error}"))
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> StoreError {
+        StoreError(format!("io: {error}"))
+    }
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// One accepted game action, as logged. Setup steps are logged too: they draw
+/// from the game's seeded RNG, so replaying them in order rebuilds the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum GameOp {
+    Place { kind: String, row: u8, col: u8 },
+    Remove { row: u8, col: u8 },
+    Clear,
+    RandomFill,
+    Ready,
+    Unready,
+    Move { from: [u8; 2], to: [u8; 2] },
+    Resign,
+    Timeout,
+}
+
+impl GameOp {
+    /// Plays this action for `player`. Only a move has a report.
+    pub fn apply(
+        &self,
+        game: &mut AnyGame,
+        player: Player,
+    ) -> Result<Option<AnyReport>, GameError> {
+        match self {
+            GameOp::Place { kind, row, col } => game.setup_place(player, kind, *row, *col)?,
+            GameOp::Remove { row, col } => game.setup_remove(player, *row, *col)?,
+            GameOp::Clear => game.setup_clear(player)?,
+            GameOp::RandomFill => game.setup_random_fill(player)?,
+            GameOp::Ready => game.setup_ready(player)?,
+            GameOp::Unready => game.setup_unready(player)?,
+            GameOp::Move { from, to } => {
+                let report = game.play_cells(player, (from[0], from[1]), (to[0], to[1]))?;
+                return Ok(Some(report));
+            }
+            GameOp::Resign => game.resign(player)?,
+            GameOp::Timeout => game.end_by_timeout(player)?,
+        }
+        Ok(None)
+    }
+}
+
+/// A seat as stored: the display name and a hash of its bearer token, never
+/// the token itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSeat {
+    pub name: String,
+    pub token_hash: String,
+}
+
+/// Everything needed to rebuild a game before its first action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameConfig {
+    pub variant: Variant,
+    pub rules: Value,
+    pub seed: u64,
+    pub timer_seconds: Option<u32>,
+    /// Which game of the room this is (rematches count up from 1).
+    pub game_no: u32,
+}
+
+/// One row of `game_rooms`: a single game in a room.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameRow {
+    pub local_ref: String,
+    pub room_code: String,
+    pub seats: PerPlayer<Option<StoredSeat>>,
+    pub config: GameConfig,
+    pub rules_rev: u32,
+    pub engine_build: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedAction {
+    pub idx: u32,
+    pub actor: Player,
+    pub op: GameOp,
+    pub state_hash: u64,
+}
+
+/// An active game as found at startup. `actions` is an error when a row of
+/// the log could not even be read.
+#[derive(Debug)]
+pub struct ActiveGame {
+    pub row: Result<GameRow, String>,
+    pub local_ref: String,
+    pub room_code: String,
+    pub updated_at: i64,
+    pub actions: Result<Vec<LoggedAction>, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Active,
+    Finished,
+    Unrecoverable,
+    /// The room expired before its game ended.
+    Closed,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Active => "active",
+            Status::Finished => "finished",
+            Status::Unrecoverable => "unrecoverable",
+            Status::Closed => "closed",
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn seat_name(player: Player) -> &'static str {
+    match player {
+        Player::South => "south",
+        Player::North => "north",
+    }
+}
+
+fn parse_seat(name: &str) -> Option<Player> {
+    match name {
+        "south" => Some(Player::South),
+        "north" => Some(Player::North),
+        _ => None,
+    }
+}
+
+pub fn hash_hex(hash: u64) -> String {
+    format!("{hash:016x}")
+}
+
+/// A fresh random game reference (128 bits, hex).
+pub fn new_local_ref() -> String {
+    use rand::Rng;
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// True for strings shaped like a reference from [`new_local_ref`].
+pub fn is_local_ref(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Store")
+    }
+}
+
+impl Store {
+    /// Opens (creating if needed) `dir/game.db`.
+    pub fn open(dir: &Path) -> StoreResult<Store> {
+        std::fs::create_dir_all(dir)?;
+        let conn = Connection::open(dir.join("game.db"))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Store::init(conn)
+    }
+
+    /// A throwaway store, for tests.
+    pub fn open_in_memory() -> StoreResult<Store> {
+        Store::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> StoreResult<Store> {
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Inserts a game, or updates its seats (a player joined).
+    pub fn save_game(&self, row: &GameRow) -> StoreResult<()> {
+        let seats = serde_json::to_string(&row.seats)?;
+        let config = serde_json::to_string(&row.config)?;
+        self.conn().execute(
+            "INSERT INTO game_rooms
+                (local_ref, room_code, seats, config, rules_rev, engine_build, status, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)
+             ON CONFLICT (local_ref) DO UPDATE SET seats = excluded.seats, updated_at = excluded.updated_at",
+            params![
+                row.local_ref,
+                row.room_code,
+                seats,
+                config,
+                row.rules_rev,
+                row.engine_build,
+                now_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Appends one action. When it ends the game, `bundle` (the replay as
+    /// JSON) is stored and the game marked finished in the same transaction.
+    pub fn append(
+        &self,
+        local_ref: &str,
+        action: &LoggedAction,
+        bundle: Option<&[u8]>,
+    ) -> StoreResult<()> {
+        let op = serde_json::to_string(&action.op)?;
+        let compressed = bundle.map(compress).transpose()?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_secs();
+        tx.execute(
+            "INSERT INTO game_actions (local_ref, idx, actor_seat, action, state_hash, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                local_ref,
+                action.idx,
+                seat_name(action.actor),
+                op,
+                hash_hex(action.state_hash),
+                now
+            ],
+        )?;
+        if let Some(bundle) = &compressed {
+            insert_replay(&tx, local_ref, bundle, now)?;
+        } else {
+            tx.execute(
+                "UPDATE game_rooms SET updated_at = ?2 WHERE local_ref = ?1",
+                params![local_ref, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores the replay of a game whose last action is already logged, and
+    /// marks it finished.
+    pub fn finish(&self, local_ref: &str, bundle: &[u8]) -> StoreResult<()> {
+        let compressed = compress(bundle)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        insert_replay(&tx, local_ref, &compressed, now_secs())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_status(&self, local_ref: &str, status: Status) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE game_rooms SET status = ?2, updated_at = ?3 WHERE local_ref = ?1",
+            params![local_ref, status.as_str(), now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Every game still marked active, newest first, with its log.
+    pub fn active_games(&self) -> StoreResult<Vec<ActiveGame>> {
+        let conn = self.conn();
+        let mut rooms = conn.prepare(
+            "SELECT local_ref, room_code, seats, config, rules_rev, engine_build, updated_at
+             FROM game_rooms WHERE status = 'active' ORDER BY updated_at DESC, rowid DESC",
+        )?;
+        let mut actions = conn.prepare(
+            "SELECT idx, actor_seat, action, state_hash FROM game_actions
+             WHERE local_ref = ?1 ORDER BY idx",
+        )?;
+        let raw = rooms
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(raw.len());
+        for (local_ref, room_code, seats, config, rules_rev, engine_build, updated_at) in raw {
+            let row = (|| -> Result<GameRow, String> {
+                Ok(GameRow {
+                    local_ref: local_ref.clone(),
+                    room_code: room_code.clone(),
+                    seats: serde_json::from_str(&seats).map_err(|e| format!("seats: {e}"))?,
+                    config: serde_json::from_str(&config).map_err(|e| format!("config: {e}"))?,
+                    rules_rev: u32::try_from(rules_rev).map_err(|e| format!("rules_rev: {e}"))?,
+                    engine_build,
+                })
+            })();
+            let log = actions
+                .query_map([&local_ref], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let log = log
+                .into_iter()
+                .map(|(idx, actor, op, hash)| {
+                    Ok(LoggedAction {
+                        idx: u32::try_from(idx).map_err(|e| format!("idx: {e}"))?,
+                        actor: parse_seat(&actor).ok_or_else(|| format!("seat {actor:?}"))?,
+                        op: serde_json::from_str(&op).map_err(|e| format!("action {idx}: {e}"))?,
+                        state_hash: u64::from_str_radix(&hash, 16)
+                            .map_err(|e| format!("hash {idx}: {e}"))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>();
+            out.push(ActiveGame {
+                row,
+                local_ref,
+                room_code,
+                updated_at,
+                actions: log,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The replay bundle (JSON) of a finished game.
+    pub fn replay(&self, local_ref: &str) -> StoreResult<Option<Vec<u8>>> {
+        let bundle: Option<Vec<u8>> = self
+            .conn()
+            .query_row(
+                "SELECT r.bundle FROM game_replays r JOIN game_rooms g USING (local_ref)
+                 WHERE r.local_ref = ?1 AND g.status = 'finished'",
+                [local_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        bundle.map(|b| Ok(zstd::decode_all(&b[..])?)).transpose()
+    }
+
+    /// Raw SQL access for tests that need to damage the log on purpose.
+    #[doc(hidden)]
+    pub fn execute_for_tests(&self, sql: &str) -> StoreResult<usize> {
+        Ok(self.conn().execute(sql, [])?)
+    }
+}
+
+fn compress(bytes: &[u8]) -> StoreResult<Vec<u8>> {
+    Ok(zstd::encode_all(bytes, 9)?)
+}
+
+fn insert_replay(
+    tx: &rusqlite::Transaction<'_>,
+    local_ref: &str,
+    bundle: &[u8],
+    now: i64,
+) -> StoreResult<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO game_replays
+            (local_ref, replay_format, rules_rev, engine_build, bundle, finished_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            local_ref,
+            REPLAY_FORMAT,
+            field_tactics_core::RULES_REV,
+            ENGINE_BUILD,
+            bundle,
+            now
+        ],
+    )?;
+    tx.execute(
+        "UPDATE game_rooms SET status = 'finished', updated_at = ?2 WHERE local_ref = ?1",
+        params![local_ref, now],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(local_ref: &str) -> GameRow {
+        GameRow {
+            local_ref: local_ref.to_string(),
+            room_code: "ABCDE".to_string(),
+            seats: PerPlayer {
+                south: Some(StoredSeat {
+                    name: "Ann".into(),
+                    token_hash: "aa".into(),
+                }),
+                north: None,
+            },
+            config: GameConfig {
+                variant: Variant::Stratego,
+                rules: Value::Null,
+                seed: u64::MAX,
+                timer_seconds: Some(60),
+                game_no: 1,
+            },
+            rules_rev: field_tactics_core::RULES_REV,
+            engine_build: ENGINE_BUILD.to_string(),
+        }
+    }
+
+    #[test]
+    fn games_round_trip_and_finish_with_their_replay() {
+        let store = Store::open_in_memory().unwrap();
+        let game = row("r1");
+        store.save_game(&game).unwrap();
+        let action = LoggedAction {
+            idx: 0,
+            actor: Player::North,
+            op: GameOp::Place {
+                kind: "st_scout".into(),
+                row: 0,
+                col: 3,
+            },
+            state_hash: 0xdead_beef,
+        };
+        store.append("r1", &action, None).unwrap();
+        let active = store.active_games().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].row.as_ref().unwrap(), &game);
+        assert_eq!(active[0].actions.as_ref().unwrap(), &vec![action.clone()]);
+        assert_eq!(store.replay("r1").unwrap(), None, "no replay while live");
+
+        let end = LoggedAction {
+            idx: 1,
+            op: GameOp::Resign,
+            ..action
+        };
+        store.append("r1", &end, Some(b"{\"x\":1}")).unwrap();
+        assert!(store.active_games().unwrap().is_empty());
+        assert_eq!(store.replay("r1").unwrap().unwrap(), b"{\"x\":1}");
+    }
+
+    #[test]
+    fn a_duplicate_action_index_is_refused_and_leaves_nothing_behind() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_game(&row("r1")).unwrap();
+        let action = LoggedAction {
+            idx: 0,
+            actor: Player::South,
+            op: GameOp::Ready,
+            state_hash: 1,
+        };
+        store.append("r1", &action, None).unwrap();
+        assert!(store.append("r1", &action, Some(b"{}")).is_err());
+        assert_eq!(store.replay("r1").unwrap(), None);
+        assert_eq!(store.active_games().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn local_refs_are_hex_and_checked() {
+        let r = new_local_ref();
+        assert!(is_local_ref(&r));
+        assert!(!is_local_ref("../etc/passwd"));
+        assert!(!is_local_ref(&r.to_uppercase()));
+    }
+}

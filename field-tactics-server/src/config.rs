@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Everything the operator or a test can tune. `Default` gives the production
@@ -38,6 +39,10 @@ pub struct Config {
     pub tick_interval: Duration,
     /// Queued frames per connection before a slow client is dropped.
     pub outbox_capacity: usize,
+    /// Where `game.db` lives. With it, every game is logged as it is played,
+    /// resumes after a restart, and leaves a replay; without it rooms live
+    /// only in memory.
+    pub state_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -62,6 +67,7 @@ impl Default for Config {
             timer_unit: Duration::from_secs(1),
             tick_interval: Duration::from_millis(250),
             outbox_capacity: 64,
+            state_dir: None,
         }
     }
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::vertical_step;
 use crate::combat::{Outcome, resolve};
-use crate::game::{Game, GameError, MoveReport, Phase, RuleSet};
+use crate::game::{Game, GameError, GameRecord, MoveReport, Phase, RuleSet};
 use crate::rng::Rng;
 use crate::types::{Move, PieceKind, Player, Pos};
 use crate::view::PlayerView;
@@ -546,12 +546,16 @@ impl Search {
     }
 }
 
+/// A bot's choices are a pure function of `(seed, ply, seat, the seat's views
+/// at its own turns)`: each decision draws from a fresh `Rng::for_decision`,
+/// and its memory is rebuilt from the views it was shown. So a bot rebuilt
+/// with `Bot::resume` plays exactly like one that never stopped.
 #[derive(Debug, Clone)]
 pub struct Bot {
     difficulty: Difficulty,
     me: Player,
+    seed: u64,
     memory: Memory,
-    rng: Rng,
 }
 
 impl Bot {
@@ -559,9 +563,30 @@ impl Bot {
         Bot {
             difficulty,
             me,
+            seed,
             memory: Memory::new(),
-            rng: Rng::new(seed ^ 0x05EE_DB07 ^ ((me.index() as u64) << 32)),
         }
+    }
+
+    /// The bot as it would be after playing the first `actions` actions of
+    /// `record`: its memory is rebuilt from the views it would have been
+    /// shown at each of its turns.
+    pub fn resume(
+        difficulty: Difficulty,
+        me: Player,
+        seed: u64,
+        record: &GameRecord,
+        actions: usize,
+    ) -> Result<Bot, GameError> {
+        let mut bot = Bot::new(difficulty, me, seed);
+        let mut game = Game::from_layouts(record.rules, record.first, record.layouts.clone())?;
+        for action in record.actions.iter().take(actions) {
+            if game.phase() == Phase::Play && game.turn() == me {
+                bot.memory.observe(&game.view(Some(me)), me);
+            }
+            game.apply(*action)?;
+        }
+        Ok(bot)
     }
 
     pub fn difficulty(&self) -> Difficulty {
@@ -581,20 +606,23 @@ impl Bot {
         game.setup_ready(self.me)
     }
 
-    /// The move this bot would make from `view`, or `None` when it is not its turn.
+    /// The move this bot would make from `view`, or `None` when it is not its
+    /// turn. Views from the other side's turn are ignored: a bot only learns
+    /// from the views it decides on, so its memory can always be rebuilt.
     pub fn choose_move(&mut self, view: &PlayerView) -> Option<Move> {
-        self.memory.observe(view, self.me);
         if view.viewer != Some(self.me) || view.legal_moves.is_empty() {
             return None;
         }
+        self.memory.observe(view, self.me);
+        let mut rng = Rng::for_decision(self.seed, view.ply, self.me.index());
         let moves = &view.legal_moves;
         let blunder = self.difficulty.blunder_per_mille();
-        let choice = if blunder > 0 && self.rng.below(1000) < blunder {
-            self.random_move(moves)
+        let choice = if blunder > 0 && rng.below(1000) < blunder {
+            self.random_move(moves, &mut rng)
         } else {
             match self.difficulty {
-                Difficulty::Recruit => self.random_move(moves),
-                _ => self.searched_move(view, moves),
+                Difficulty::Recruit => self.random_move(moves, &mut rng),
+                _ => self.searched_move(view, moves, &mut rng),
             }
         };
         Some(choice)
@@ -607,22 +635,21 @@ impl Bot {
         game.play(self.me, mv)
     }
 
-    fn random_move(&mut self, moves: &[Move]) -> Move {
+    fn random_move(&self, moves: &[Move], rng: &mut Rng) -> Move {
         let forward = self.me.forward();
-        if self.rng.below(2) == 0 {
+        if rng.below(2) == 0 {
             let ahead: Vec<Move> = moves
                 .iter()
                 .copied()
                 .filter(|mv| (mv.to.row() as i16 - mv.from.row() as i16).signum() == forward as i16)
                 .collect();
             if !ahead.is_empty() {
-                return ahead[self.rng.below(ahead.len())];
+                return ahead[rng.below(ahead.len())];
             }
         }
-        moves[self.rng.below(moves.len())]
+        moves[rng.below(moves.len())]
     }
-
-    fn searched_move(&mut self, view: &PlayerView, moves: &[Move]) -> Move {
+    fn searched_move(&self, view: &PlayerView, moves: &[Move], rng: &mut Rng) -> Move {
         let samples = self.difficulty.samples();
         let depth = self.difficulty.depth();
         let mut totals = vec![0.0f32; moves.len()];
@@ -636,8 +663,8 @@ impl Bot {
             .collect();
 
         for _ in 0..samples {
-            let guess = self.memory.sample_world(view, self.me, &mut self.rng);
-            let seed = self.rng.next_u64();
+            let guess = self.memory.sample_world(view, self.me, rng);
+            let seed = rng.next_u64();
             let Some(world) = Game::from_view(view, |piece| guess[piece.id as usize], seed) else {
                 continue;
             };
@@ -659,7 +686,7 @@ impl Bot {
             }
         }
         if worlds == 0 {
-            return self.random_move(moves);
+            return self.random_move(moves, rng);
         }
 
         let mut best = (moves[0], -INF);
@@ -673,7 +700,7 @@ impl Bot {
             {
                 score -= 0.8;
             }
-            score += self.rng.below(1000) as f32 * 1e-4;
+            score += rng.below(1000) as f32 * 1e-4;
             if score > best.1 {
                 best = (*mv, score);
             }

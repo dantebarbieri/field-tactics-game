@@ -373,13 +373,18 @@ impl Game {
     pub fn from_record_until(record: &GameRecord, actions: usize) -> Result<Game, GameError> {
         let mut game = Game::from_layouts(record.rules, record.first, record.layouts.clone())?;
         for action in record.actions.iter().take(actions) {
-            match *action {
-                Action::Move { player, mv } => game.play(player, mv).map(|_| ())?,
-                Action::Resign { player } => game.resign(player)?,
-                Action::Timeout { player } => game.end_by_timeout(player)?,
-            }
+            game.apply(*action)?;
         }
         Ok(game)
+    }
+
+    /// Applies one recorded action.
+    pub fn apply(&mut self, action: Action) -> Result<(), GameError> {
+        match action {
+            Action::Move { player, mv } => self.play(player, mv).map(|_| ()),
+            Action::Resign { player } => self.resign(player),
+            Action::Timeout { player } => self.end_by_timeout(player),
+        }
     }
 
     /// The replayable record; `None` until both setups are locked in.

@@ -52,6 +52,19 @@ pub fn replay_view(record_json: &str, actions: u32) -> Result<String, JsError> {
     session::replay_view(record_json, actions as usize).map_err(js)
 }
 
+/// Like `replay_view`, but as `viewer` saw it: `"south"`, `"north"`,
+/// `"spectator"` or `"all"`.
+#[wasm_bindgen]
+pub fn replay_view_as(record_json: &str, actions: u32, viewer: &str) -> Result<String, JsError> {
+    session::replay_view_as(record_json, actions as usize, viewer).map_err(js)
+}
+
+/// One short label per action of a record, as a JSON array of strings.
+#[wasm_bindgen]
+pub fn replay_labels(record_json: &str) -> Result<String, JsError> {
+    session::replay_labels(record_json).map_err(js)
+}
+
 /// One game: setup, play and the record. `player` is `"south"` or `"north"`.
 #[wasm_bindgen]
 pub struct WasmGame {

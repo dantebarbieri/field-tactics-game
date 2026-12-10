@@ -194,7 +194,42 @@ to reconnect, exactly like a seat token.
 ### `GET /api/rooms/{code}`
 
 `200 RoomSummary`, or `404 room_not_found`. Codes are matched case-insensitively.
-Use it to check whether a saved room still exists before reconnecting.
+Use it to check whether a saved room still exists before reconnecting. A room
+whose game the server kept but could not restore after a restart answers
+`410 game_unrecoverable` ("This game couldn't be restored"); its code is never
+handed out again by that server run.
+
+### `GET /api/replays/{local_ref}` - replay of a finished game
+
+Only on a server that keeps games (`STATE_DIR` set). `local_ref` is the
+32-character id in `game_over.local_ref` (and `welcome.local_ref` once the game
+is over). `200` with the replay bundle (JSON, immutable, cacheable) for a
+finished game; `404 replay_not_found` for a game still in progress, an abandoned
+or unknown one, and on a server without storage, so a replay never shows a game
+being played. The bundle:
+
+```ts
+interface ReplayBundle {
+	replay_format: 1;
+	game: 'stratego';
+	variant: Variant;
+	rules_rev: number; // the engine's rules revision when the game was played
+	engine_build: string;
+	seed: string; // u64 as a decimal string
+	header: {
+		seats: { seat: Player; display_name: string | null; symbol: 'S' | 'N' }[];
+		config: { variant: Variant; rules: object; seed: string; timer_seconds: number | null; game_no: number };
+		room_code: string;
+		outcome: GameResult | null;
+	};
+	record: GameRecord; // the same record as `game_over.record`
+	/** Step 0 is the start position ("Start"); step n is after the n-th action. */
+	steps: { idx: number; actor_seat: Player | null; action: object | null; label: string; view_after: PlayerView }[];
+}
+```
+
+`view_after` is the post-game (fully revealed) view at that point. The site's
+`/replay` page plays a bundle or a bare `GameRecord` step by step.
 
 ### `GET /api/rooms/{code}/ws?token=...` - WebSocket
 
@@ -262,6 +297,8 @@ export type ServerMessage =
 			deadline: Deadline | null;
 			/** Only when the game is already over: the replayable record. */
 			record?: GameRecord; // has `variant`
+			/** Only when the game is over and the server keeps replays: `GET /api/replays/{local_ref}`. */
+			local_ref?: string;
 	  }
 	/** Room facts changed: seats, names, presence, spectator count, votes, phase. */
 	| { type: 'room'; room: RoomSummary }
@@ -275,7 +312,15 @@ export type ServerMessage =
 			deadline: Deadline | null;
 	  }
 	/** The game just ended. The view is the post-game one (every piece type shown). */
-	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult }
+	| {
+			type: 'game_over';
+			game: number;
+			view: PlayerView;
+			record: GameRecord;
+			result: GameResult;
+			/** When the server keeps replays: `GET /api/replays/{local_ref}`. */
+			local_ref?: string;
+	  }
 	| { type: 'error'; code: string; message: string }
 	| { type: 'pong' };
 ```
@@ -346,9 +391,21 @@ up to `limits.max_spectators` per room.
 `room_empty_secs`, when nothing but pings has happened for `room_idle_secs`, or
 when nobody ever connected to it within `room_unclaimed_secs` (a room created by
 REST whose creator never opened the socket). Connected clients then get `error
-room_expired` and close `4404`. Rooms live in
-server memory only: a server restart ends every game (clients see `1001` or a
-dropped socket, then `4404` on retry).
+room_expired` and close `4404`.
+
+**Restarts.** Without `STATE_DIR` rooms live in server memory only: a restart
+ends every game (clients see `1001` or a dropped socket, then `4404` on retry).
+With it, every accepted setup action, move, resignation and timeout is written
+to the server's game log before anyone is told about it (if the write fails the
+sender gets `error storage_failed` and nothing changes). On a restart the
+server closes sockets with `error server_updating` ("Server updating, back in
+about a minute") and close `1012`, then replays each unfinished game from its
+log and checks it reaches exactly the logged state. Clients reconnect with the
+same token as for any drop and get a `welcome` with the same view. Seats start
+disconnected, the room-empty clock (`room_empty_secs`) starts again, and the
+player on turn gets a full turn clock. A game whose log no longer replays is not
+guessed at: its room answers `410` / `error game_unrecoverable` (close `4410`).
+Rooms whose game had already ended are not brought back (their replay is kept).
 
 **Heartbeat.** The server sends WebSocket ping frames every
 `ping_interval_secs`; browsers answer them automatically. A peer that sends
@@ -454,10 +511,14 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `room_not_found` | WS, fatal | No such room (close `4404`). |
 | `room_expired` | WS, fatal | The room was removed while connected (close `4404`). |
 | `server_full` | WS, fatal | Connection limit reached (close `4503`). |
+| `server_updating` | WS, fatal | The server is restarting and will restore the game (close `1012`). |
+| `game_unrecoverable` | WS, fatal | The game was stored but could not be restored after a restart (close `4410`). |
+| `storage_failed` | WS | The action could not be written to the game log; it was not played. Try again. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
-| `room_not_found` | REST 404 | |
+| `room_not_found`, `replay_not_found` | REST 404 | |
+| `game_unrecoverable` | REST 410 | The stored game could not be restored. |
 | `room_full`, `spectators_full` | REST 409 | |
 | `server_full` | REST 503 | Room limit reached. |
 | `too_large` | REST 413 | Body over 16 KiB. |
@@ -469,15 +530,17 @@ An `error` frame never closes the socket by itself; only the cases marked
 | 1003 | binary frames are not supported | no (bug) |
 | 1008 | rate limit abuse | no |
 | 1009 | message too big | no (bug) |
+| 1012 | server updating (games are kept and come back) | yes, with backoff |
 | 1013 | the server could not keep up with this connection (its outgoing queue overflowed) | yes, with backoff |
 | 4400 | too many malformed messages | no (bug) |
 | 4401 | bad token | no: forget the saved room |
 | 4404 | room not found / expired | no: forget the saved room |
 | 4408 | idle timeout | yes |
 | 4409 | replaced by a newer connection with this token | no |
+| 4410 | game unrecoverable | no: forget the saved room |
 | 4503 | server at capacity | yes, after a pause |
 
-For ordinary drops (network loss, `1001`, `1006`, `4408`) reconnect with
+For ordinary drops (network loss, `1001`, `1006`, `1012`, `4408`) reconnect with
 exponential backoff (1 s, 2 s, 4 s ... up to 15 s) using the same token.
 
 ## Limits

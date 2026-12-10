@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { replayPageHref, stashReplay } from '#lib/replay/replay.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
 	import { paintFor } from '#lib/colours.ts';
 	import { colours } from '#lib/colours.svelte.ts';
@@ -35,7 +37,8 @@
 		rematchNote = null,
 		statusText = null,
 		banner,
-		stripExtra
+		stripExtra,
+		replayRef = null
 	}: {
 		session: PlaySession;
 		onexit: () => void;
@@ -50,7 +53,18 @@
 		banner?: Snippet;
 		/** Extra detail beside a player's name, such as a clock or whether they are connected. */
 		stripExtra?: Snippet<[Player]>;
+		/** The server's id for this finished game, when it kept a replay that can be shared. */
+		replayRef?: string | null;
 	} = $props();
+
+	/** Hands the finished game to the replay page: by its server id when there is one, else via this device. */
+	function openReplay() {
+		const record = session.record;
+		if (!record) return;
+		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north });
+		const href = replayRef ? replayPageHref(replayRef) : kept ? '/replay?from=device' : null;
+		if (href) void goto(href);
+	}
 
 	const view = $derived(session.view);
 	const game = $derived(view.variant);
@@ -570,6 +584,7 @@
 			: null}
 		{rematchLabel}
 		note={rematchNote}
+		onreplay={session.record ? openReplay : null}
 		{onexit}
 	/>
 {/if}

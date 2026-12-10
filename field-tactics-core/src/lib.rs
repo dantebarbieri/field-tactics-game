@@ -37,6 +37,15 @@ pub enum RulesStatus {
 
 pub const RULES_STATUS: RulesStatus = RulesStatus::Confirmed;
 
+/// The engine revision a stored game log was written by. Bump it whenever a
+/// change could make an old log replay differently (rules, move generation,
+/// combat, or the bots' choices from the same seed), so a server never
+/// resumes a game under different rules than it started with.
+///
+/// 1: the original engine. 2: bots draw from a fresh generator per decision
+/// and rebuild their memory from their own views.
+pub const RULES_REV: u32 = 2;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BuildInfo {
     pub name: &'static str,
