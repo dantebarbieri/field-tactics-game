@@ -1,0 +1,178 @@
+{
+  "format_version": 1,
+  "algo_version": "skillratings-0.29.3/adapter-1",
+  "pool": "stratego:1v1",
+  "engine_build": "20081928308dc924e8f7db45ecaa079e4721c342",
+  "rules_version": "2",
+  "fitting_games": 20000,
+  "held_out_games": 2000,
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "held_out_seed": 909,
+  "spec": {
+    "model": "glicko2",
+    "parameters": [
+      {
+        "id": "stratego-sergeant",
+        "kind": "bot"
+      },
+      {
+        "id": "stratego-commander",
+        "kind": "bot"
+      },
+      {
+        "id": "stratego-general",
+        "kind": "bot"
+      }
+    ],
+    "anchor": 1
+  },
+  "fit": {
+    "estimates": [
+      {
+        "id": "stratego-sergeant",
+        "kind": "bot",
+        "latent": 1243.7550365518516,
+        "standard_error": 4.607772167586471,
+        "interval_95": [
+          1234.7238031033821,
+          1252.786270000321
+        ],
+        "fixed_uncertainty": 30.0
+      },
+      {
+        "id": "stratego-commander",
+        "kind": "bot",
+        "latent": 1500.0,
+        "standard_error": 0.0,
+        "interval_95": [
+          1500.0,
+          1500.0
+        ],
+        "fixed_uncertainty": 30.0
+      },
+      {
+        "id": "stratego-general",
+        "kind": "bot",
+        "latent": 1634.6787595067065,
+        "standard_error": 4.088408294266469,
+        "interval_95": [
+          1626.6654792499442,
+          1642.6920397634688
+        ],
+        "fixed_uncertainty": 30.0
+      }
+    ],
+    "iterations": 6,
+    "penalized_log_likelihood": -9457.361540594255
+  },
+  "excluded_strategies": [],
+  "win_rates": [
+    {
+      "parameter_id": "stratego-sergeant",
+      "games": 13335,
+      "wins": 1877.0
+    },
+    {
+      "parameter_id": "stratego-commander",
+      "games": 13335,
+      "wins": 7530.0
+    },
+    {
+      "parameter_id": "stratego-general",
+      "games": 13330,
+      "wins": 10593.0
+    }
+  ],
+  "acceptance": {
+    "held_out_cells": [
+      {
+        "id": "stratego-sergeant:stratego-commander",
+        "games": 667,
+        "observed": 0.1679160419790105,
+        "predicted": 0.18617404260112075
+      },
+      {
+        "id": "stratego-sergeant:stratego-general",
+        "games": 667,
+        "observed": 0.08845577211394302,
+        "predicted": 0.09532032728883595
+      },
+      {
+        "id": "stratego-commander:stratego-general",
+        "games": 666,
+        "observed": 0.3303303303303303,
+        "predicted": 0.31533949973838477
+      }
+    ],
+    "held_out_log_loss": 0.4625318219441764,
+    "equal_strength_log_loss": 0.6931471805599453,
+    "probe": {
+      "parameter_id": "stratego-general",
+      "games": 400,
+      "final_display": 1644.1414241610933,
+      "fitted_display": 1634.6787595067065,
+      "final_rd": 68.44754639946098
+    },
+    "synthetic_recovery": [
+      {
+        "parameter_id": "stratego-sergeant",
+        "truth": 1243.7550365518516,
+        "fitted": 1242.6831580926212,
+        "standard_error": 4.5986252169711
+      },
+      {
+        "parameter_id": "stratego-commander",
+        "truth": 1500.0,
+        "fitted": 1500.0,
+        "standard_error": 0.0
+      },
+      {
+        "parameter_id": "stratego-general",
+        "truth": 1634.6787595067065,
+        "fitted": 1627.873565935487,
+        "standard_error": 4.059073059902574
+      }
+    ],
+    "golden_games": 500,
+    "golden_sha256": "84d37f47f8e75ca3046c8e081f633e254af20e6b0f15b6fb55765d493b7de832",
+    "repeated_golden_sha256": "84d37f47f8e75ca3046c8e081f633e254af20e6b0f15b6fb55765d493b7de832",
+    "seed_spreads": [
+      {
+        "parameter_id": "stratego-sergeant",
+        "estimates": [
+          1245.5904288978857,
+          1236.5430833676041,
+          1243.786406719547,
+          1254.6387727843507,
+          1237.9032551787511
+        ]
+      },
+      {
+        "parameter_id": "stratego-commander",
+        "estimates": [
+          1500.0,
+          1500.0,
+          1500.0,
+          1500.0,
+          1500.0
+        ]
+      },
+      {
+        "parameter_id": "stratego-general",
+        "estimates": [
+          1619.7569735453537,
+          1633.6653706374975,
+          1638.312562323311,
+          1641.4372709341133,
+          1640.6145234975197
+        ]
+      }
+    ]
+  }
+}

@@ -23,6 +23,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 zstd = "0.14.5"
 sha2 = "0.11.3"
 game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "6194a7ba1f4d4a6a951710d1d68f4920ecfd5de4" }
+game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "6194a7ba1f4d4a6a951710d1d68f4920ecfd5de4" }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]

@@ -261,6 +261,15 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
      The accounts queue does not assign bots yet; a queue room with a bot
      seat would seat the engine bot, but accounts only offers rated bot
      games through private rooms (`rated: true`).
+  7. Import the bots' fixed ratings after the bot sync:
+     `accounts-admin calibration import calibration/stratego-1v1.json` and
+     `accounts-admin calibration import calibration/fieldtactics-1v1.json`.
+     The accounts service must be configured with
+     `ACCOUNTS_ENGINE_BUILD_STRATEGO` and `ACCOUNTS_RULES_VERSION_STRATEGO`
+     equal to the files' `engine_build` and `rules_version`, or it refuses
+     the import. Until a bot is calibrated, rated games against it are
+     unrated. See `calibration/README.md` for what the files hold and when
+     to recalibrate.
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are
   withheld until it is back; creating or joining rooms needs a fresh token

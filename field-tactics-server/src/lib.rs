@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod admin;
 pub mod bots;
+pub mod calibrate;
 pub mod config;
 pub mod http;
 pub mod ledger;
