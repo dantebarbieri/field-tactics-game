@@ -2,7 +2,7 @@
   "format_version": 1,
   "algo_version": "skillratings-0.29.3/adapter-1",
   "pool": "stratego:1v1",
-  "engine_build": "20081928308dc924e8f7db45ecaa079e4721c342",
+  "engine_build": "9e5494ffd77ca412b4c2ccceaf5090706a92e39c",
   "rules_version": "2",
   "fitting_games": 20000,
   "held_out_games": 2000,
