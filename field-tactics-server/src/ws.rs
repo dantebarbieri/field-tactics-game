@@ -156,6 +156,26 @@ async fn run_socket(
             .await;
             return;
         }
+        Err(AttachFailure::Unrecoverable) => {
+            refuse(
+                &mut socket,
+                Some(("game_unrecoverable", crate::state::UNRECOVERABLE_MESSAGE)),
+                4410,
+                "game unrecoverable",
+            )
+            .await;
+            return;
+        }
+        Err(AttachFailure::ShuttingDown) if state.has_store() => {
+            refuse(
+                &mut socket,
+                Some(("server_updating", crate::state::UPDATING_MESSAGE)),
+                1012,
+                "server updating",
+            )
+            .await;
+            return;
+        }
         Err(AttachFailure::ShuttingDown) => {
             refuse(&mut socket, None, 1001, "server shutting down").await;
             return;

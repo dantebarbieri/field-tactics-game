@@ -100,6 +100,10 @@ pub enum ServerMessage<'a> {
         deadline: Option<Deadline>,
         #[serde(skip_serializing_if = "Option::is_none")]
         record: Option<&'a AnyRecord>,
+        /// The finished game's replay id (`GET /api/replays/{local_ref}`), when
+        /// the server keeps replays.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_ref: Option<&'a str>,
     },
     Room {
         room: &'a RoomSummary,
@@ -115,6 +119,8 @@ pub enum ServerMessage<'a> {
         view: &'a AnyView,
         record: &'a AnyRecord,
         result: &'a GameResult,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_ref: Option<&'a str>,
     },
     Error {
         code: &'a str,

@@ -134,6 +134,80 @@ impl AnyRecord {
             AnyRecord::Stratego(_) => Variant::Stratego,
         }
     }
+
+    pub fn action_count(&self) -> usize {
+        match self {
+            AnyRecord::Ds(record) => record.actions.len(),
+            AnyRecord::Stratego(record) => record.actions.len(),
+        }
+    }
+
+    /// The fully revealed view before the first action and after each one:
+    /// `action_count() + 1` frames. Replays of finished games only.
+    pub fn replay_frames(&self) -> Result<Vec<AnyView>, GameError> {
+        Ok(match self {
+            AnyRecord::Ds(record) => {
+                let mut game = DsGame::from_record_until(record, 0)?;
+                let mut frames = vec![AnyView::Ds(game.view_revealed())];
+                for action in &record.actions {
+                    game.apply(*action)?;
+                    frames.push(AnyView::Ds(game.view_revealed()));
+                }
+                frames
+            }
+            AnyRecord::Stratego(record) => {
+                let mut game = StGame::from_record_until(record, 0)?;
+                let mut frames = vec![AnyView::Stratego(game.view_revealed())];
+                for action in &record.actions {
+                    game.apply(*action)?;
+                    frames.push(AnyView::Stratego(game.view_revealed()));
+                }
+                frames
+            }
+        })
+    }
+
+    /// A short human-readable description of each action, in order.
+    pub fn action_labels(&self) -> Vec<String> {
+        fn label(player: Player, what: String) -> String {
+            let name = match player {
+                Player::South => "South",
+                Player::North => "North",
+            };
+            format!("{name} {what}")
+        }
+        fn cells(from: (u8, u8), to: (u8, u8)) -> String {
+            format!("moves {},{} → {},{}", from.0, from.1, to.0, to.1)
+        }
+        match self {
+            AnyRecord::Ds(record) => record
+                .actions
+                .iter()
+                .map(|action| match *action {
+                    ds::Action::Move { player, mv } => label(
+                        player,
+                        cells((mv.from.row(), mv.from.col()), (mv.to.row(), mv.to.col())),
+                    ),
+                    ds::Action::Resign { player } => label(player, "resigns".into()),
+                    ds::Action::Timeout { player } => label(player, "runs out of time".into()),
+                })
+                .collect(),
+            AnyRecord::Stratego(record) => record
+                .actions
+                .iter()
+                .map(|action| match *action {
+                    stratego::Action::Move { player, mv } => label(
+                        player,
+                        cells((mv.from.row(), mv.from.col()), (mv.to.row(), mv.to.col())),
+                    ),
+                    stratego::Action::Resign { player } => label(player, "resigns".into()),
+                    stratego::Action::Timeout { player } => {
+                        label(player, "runs out of time".into())
+                    }
+                })
+                .collect(),
+        }
+    }
 }
 
 impl AnyRules {
@@ -272,6 +346,17 @@ impl AnyGame {
             AnyGame::Ds(game) => game.record().map(AnyRecord::Ds),
             AnyGame::Stratego(game) => game.record().map(AnyRecord::Stratego),
         }
+    }
+
+    /// A fingerprint of the complete state, hidden parts and RNG included:
+    /// FNV-1a over the debug form. Two games that hash alike are, for every
+    /// practical purpose, the same game. It is for detecting a damaged log or
+    /// an engine that replays differently, not for security.
+    pub fn state_hash(&self) -> u64 {
+        let text = format!("{self:?}");
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
     }
 
     /// Plays a move given as row/column pairs, whichever board it is for.

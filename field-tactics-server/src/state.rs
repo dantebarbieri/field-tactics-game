@@ -1,7 +1,7 @@
 //! The room registry shared by every request and socket, plus the janitor
 //! task that runs deadlines and expires idle rooms.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -18,7 +18,8 @@ use crate::protocol::{
     ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, RoomSummary,
     SpectateResponse,
 };
-use crate::room::{Conn, Refusal, Room, RoomError, Who};
+use crate::room::{Conn, Refusal, Restored, Room, RoomError, Who};
+use crate::store::{self, Status, Store, StoreError};
 use crate::util;
 
 type RoomHandle = Arc<Mutex<Room>>;
@@ -34,11 +35,22 @@ pub enum AttachFailure {
     NotFound,
     BadToken,
     ShuttingDown,
+    /// The room's game was stored but could not be replayed after a restart.
+    Unrecoverable,
 }
+
+/// What players of a game that could not be restored are told.
+pub const UNRECOVERABLE_MESSAGE: &str = "This game couldn't be restored";
+
+/// The frame sent to every socket when the server stops for an update.
+pub const UPDATING_MESSAGE: &str = "Server updating, back in about a minute";
 
 pub struct AppState {
     pub config: Arc<Config>,
     rooms: RwLock<HashMap<String, RoomHandle>>,
+    /// Room codes whose stored game could not be replayed at startup.
+    lost: RwLock<HashSet<String>>,
+    store: Option<Arc<Store>>,
     connections: AtomicUsize,
     next_conn_id: AtomicU64,
     shutting_down: AtomicBool,
@@ -56,14 +68,114 @@ impl Drop for ConnGuard {
 }
 
 impl AppState {
+    /// Panics when the store in `config.state_dir` cannot be opened.
     pub fn new(config: &Config) -> Arc<AppState> {
-        Arc::new(AppState {
+        AppState::try_new(config).expect("the game store opens")
+    }
+
+    /// The shared state; with `config.state_dir`, opens the store and brings
+    /// back every game the last run left unfinished.
+    pub fn try_new(config: &Config) -> Result<Arc<AppState>, StoreError> {
+        let store = match &config.state_dir {
+            Some(dir) => Some(Arc::new(Store::open(dir)?)),
+            None => None,
+        };
+        AppState::with_store(config, store)
+    }
+
+    /// Like [`AppState::try_new`] with an already open store.
+    pub fn with_store(
+        config: &Config,
+        store: Option<Arc<Store>>,
+    ) -> Result<Arc<AppState>, StoreError> {
+        let state = AppState {
             config: Arc::new(config.clone()),
             rooms: RwLock::new(HashMap::new()),
+            lost: RwLock::new(HashSet::new()),
+            store,
             connections: AtomicUsize::new(0),
             next_conn_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+        };
+        state.restore()?;
+        Ok(Arc::new(state))
+    }
+
+    /// Replays every stored active game. One that fails is marked
+    /// unrecoverable and its code remembered so its players are told.
+    fn restore(&self) -> Result<(), StoreError> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let mut rooms = self.write_rooms();
+        let mut lost = self.lost.write().unwrap_or_else(PoisonError::into_inner);
+        let (mut resumed, mut finished, mut failed) = (0, 0, 0);
+        // Newest first: if a code was reused, the newest game keeps it.
+        for active in store.active_games()? {
+            let code = active.room_code.clone();
+            if rooms.contains_key(&code) || lost.contains(&code) {
+                store.set_status(&active.local_ref, Status::Closed)?;
+                continue;
+            }
+            let outcome = active
+                .row
+                .and_then(|row| active.actions.map(|actions| (row, actions)))
+                .and_then(|(row, actions)| {
+                    Room::restore(row, &actions, self.config.clone(), store.clone(), now)
+                        .map_err(|e| e.0)
+                });
+            match outcome {
+                Ok(Restored::Room(room)) => {
+                    resumed += 1;
+                    rooms.insert(code, Arc::new(Mutex::new(*room)));
+                }
+                Ok(Restored::Finished) => finished += 1,
+                Err(why) => {
+                    failed += 1;
+                    tracing::error!(room = %code, local_ref = %active.local_ref, %why, "game could not be restored");
+                    store.set_status(&active.local_ref, Status::Unrecoverable)?;
+                    lost.insert(code);
+                }
+            }
+        }
+        if resumed + finished + failed > 0 {
+            tracing::info!(resumed, finished, failed, "stored games restored");
+        }
+        Ok(())
+    }
+
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// The replay bundle (JSON) of a finished game, if there is one.
+    pub fn replay(&self, local_ref: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match &self.store {
+            Some(store) if store::is_local_ref(local_ref) => store.replay(local_ref),
+            _ => Ok(None),
+        }
+    }
+
+    fn is_lost(&self, code: &str) -> bool {
+        util::normalize_code(code).is_some_and(|code| {
+            self.lost
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&code)
         })
+    }
+
+    #[doc(hidden)]
+    pub fn room_state_hash(&self, code: &str) -> Option<u64> {
+        let handle = self.find_room(code).ok()?;
+        Some(lock(&handle).state_hash())
+    }
+
+    #[doc(hidden)]
+    pub fn room_local_ref(&self, code: &str) -> Option<String> {
+        let handle = self.find_room(code).ok()?;
+        lock(&handle).local_ref().map(str::to_string)
     }
 
     /// Starts the background task that ticks deadlines and expires rooms. It
@@ -134,9 +246,17 @@ impl AppState {
     }
 
     fn find_room(&self, code: &str) -> Result<RoomHandle, ApiError> {
-        util::normalize_code(code)
-            .and_then(|code| self.read_rooms().get(&code).cloned())
-            .ok_or_else(room_not_found)
+        let found =
+            util::normalize_code(code).and_then(|code| self.read_rooms().get(&code).cloned());
+        match found {
+            Some(handle) => Ok(handle),
+            None if self.is_lost(code) => Err(ApiError::new(
+                StatusCode::GONE,
+                "game_unrecoverable",
+                UNRECOVERABLE_MESSAGE,
+            )),
+            None => Err(room_not_found()),
+        }
     }
 
     pub fn create_room(&self, req: CreateRoomRequest) -> Result<CreateRoomResponse, ApiError> {
@@ -185,9 +305,10 @@ impl AppState {
             ));
         }
         let mut rng = rand::rng();
+        let lost = self.lost.read().unwrap_or_else(PoisonError::into_inner);
         let code = (0..50)
             .map(|_| util::generate_code(&mut rng))
-            .find(|code| !rooms.contains_key(code))
+            .find(|code| !rooms.contains_key(code) && !lost.contains(code))
             .ok_or_else(|| {
                 ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -201,6 +322,7 @@ impl AppState {
             rules,
             req.timer_seconds,
             now,
+            self.store.clone(),
         );
         let token = room.seat_creator(seat, &req.name, now);
         let summary = room.summary(now);
@@ -253,7 +375,13 @@ impl AppState {
         if self.is_shutting_down() {
             return Err(AttachFailure::ShuttingDown);
         }
-        let handle = self.find_room(code).map_err(|_| AttachFailure::NotFound)?;
+        let handle = self.find_room(code).map_err(|e| {
+            if e.code == "game_unrecoverable" {
+                AttachFailure::Unrecoverable
+            } else {
+                AttachFailure::NotFound
+            }
+        })?;
         let mut room = lock(&handle);
         room.attach(token, conn, Instant::now())
             .ok_or(AttachFailure::BadToken)
@@ -266,9 +394,9 @@ impl AppState {
     }
 
     pub fn handle(&self, code: &str, who: Who, msg: ClientMessage) -> Result<(), RoomError> {
-        let handle = self.find_room(code).map_err(|_| RoomError {
-            code: "room_not_found".to_string(),
-            message: "this room no longer exists".to_string(),
+        let handle = self.find_room(code).map_err(|e| RoomError {
+            code: e.code.to_string(),
+            message: e.message,
         })?;
         lock(&handle).handle(who, msg, Instant::now())
     }
@@ -290,12 +418,24 @@ impl AppState {
         }
     }
 
-    /// Stops new connections and asks every open socket to close (1001).
+    /// Stops new connections and asks every open socket to close. With a
+    /// store the games come back after the restart, so clients are told the
+    /// server is updating (1012, service restart) and should reconnect;
+    /// without one it is a plain goodbye (1001).
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         let snapshot: Vec<RoomHandle> = self.read_rooms().values().cloned().collect();
         for handle in snapshot {
-            lock(&handle).close_all(None, 1001, "server shutting down");
+            let mut room = lock(&handle);
+            if self.store.is_some() {
+                room.close_all(
+                    Some(("server_updating", UPDATING_MESSAGE)),
+                    1012,
+                    "server updating",
+                );
+            } else {
+                room.close_all(None, 1001, "server shutting down");
+            }
         }
     }
 
@@ -310,7 +450,7 @@ impl AppState {
 
 /// The rules for a new room. Absent or null means the variant's defaults;
 /// fields the variant does not know are ignored, missing ones take defaults.
-fn parse_rules(variant: Variant, value: Option<Value>) -> Result<AnyRules, ApiError> {
+pub(crate) fn parse_rules(variant: Variant, value: Option<Value>) -> Result<AnyRules, ApiError> {
     let bad =
         |e: serde_json::Error| ApiError::bad_request("bad_rules", format!("invalid rules: {e}"));
     let (rules, idle_plies_draw) = match (variant, value) {

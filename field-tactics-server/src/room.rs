@@ -10,7 +10,11 @@
 //! for outgoing data, and it does so through `view_for` (the core's redacted
 //! view) and `record_if_over`. Nothing here may use the revealed view. Both
 //! variants go through the same two functions, so one redaction path covers
-//! both.
+//! both. The replay bundle, which does show every piece, is built only from
+//! `record_if_over`, so only once the game has ended.
+//!
+//! Durability: with a store, every accepted game action is applied to a copy
+//! of the game, committed to the store, and only then kept and broadcast.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,7 +31,8 @@ use crate::protocol::{
     AbandonInfo, ClientMessage, Deadline, RawCell, Role, RoomKey, RoomPhase, RoomSummary,
     ServerMessage, SetupAction, error_frame,
 };
-use crate::util;
+use crate::store::{GameConfig, GameOp, GameRow, LoggedAction, Status, Store, StoredSeat};
+use crate::{replay, store, util};
 
 /// What a room asks a socket task to do.
 #[derive(Debug)]
@@ -115,7 +120,8 @@ pub enum Refusal {
 #[derive(Debug)]
 struct Member {
     id: u64,
-    token: String,
+    /// SHA-256 of the bearer token; the token itself is never kept.
+    token_hash: String,
     name: String,
     conn: Option<Conn>,
     absent_since: Instant,
@@ -179,10 +185,54 @@ fn raw_cell(raw: RawCell) -> (u8, u8) {
     (coord(raw.row), coord(raw.col))
 }
 
+fn setup_op(
+    action: SetupAction,
+    kind: Option<String>,
+    row: Option<i64>,
+    col: Option<i64>,
+) -> Result<GameOp, RoomError> {
+    Ok(match action {
+        SetupAction::Place => {
+            let kind = kind.ok_or_else(|| RoomError::bad_input("place needs a kind"))?;
+            let (row, col) = optional_cell(row, col)?;
+            GameOp::Place { kind, row, col }
+        }
+        SetupAction::Remove => {
+            let (row, col) = optional_cell(row, col)?;
+            GameOp::Remove { row, col }
+        }
+        SetupAction::Clear => GameOp::Clear,
+        SetupAction::RandomFill => GameOp::RandomFill,
+        SetupAction::Ready => GameOp::Ready,
+        SetupAction::Unready => GameOp::Unready,
+    })
+}
+
+/// Where this room's games are logged, when the server has a store.
+struct Persist {
+    store: Arc<Store>,
+    local_ref: String,
+    next_idx: u32,
+}
+
+/// Why a stored game could not be brought back.
+#[derive(Debug)]
+pub struct RestoreError(pub String);
+
+/// What restoring a stored game produced.
+pub enum Restored {
+    /// The game is live again.
+    Room(Box<Room>),
+    /// The log already ends the game; its replay is now stored.
+    Finished,
+}
+
 pub struct Room {
     code: String,
     cfg: Arc<Config>,
     game: AnyGame,
+    seed: u64,
+    persist: Option<Persist>,
     timer_seconds: Option<u32>,
     seats: PerPlayer<Option<Member>>,
     spectators: Vec<Member>,
@@ -206,12 +256,19 @@ impl Room {
         rules: AnyRules,
         timer_seconds: Option<u32>,
         now: Instant,
+        store: Option<Arc<Store>>,
     ) -> Room {
         let seed = rand::rng().random::<u64>();
         let mut room = Room {
             code,
             cfg,
             game: new_game(rules, seed),
+            seed,
+            persist: store.map(|store| Persist {
+                store,
+                local_ref: store::new_local_ref(),
+                next_idx: 0,
+            }),
             timer_seconds,
             seats: PerPlayer {
                 south: None,
@@ -240,6 +297,210 @@ impl Room {
 
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// The store reference of the current game, when it is logged.
+    pub fn local_ref(&self) -> Option<&str> {
+        self.persist.as_ref().map(|p| p.local_ref.as_str())
+    }
+
+    #[doc(hidden)]
+    pub fn state_hash(&self) -> u64 {
+        self.game.state_hash()
+    }
+
+    fn game_config(&self) -> GameConfig {
+        GameConfig {
+            variant: self.game.variant(),
+            rules: serde_json::to_value(self.game.rules()).unwrap_or(Value::Null),
+            seed: self.seed,
+            timer_seconds: self.timer_seconds,
+            game_no: self.games,
+        }
+    }
+
+    /// Writes the current game's row (seats and config) to the store.
+    fn save_game(&self) {
+        let Some(persist) = &self.persist else { return };
+        let seat = |m: &Option<Member>| {
+            m.as_ref().map(|m| StoredSeat {
+                name: m.name.clone(),
+                token_hash: m.token_hash.clone(),
+            })
+        };
+        let row = GameRow {
+            local_ref: persist.local_ref.clone(),
+            room_code: self.code.clone(),
+            seats: PerPlayer {
+                south: seat(&self.seats.south),
+                north: seat(&self.seats.north),
+            },
+            config: self.game_config(),
+            rules_rev: field_tactics_core::RULES_REV,
+            engine_build: store::ENGINE_BUILD.to_string(),
+        };
+        if let Err(error) = persist.store.save_game(&row) {
+            tracing::error!(room = %self.code, %error, "could not save the room");
+        }
+    }
+
+    /// Rebuilds a stored game by replaying its log. Every seat comes back
+    /// disconnected, and every timer starts afresh from `now`.
+    pub fn restore(
+        row: GameRow,
+        actions: &[LoggedAction],
+        cfg: Arc<Config>,
+        store: Arc<Store>,
+        now: Instant,
+    ) -> Result<Restored, RestoreError> {
+        let fail = |why: String| Err(RestoreError(why));
+        if row.rules_rev != field_tactics_core::RULES_REV {
+            return fail(format!(
+                "rules_rev {} but this engine is {}",
+                row.rules_rev,
+                field_tactics_core::RULES_REV
+            ));
+        }
+        let rules = crate::state::parse_rules(row.config.variant, Some(row.config.rules.clone()))
+            .map_err(|e| RestoreError(format!("rules: {}", e.message)))?;
+        let mut game = new_game(rules, row.config.seed);
+        for (i, action) in actions.iter().enumerate() {
+            if usize::try_from(action.idx).ok() != Some(i) {
+                return fail(format!("action {i} is numbered {}", action.idx));
+            }
+            if let Err(error) = action.op.apply(&mut game, action.actor) {
+                return fail(format!("action {i} was refused on replay: {error}"));
+            }
+            let hash = game.state_hash();
+            if hash != action.state_hash {
+                return fail(format!(
+                    "state after action {i} is {} but {} was logged",
+                    store::hash_hex(hash),
+                    store::hash_hex(action.state_hash)
+                ));
+            }
+        }
+        let mut room = Room::new(
+            row.room_code.clone(),
+            cfg,
+            rules,
+            row.config.timer_seconds,
+            now,
+            Some(store.clone()),
+        );
+        room.game = game;
+        room.seed = row.config.seed;
+        room.games = row.config.game_no;
+        room.persist = Some(Persist {
+            store,
+            local_ref: row.local_ref.clone(),
+            next_idx: u32::try_from(actions.len()).unwrap_or(u32::MAX),
+        });
+        for player in Player::BOTH {
+            room.seats[player] = row.seats[player].as_ref().map(|seat| {
+                let id = room.next_id();
+                Member {
+                    id,
+                    token_hash: seat.token_hash.clone(),
+                    name: seat.name.clone(),
+                    conn: None,
+                    absent_since: now,
+                }
+            });
+        }
+        // Nobody can be connected yet; the room waits the usual empty-room
+        // time for them before it closes.
+        room.ever_connected = true;
+        if room.game.phase() == Phase::Over {
+            room.write_replay_now();
+            return Ok(Restored::Finished);
+        }
+        if room.game.phase() == Phase::Play {
+            room.turn_deadline = room
+                .timer_seconds
+                .map(|secs| (room.game.turn(), now + room.cfg.timer_unit * secs));
+        }
+        room.last_key = Some(room.summary(now).key());
+        Ok(Restored::Room(Box::new(room)))
+    }
+
+    /// The replay bundle of the current game, when it is over.
+    fn replay_bundle(&self) -> Option<Vec<u8>> {
+        let record = record_if_over(&self.game)?;
+        let names = PerPlayer {
+            south: self.seats.south.as_ref().map(|m| m.name.clone()),
+            north: self.seats.north.as_ref().map(|m| m.name.clone()),
+        };
+        match replay::bundle(
+            &record,
+            &names,
+            &self.game_config(),
+            &self.code,
+            self.game.result(),
+        ) {
+            Ok(bundle) => Some(bundle),
+            Err(error) => {
+                tracing::error!(room = %self.code, %error, "could not build the replay");
+                None
+            }
+        }
+    }
+
+    /// Stores the replay of a game that ended without a new action to log it
+    /// with (it was already over when restored).
+    fn write_replay_now(&self) {
+        let Some(persist) = &self.persist else { return };
+        let result = match self.replay_bundle() {
+            Some(bundle) => persist.store.finish(&persist.local_ref, &bundle),
+            None => persist
+                .store
+                .set_status(&persist.local_ref, Status::Finished),
+        };
+        if let Err(error) = result {
+            tracing::error!(room = %self.code, %error, "could not store the replay");
+        }
+    }
+
+    /// Plays one game action for `seat`. With a store it is tried on a copy
+    /// first and kept only once the log has it.
+    fn play_op(
+        &mut self,
+        seat: Player,
+        op: GameOp,
+        now: Instant,
+    ) -> Result<Option<AnyReport>, RoomError> {
+        let before = self.game.phase();
+        if self.persist.is_none() {
+            let report = op.apply(&mut self.game, seat)?;
+            self.last_activity = now;
+            return Ok(report);
+        }
+        let mut next = self.game.clone();
+        let report = op.apply(&mut next, seat)?;
+        let previous = std::mem::replace(&mut self.game, next);
+        let ended = before != Phase::Over && self.game.phase() == Phase::Over;
+        let bundle = if ended { self.replay_bundle() } else { None };
+        let persist = self.persist.as_mut().expect("checked above");
+        let logged = LoggedAction {
+            idx: persist.next_idx,
+            actor: seat,
+            op,
+            state_hash: self.game.state_hash(),
+        };
+        if let Err(error) = persist
+            .store
+            .append(&persist.local_ref, &logged, bundle.as_deref())
+        {
+            tracing::error!(room = %self.code, %error, "could not log an action");
+            self.game = previous;
+            return Err(RoomError::new(
+                "storage_failed",
+                "the server could not save that action; try again",
+            ));
+        }
+        persist.next_idx += 1;
+        self.last_activity = now;
+        Ok(report)
     }
 
     fn phase(&self) -> RoomPhase {
@@ -296,21 +557,24 @@ impl Room {
         id
     }
 
-    fn new_member(&mut self, name: &str, fallback: &str, now: Instant) -> Member {
-        Member {
+    /// A new participant and the bearer token that identifies them.
+    fn new_member(&mut self, name: &str, fallback: &str, now: Instant) -> (Member, String) {
+        let token = util::generate_token();
+        let member = Member {
             id: self.next_id(),
-            token: util::generate_token(),
+            token_hash: util::hash_token(&token),
             name: util::sanitize_name(name, self.cfg.max_name_chars, fallback),
             conn: None,
             absent_since: now,
-        }
+        };
+        (member, token)
     }
 
     /// Seats the creator. Used once, right after `new`.
     pub fn seat_creator(&mut self, seat: Player, name: &str, now: Instant) -> String {
-        let member = self.new_member(name, "Player", now);
-        let token = member.token.clone();
+        let (member, token) = self.new_member(name, "Player", now);
         self.seats[seat] = Some(member);
+        self.save_game();
         self.finish_op(now, None);
         token
     }
@@ -327,9 +591,9 @@ impl Room {
         } else {
             return Err(Refusal::RoomFull);
         };
-        let member = self.new_member(name, "Player", now);
-        let token = member.token.clone();
+        let (member, token) = self.new_member(name, "Player", now);
         self.seats[seat] = Some(member);
+        self.save_game();
         self.last_activity = now;
         self.finish_op(now, None);
         Ok((seat, token))
@@ -342,24 +606,25 @@ impl Room {
         if self.spectators.len() >= self.cfg.max_spectators {
             return Err(Refusal::SpectatorsFull);
         }
-        let member = self.new_member(name, "Spectator", now);
-        let token = member.token.clone();
+        let (member, token) = self.new_member(name, "Spectator", now);
         self.spectators.push(member);
         Ok(token)
     }
 
     fn find(&self, token: &str) -> Option<Who> {
+        let token = util::hash_token(token);
+        let token = token.as_str();
         let seat = Player::BOTH.into_iter().find(|p| {
             self.seats[*p]
                 .as_ref()
-                .is_some_and(|m| util::tokens_match(&m.token, token))
+                .is_some_and(|m| util::tokens_match(&m.token_hash, token))
         });
         if let Some(player) = seat {
             return Some(Who::Seat(player));
         }
         self.spectators
             .iter()
-            .find(|m| util::tokens_match(&m.token, token))
+            .find(|m| util::tokens_match(&m.token_hash, token))
             .map(|m| Who::Spectator(m.id))
     }
 
@@ -433,58 +698,28 @@ impl Room {
             }
         };
         let before = self.game.phase();
-        match msg {
-            ClientMessage::Ping => Ok(()),
+        let op = match msg {
+            ClientMessage::Ping => return Ok(()),
+            ClientMessage::Rematch { vote } => {
+                return self.rematch_vote(seat, vote.unwrap_or(true), now);
+            }
             ClientMessage::Setup {
                 action,
                 kind,
                 row,
                 col,
-            } => {
-                self.setup(seat, action, kind, row, col)?;
-                self.last_activity = now;
-                self.after_action(before, now, None);
-                Ok(())
-            }
+            } => setup_op(action, kind, row, col)?,
             ClientMessage::Move { from, to } => {
-                let report = self.game.play_cells(seat, raw_cell(from), raw_cell(to))?;
-                self.last_activity = now;
-                self.after_action(before, now, Some(report));
-                Ok(())
+                let (from, to) = (raw_cell(from), raw_cell(to));
+                GameOp::Move {
+                    from: [from.0, from.1],
+                    to: [to.0, to.1],
+                }
             }
-            ClientMessage::Resign => {
-                self.game.resign(seat)?;
-                self.last_activity = now;
-                self.after_action(before, now, None);
-                Ok(())
-            }
-            ClientMessage::Rematch { vote } => self.rematch_vote(seat, vote.unwrap_or(true), now),
-        }
-    }
-
-    fn setup(
-        &mut self,
-        seat: Player,
-        action: SetupAction,
-        kind: Option<String>,
-        row: Option<i64>,
-        col: Option<i64>,
-    ) -> Result<(), RoomError> {
-        match action {
-            SetupAction::Place => {
-                let kind = kind.ok_or_else(|| RoomError::bad_input("place needs a kind"))?;
-                let (row, col) = optional_cell(row, col)?;
-                self.game.setup_place(seat, &kind, row, col)?;
-            }
-            SetupAction::Remove => {
-                let (row, col) = optional_cell(row, col)?;
-                self.game.setup_remove(seat, row, col)?;
-            }
-            SetupAction::Clear => self.game.setup_clear(seat)?,
-            SetupAction::RandomFill => self.game.setup_random_fill(seat)?,
-            SetupAction::Ready => self.game.setup_ready(seat)?,
-            SetupAction::Unready => self.game.setup_unready(seat)?,
-        }
+            ClientMessage::Resign => GameOp::Resign,
+        };
+        let report = self.play_op(seat, op, now)?;
+        self.after_action(before, now, report);
         Ok(())
     }
 
@@ -495,8 +730,14 @@ impl Room {
         self.rematch[seat] = vote;
         self.last_activity = now;
         if self.rematch.south && self.rematch.north {
-            self.game = self.game.rematch(rand::rng().random::<u64>());
+            self.seed = rand::rng().random::<u64>();
+            self.game = self.game.rematch(self.seed);
             self.games += 1;
+            if let Some(persist) = &mut self.persist {
+                persist.local_ref = store::new_local_ref();
+                persist.next_idx = 0;
+            }
+            self.save_game();
             self.rematch = PerPlayer::default();
             self.turn_deadline = None;
             self.abandon = None;
@@ -546,9 +787,8 @@ impl Room {
         };
         let Some((player, why)) = loser else { return };
         let before = self.game.phase();
-        if self.game.end_by_timeout(player).is_ok() {
+        if self.play_op(player, GameOp::Timeout, now).is_ok() {
             tracing::info!(room = %self.code, loser = ?player, why, "forfeit");
-            self.last_activity = now;
             self.after_action(before, now, None);
         }
     }
@@ -572,6 +812,12 @@ impl Room {
             .is_some_and(|t| age(t) >= self.cfg.room_empty);
         if unclaimed || idle || empty {
             tracing::info!(room = %self.code, unclaimed, idle, empty, "room expired");
+            if self.game.phase() != Phase::Over
+                && let Some(persist) = &self.persist
+                && let Err(error) = persist.store.set_status(&persist.local_ref, Status::Closed)
+            {
+                tracing::error!(room = %self.code, %error, "could not close the stored game");
+            }
             self.close_all(
                 Some(("room_expired", "this room has closed")),
                 4404,
@@ -664,6 +910,7 @@ impl Room {
             room: &summary,
             view: &view,
             deadline: self.deadline(now),
+            local_ref: record.as_ref().and(self.local_ref()),
             record: record.as_ref(),
         }
         .to_json()
@@ -684,6 +931,7 @@ impl Room {
             None
         };
         let result = self.game.result();
+        let local_ref = self.persist.as_ref().map(|p| p.local_ref.clone());
         let game = &self.game;
         for (who, member) in members(&mut self.seats, &mut self.spectators) {
             if member.conn.is_none() {
@@ -705,6 +953,7 @@ impl Room {
                     view: &view,
                     record,
                     result,
+                    local_ref: local_ref.as_deref(),
                 }
                 .to_json()
                 .into();
@@ -786,7 +1035,7 @@ mod tests {
 
     fn fixture_for(rules: AnyRules, cfg: Config, timer: Option<u32>) -> Fixture {
         let t0 = Instant::now();
-        let mut room = Room::new("ABCDE".to_string(), Arc::new(cfg), rules, timer, t0);
+        let mut room = Room::new("ABCDE".to_string(), Arc::new(cfg), rules, timer, t0, None);
         let south_token = room.seat_creator(Player::South, "Sam", t0);
         let (seat, north_token) = room.join("Nora", t0).expect("second seat is free");
         assert_eq!(seat, Player::North);
@@ -845,6 +1094,7 @@ mod tests {
             ds(),
             None,
             t0,
+            None,
         );
         let south_token = room.seat_creator(Player::South, "Sam", t0);
         let (south_conn, mut south_rx) = connection(1, 64);
@@ -1042,6 +1292,7 @@ mod tests {
             ds(),
             None,
             t0,
+            None,
         );
         let south_token = room.seat_creator(Player::South, "Sam", t0);
         let (conn, mut rx) = connection(1, 1);
@@ -1173,7 +1424,7 @@ mod tests {
     fn rooms_expire_when_unclaimed_idle_or_empty() {
         let t0 = Instant::now();
         let cfg = Arc::new(Config::default());
-        let new_room = || Room::new("ABCDE".into(), cfg.clone(), ds(), None, t0);
+        let new_room = || Room::new("ABCDE".into(), cfg.clone(), ds(), None, t0, None);
 
         // Never connected to.
         let mut room = new_room();

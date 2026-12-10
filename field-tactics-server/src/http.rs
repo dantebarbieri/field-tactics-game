@@ -175,6 +175,46 @@ async fn get_room(
     Ok(Json(state.room_summary(&code)?))
 }
 
+/// A finished game's replay bundle. Live, unknown and abandoned games all
+/// answer 404 so a replay never leaks a game in progress.
+async fn get_replay(
+    State(state): State<Shared>,
+    Path(local_ref): Path<String>,
+) -> Result<Response, ApiError> {
+    let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref)).await;
+    match lookup {
+        Ok(Ok(Some(bundle))) => Ok((
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            bundle,
+        )
+            .into_response()),
+        Ok(Ok(None)) => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "replay_not_found",
+            "there is no finished game with that id",
+        )),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "replay lookup failed");
+            Err(storage_error())
+        }
+        Err(error) => {
+            tracing::error!(%error, "replay lookup panicked");
+            Err(storage_error())
+        }
+    }
+}
+
+fn storage_error() -> ApiError {
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage_failed",
+        "the replay could not be read",
+    )
+}
+
 async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
 }
@@ -203,6 +243,7 @@ pub fn router(state: Shared, config: &Config) -> Router {
         .route("/api/rooms/{code}", get(get_room))
         .route("/api/rooms/{code}/join", post(join_room))
         .route("/api/rooms/{code}/spectate", post(spectate_room))
+        .route("/api/replays/{local_ref}", get(get_replay))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CompressionLayer::new());
     let socket = Router::new().route("/api/rooms/{code}/ws", get(ws::upgrade));
