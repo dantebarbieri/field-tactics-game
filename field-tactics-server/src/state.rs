@@ -3,25 +3,30 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use field_tactics_core::stratego::RuleSet as StrategoRules;
 use field_tactics_core::{AnyRules, Player, RuleSet, Variant};
+use game_accounts::auth::TokenVerifier;
+use game_accounts::client::ClientError;
+use game_accounts::protocol::{AccountsEvent, RoomRequestState, TimeControl};
 use rand::Rng;
 use serde::Serialize;
 use serde_json::Value;
+use uuid::Uuid;
 
+use crate::accounts::Accounts;
 use crate::config::Config;
 use crate::http::ApiError;
 use crate::protocol::{
-    ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, RoomSummary,
+    ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, RoomSummary,
     SpectateResponse,
 };
 use crate::room::{Conn, Refusal, Restored, Room, RoomError, Who};
-use crate::store::{self, Status, Store, StoreError};
-use crate::util;
+use crate::store::{self, Matching, Status, Store, StoreError};
+use crate::{ledger, util};
 
 type RoomHandle = Arc<Mutex<Room>>;
 
@@ -70,6 +75,11 @@ pub struct AppState {
     /// When the current quiesce releases itself. Memory only: a new process
     /// always starts unpaused.
     quiesce: Mutex<Option<Instant>>,
+    /// Set once at startup when `ACCOUNTS_INTERNAL_URL` is configured.
+    accounts: OnceLock<Arc<Accounts>>,
+    /// Rooms the accounts queue asked for, by request, so a redelivered
+    /// request gets the same room.
+    queue_requests: Mutex<HashMap<Uuid, String>>,
 }
 
 /// Counts one live WebSocket; releases the slot when dropped.
@@ -113,6 +123,8 @@ impl AppState {
             next_conn_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
             quiesce: Mutex::new(None),
+            accounts: OnceLock::new(),
+            queue_requests: Mutex::new(HashMap::new()),
         };
         state.restore()?;
         Ok(Arc::new(state))
@@ -164,6 +176,278 @@ impl AppState {
 
     pub fn has_store(&self) -> bool {
         self.store.is_some()
+    }
+
+    /// The accounts connection, when accounts are configured.
+    pub fn accounts(&self) -> Option<&Arc<Accounts>> {
+        self.accounts.get()
+    }
+
+    /// Turns accounts on: settles the ledger of every game the last run
+    /// left, lines the restored rooms up with it, then starts delivery and
+    /// the event stream. Called once, before the server takes requests.
+    pub async fn set_accounts(self: &Arc<Self>, accounts: Arc<Accounts>) -> Result<(), ClientError> {
+        let client = accounts.client().clone();
+        // Recovery must precede delivery: a match whose game is gone is
+        // abandoned instead of left open.
+        for (id, _) in client.store().ledger_entries().await? {
+            let local_ref = ledger::local_ref_of(id);
+            let status = self
+                .store
+                .as_ref()
+                .and_then(|s| s.game_status(&local_ref).ok().flatten());
+            client
+                .store()
+                .recover(id, status.as_deref() == Some("active"))
+                .await?;
+        }
+        let entries: HashMap<String, game_accounts::store::LedgerEntry> = client
+            .store()
+            .ledger_entries()
+            .await?
+            .into_iter()
+            .map(|(id, entry)| (ledger::local_ref_of(id), entry))
+            .collect();
+        let gate = accounts.penalty_gate();
+        let now = Instant::now();
+        let snapshot: Vec<(String, RoomHandle)> = self
+            .read_rooms()
+            .iter()
+            .map(|(code, room)| (code.clone(), room.clone()))
+            .collect();
+        let mut void = Vec::new();
+        for (code, handle) in snapshot {
+            let mut room = lock(&handle);
+            room.enable_accounts(gate.clone());
+            let entry = room.local_ref().and_then(|r| entries.get(r));
+            if !room.reconcile_ledger(entry, now) {
+                void.push(code);
+            } else if let Some(request) = room.queue_request() {
+                self.queue_requests().insert(request, code);
+            }
+        }
+        if !void.is_empty() {
+            tracing::warn!(rooms = void.len(), "restored matches were called off");
+            let mut rooms = self.write_rooms();
+            for code in void {
+                rooms.remove(&code);
+            }
+        }
+        let events = client.events();
+        if self.accounts.set(accounts.clone()).is_err() {
+            return Err(ClientError::Config("accounts are already set".into()));
+        }
+        accounts.start();
+        self.spawn_account_events(events);
+        tracing::info!(public_url = accounts.public_url(), "accounts on");
+        Ok(())
+    }
+
+    fn queue_requests(&self) -> MutexGuard<'_, HashMap<Uuid, String>> {
+        self.queue_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spawn_account_events(
+        self: &Arc<Self>,
+        mut events: tokio::sync::broadcast::Receiver<game_accounts::protocol::EventEnvelope>,
+    ) {
+        use tokio::sync::broadcast::error::RecvError;
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let received = events.recv().await;
+                let Some(state) = weak.upgrade() else { break };
+                match received {
+                    Ok(envelope) => state.on_accounts_event(&envelope.event),
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "accounts events lagged; rechecking every player");
+                        if let Some(accounts) = state.accounts() {
+                            let verifier = accounts.client().verifier().clone();
+                            let now = game_accounts::client::unix_now();
+                            state.close_signed_in(|p| !verifier.admitted_player_allowed(p, now));
+                        }
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    /// Acts on one accounts event: queue rooms, and disconnecting players
+    /// whose session or account was revoked.
+    pub fn on_accounts_event(&self, event: &AccountsEvent) {
+        let now = game_accounts::client::unix_now();
+        match event {
+            AccountsEvent::CreateRoom {
+                request_id,
+                seats,
+                pool,
+                rules_version,
+                variant,
+                rated,
+                time_control,
+                join_deadline,
+                ..
+            } => {
+                let made = self.create_queue_room(
+                    *request_id,
+                    seats,
+                    pool,
+                    rules_version,
+                    variant,
+                    *rated,
+                    time_control,
+                    *join_deadline,
+                );
+                let ack = match made {
+                    Ok(room_code) => RoomRequestState::Created { room_code },
+                    Err(reason) => {
+                        tracing::warn!(request = %request_id, %reason, "queue room refused");
+                        RoomRequestState::Failed { reason }
+                    }
+                };
+                if let Some(accounts) = self.accounts() {
+                    let client = accounts.client().clone();
+                    let request_id = *request_id;
+                    tokio::spawn(async move {
+                        if let Err(error) = client.room_request_ack(request_id, ack).await {
+                            tracing::warn!(request = %request_id, %error, "queue room ack failed");
+                        }
+                    });
+                }
+            }
+            AccountsEvent::CancelRoom { request_id } => {
+                let code = self.queue_requests().get(request_id).cloned();
+                if let Some(code) = code
+                    && let Ok(handle) = self.find_room(&code)
+                    && lock(&handle).cancel_queue()
+                {
+                    tracing::info!(room = %code, request = %request_id, "queue room cancelled");
+                }
+            }
+            _ => {
+                self.close_signed_in(|p| TokenVerifier::closes_player(event, p, now));
+            }
+        }
+    }
+
+    fn close_signed_in(&self, closes: impl Fn(&game_accounts::Player) -> bool) {
+        let snapshot: Vec<RoomHandle> = self.read_rooms().values().cloned().collect();
+        let mut closed = 0;
+        for handle in snapshot {
+            closed += lock(&handle).close_signed_in(&closes, Instant::now());
+        }
+        if closed > 0 {
+            tracing::info!(closed, "signed-out players disconnected");
+        }
+    }
+
+    /// The room the accounts queue asked for: both seats reserved for the
+    /// matched players. A repeated request gets the room already made.
+    #[allow(clippy::too_many_arguments)]
+    fn create_queue_room(
+        &self,
+        request_id: Uuid,
+        seats: &[game_accounts::protocol::Seat],
+        pool: &str,
+        rules_version: &str,
+        variant: &str,
+        rated: bool,
+        time_control: &TimeControl,
+        join_deadline: Option<i64>,
+    ) -> Result<String, String> {
+        let accounts = self.accounts().ok_or("accounts are off")?;
+        if let Some(code) = self.queue_requests().get(&request_id).cloned()
+            && self.read_rooms().contains_key(&code)
+        {
+            return Ok(code);
+        }
+        let variant = match variant {
+            "stratego" => Variant::Stratego,
+            "fieldtactics" => Variant::FieldTactics,
+            other => return Err(format!("unknown variant {other:?}")),
+        };
+        if rules_version != field_tactics_core::RULES_REV.to_string() {
+            return Err(format!("rules version {rules_version} is not served here"));
+        }
+        if seats.len() != 2 || seats.iter().any(|s| s.bot) {
+            return Err("only two human players are supported".into());
+        }
+        let mut accounts_by_seat = [Uuid::nil(); 2];
+        for seat in seats {
+            let slot = accounts_by_seat
+                .get_mut(usize::from(seat.seat))
+                .ok_or("seats must be 0 and 1")?;
+            *slot = seat.account_id;
+        }
+        if accounts_by_seat.contains(&Uuid::nil()) || accounts_by_seat[0] == accounts_by_seat[1] {
+            return Err("seats must be 0 and 1, held by two players".into());
+        }
+        let timer = match time_control {
+            TimeControl::Realtime { turn_secs: 0 } => None,
+            TimeControl::Realtime { turn_secs } if *turn_secs <= 3600 => Some(*turn_secs),
+            _ => return Err("unsupported time control".into()),
+        };
+        if self.store.is_none() {
+            return Err("this server keeps no game log".into());
+        }
+        let rules = parse_rules(variant, None).map_err(|e| e.message)?;
+        let now = Instant::now();
+        let join_window = join_deadline
+            .map(|at| at.saturating_sub(game_accounts::client::unix_now()))
+            .map_or(Duration::from_secs(60), |secs| {
+                Duration::from_secs(u64::try_from(secs).unwrap_or(0))
+            });
+        let mut rooms = self.write_rooms();
+        if self.quiesce_until(now).is_some() {
+            return Err("the server is updating".into());
+        }
+        let code = self.allocate_code(&rooms).map_err(|e| e.message)?;
+        let mut room = Room::new(
+            code.clone(),
+            self.config.clone(),
+            rules,
+            timer,
+            now,
+            self.store.clone(),
+        );
+        room.enable_accounts(accounts.penalty_gate());
+        room.reserve_queue(
+            request_id,
+            Matching {
+                pool: pool.to_string(),
+                rated,
+                request_id: Some(request_id),
+            },
+            accounts_by_seat,
+            now + join_window,
+            now,
+        );
+        rooms.insert(code.clone(), Arc::new(Mutex::new(room)));
+        self.queue_requests().insert(request_id, code.clone());
+        tracing::info!(room = %code, request = %request_id, pool, rated, "queue room created");
+        Ok(code)
+    }
+
+    /// Every live room the account holds a seat in.
+    pub fn rooms_for(&self, account: Uuid) -> Vec<MyRoom> {
+        let now = Instant::now();
+        let snapshot: Vec<RoomHandle> = self.read_rooms().values().cloned().collect();
+        let mut mine: Vec<MyRoom> = snapshot
+            .iter()
+            .filter_map(|handle| {
+                let room = lock(handle);
+                let seat = room.seat_of(account)?;
+                (!room.is_closed()).then(|| MyRoom {
+                    seat,
+                    room: room.summary(now),
+                })
+            })
+            .collect();
+        mine.sort_by(|a, b| a.room.code.cmp(&b.room.code));
+        mine
     }
 
     /// When the current quiesce ends, if one is in force. One whose time is
@@ -349,7 +633,13 @@ impl AppState {
         }
     }
 
-    pub fn create_room(&self, req: CreateRoomRequest) -> Result<CreateRoomResponse, ApiError> {
+    /// Opens a room and seats its creator: a signed-in `player` when
+    /// accounts are on, otherwise an anonymous one with a bearer token.
+    pub fn create_room(
+        &self,
+        req: CreateRoomRequest,
+        player: Option<&game_accounts::Player>,
+    ) -> Result<CreateRoomResponse, ApiError> {
         let seat = match req.seat.as_deref() {
             None | Some("random") => None,
             Some("south") => Some(Player::South),
@@ -390,25 +680,7 @@ impl AppState {
         if self.quiesce_until(now).is_some() {
             return Err(updating());
         }
-        if rooms.len() >= self.config.max_rooms {
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "server_full",
-                "the server is hosting as many rooms as it allows; try again later",
-            ));
-        }
-        let mut rng = rand::rng();
-        let lost = self.lost.read().unwrap_or_else(PoisonError::into_inner);
-        let code = (0..50)
-            .map(|_| util::generate_code(&mut rng))
-            .find(|code| !rooms.contains_key(code) && !lost.contains(code))
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "server_full",
-                    "could not allocate a room code",
-                )
-            })?;
+        let code = self.allocate_code(&rooms)?;
         let mut room = Room::new(
             code.clone(),
             self.config.clone(),
@@ -417,7 +689,16 @@ impl AppState {
             now,
             self.store.clone(),
         );
-        let token = room.seat_creator(seat, &req.name, now);
+        if let Some(accounts) = self.accounts() {
+            room.enable_accounts(accounts.penalty_gate());
+        }
+        let token = match player {
+            Some(player) => {
+                room.seat_creator_account(seat, player.id, &player.name, now);
+                None
+            }
+            None => Some(room.seat_creator(seat, &req.name, now)),
+        };
         let summary = room.summary(now);
         rooms.insert(code.clone(), Arc::new(Mutex::new(room)));
         tracing::info!(room = %code, rooms = rooms.len(), timer = ?req.timer_seconds, "room created");
@@ -429,12 +710,49 @@ impl AppState {
         })
     }
 
-    pub fn join_room(&self, code: &str, name: &str) -> Result<JoinResponse, ApiError> {
+    fn allocate_code(&self, rooms: &HashMap<String, RoomHandle>) -> Result<String, ApiError> {
+        if rooms.len() >= self.config.max_rooms {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_full",
+                "the server is hosting as many rooms as it allows; try again later",
+            ));
+        }
+        let mut rng = rand::rng();
+        let lost = self.lost.read().unwrap_or_else(PoisonError::into_inner);
+        (0..50)
+            .map(|_| util::generate_code(&mut rng))
+            .find(|code| !rooms.contains_key(code) && !lost.contains(code))
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_full",
+                    "could not allocate a room code",
+                )
+            })
+    }
+
+    pub fn join_room(
+        &self,
+        code: &str,
+        name: &str,
+        player: Option<&game_accounts::Player>,
+    ) -> Result<JoinResponse, ApiError> {
         let handle = self.find_room(code)?;
         let mut room = lock(&handle);
         self.sync_pause(&mut room, Instant::now());
         let now = Instant::now();
-        let (seat, token) = room.join(name, now).map_err(refusal)?;
+        let (seat, token) = match player {
+            Some(player) => (
+                room.join_account(player.id, &player.name, now)
+                    .map_err(refusal)?,
+                None,
+            ),
+            None => {
+                let (seat, token) = room.join(name, now).map_err(refusal)?;
+                (seat, Some(token))
+            }
+        };
         tracing::info!(room = %room.code(), seat = ?seat, "player joined");
         Ok(JoinResponse {
             token,
@@ -482,6 +800,46 @@ impl AppState {
             .ok_or(AttachFailure::BadToken)
     }
 
+    /// Binds a socket to the seat a signed-in player holds. In a queue room
+    /// the second arrival asks accounts to open the match.
+    pub fn attach_account(
+        &self,
+        code: &str,
+        player: &game_accounts::Player,
+        conn: Conn,
+    ) -> Result<Who, AttachFailure> {
+        if self.is_shutting_down() {
+            return Err(AttachFailure::ShuttingDown);
+        }
+        let handle = self.find_room(code).map_err(|e| {
+            if e.code == "game_unrecoverable" {
+                AttachFailure::Unrecoverable
+            } else {
+                AttachFailure::NotFound
+            }
+        })?;
+        let mut room = lock(&handle);
+        let now = Instant::now();
+        self.sync_pause(&mut room, now);
+        let who = room
+            .attach_account(player, conn, now)
+            .ok_or(AttachFailure::BadToken)?;
+        if let Some(open) = room.take_queue_open(now)
+            && let Some(accounts) = self.accounts()
+        {
+            let client = accounts.client().clone();
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                let result = client
+                    .open_queued_match(open.open, open.deadline)
+                    .await
+                    .map_err(|e| e.to_string());
+                lock(&handle).queue_opened(result, Instant::now());
+            });
+        }
+        Ok(who)
+    }
+
     pub fn detach(&self, code: &str, who: Who, conn_id: u64) {
         if let Ok(handle) = self.find_room(code) {
             let mut room = lock(&handle);
@@ -515,6 +873,10 @@ impl AppState {
                 if rooms.get(&code).is_some_and(|r| Arc::ptr_eq(r, &handle)) {
                     rooms.remove(&code);
                 }
+                drop(rooms);
+                let rooms = self.read_rooms();
+                self.queue_requests()
+                    .retain(|_, code| rooms.contains_key(code));
             }
         }
     }

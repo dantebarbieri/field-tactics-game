@@ -219,14 +219,24 @@ pub struct NameRequest {
 #[derive(Debug, Serialize)]
 pub struct CreateRoomResponse {
     pub code: String,
-    pub token: String,
+    /// Absent for a signed-in player, who signs in on the socket instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     pub seat: Player,
     pub room: RoomSummary,
 }
 
 #[derive(Debug, Serialize)]
 pub struct JoinResponse {
-    pub token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub seat: Player,
+    pub room: RoomSummary,
+}
+
+/// A room the signed-in player holds a seat in.
+#[derive(Debug, Serialize)]
+pub struct MyRoom {
     pub seat: Player,
     pub room: RoomSummary,
 }

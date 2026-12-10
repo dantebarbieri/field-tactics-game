@@ -17,9 +17,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rand = "0.9"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+# rusqlite shares libsqlite3-sys with game-accounts' sqlx (only one copy may
+# link), so its version follows sqlx: 0.32 pairs with libsqlite3-sys 0.30.
+rusqlite = { version = "0.32", features = ["bundled"] }
 zstd = "0.14.5"
 sha2 = "0.11.3"
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "6194a7ba1f4d4a6a951710d1d68f4920ecfd5de4" }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
@@ -27,3 +31,4 @@ http-body-util = "0.1"
 tokio-tungstenite = "0.26"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3.27.0"
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "6194a7ba1f4d4a6a951710d1d68f4920ecfd5de4", features = ["dev-fake"] }

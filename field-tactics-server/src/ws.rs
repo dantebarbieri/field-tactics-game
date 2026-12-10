@@ -130,11 +130,46 @@ async fn run_socket(
     let cfg = state.config.clone();
     let (tx, mut rx) = mpsc::channel(cfg.outbox_capacity.max(8));
     let conn_id = state.next_conn_id();
-    let who = match state.attach(
-        &code,
-        token.as_deref().unwrap_or(""),
-        Conn { id: conn_id, tx },
-    ) {
+    let conn = Conn { id: conn_id, tx };
+    let attached = match (token, state.accounts().cloned()) {
+        // No room token and sign-in on: the first frame must be
+        // `{"type":"Hello","token":"<access token>"}`, within five seconds.
+        (None, Some(accounts)) => {
+            let mut hello = game_accounts::auth::HelloAuth::new(Instant::now());
+            let first = async {
+                loop {
+                    match socket.recv().await {
+                        Some(Ok(Message::Text(text))) => return Some(text.to_string()),
+                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                        _ => return None,
+                    }
+                }
+            };
+            let signed_in = hello
+                .wait(
+                    first,
+                    accounts.client().verifier(),
+                    game_accounts::client::unix_now(),
+                )
+                .await;
+            match signed_in {
+                Ok(player) => state.attach_account(&code, &player, conn),
+                Err(error) => {
+                    tracing::debug!(room = %code, %error, "socket sign-in failed");
+                    refuse(
+                        &mut socket,
+                        Some(("sign_in_required", "sign in to play online")),
+                        game_accounts::auth::REVOKED_CLOSE_CODE,
+                        "sign in required",
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+        (token, _) => state.attach(&code, token.as_deref().unwrap_or(""), conn),
+    };
+    let who = match attached {
         Ok(who) => who,
         Err(AttachFailure::NotFound) => {
             refuse(

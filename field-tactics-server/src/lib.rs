@@ -3,9 +3,11 @@
 //! docs/PROTOCOL.md describes the wire format; docs/DEPLOYMENT.md the
 //! operational contract.
 
+pub mod accounts;
 pub mod admin;
 pub mod config;
 pub mod http;
+pub mod ledger;
 pub mod protocol;
 pub mod replay;
 pub mod room;

@@ -31,8 +31,17 @@ use crate::protocol::{
     AbandonInfo, ClientMessage, Deadline, RawCell, Role, RoomKey, RoomPhase, RoomSummary,
     ServerMessage, SetupAction, error_frame,
 };
-use crate::store::{GameConfig, GameOp, GameRow, LoggedAction, Status, Store, StoredSeat};
-use crate::{replay, store, util};
+use crate::ledger::LedgerOps;
+use crate::store::{
+    GameConfig, GameOp, GameRow, LoggedAction, Matching, Status, Store, StoredSeat,
+};
+use crate::{ledger, replay, store, util};
+use field_tactics_core::{EndReason, Variant};
+use game_accounts::protocol::{
+    AbandonReason, MatchResult, MatchSource, OpenMatch, Opened, OutcomeKind, Placement, Seat,
+    SeatOutcome, Terminal, TimeControl,
+};
+use uuid::Uuid;
 
 /// What a room asks a socket task to do.
 #[derive(Debug)]
@@ -147,10 +156,70 @@ struct Pause {
 struct Member {
     id: u64,
     /// SHA-256 of the bearer token; the token itself is never kept.
+    /// Empty for a seat bound to an account, which no bearer token can claim.
     token_hash: String,
     name: String,
     conn: Option<Conn>,
     absent_since: Instant,
+    /// The account that holds this seat, when accounts are in use.
+    account: Option<Uuid>,
+    /// Who signed in on the current connection, so a revoked session or a
+    /// suspended account can be disconnected.
+    auth: Option<game_accounts::Player>,
+}
+
+/// Whether forfeits (turn timer, abandonment) may be applied right now.
+/// Accounts withholds them while it cannot vouch for the players' clocks.
+pub type PenaltyGate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A room the accounts queue made, before and after its match opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueState {
+    /// Waiting for both reserved players to connect.
+    Waiting,
+    /// Both connected; accounts is being asked to open the match.
+    Opening,
+    /// Accounts opened the match; play may begin.
+    Open,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Queue {
+    request_id: Uuid,
+    /// Both players must have connected, and the match opened, by then.
+    join_deadline: Instant,
+    state: QueueState,
+}
+
+/// What a room made by the queue needs sent to accounts once both players
+/// are in: the match to open, and the time by which it must be open.
+pub struct QueueOpen {
+    pub open: OpenMatch,
+    pub deadline: Instant,
+}
+
+/// The accounts variant name of a variant.
+pub fn variant_name(variant: Variant) -> &'static str {
+    match variant {
+        Variant::FieldTactics => "fieldtactics",
+        Variant::Stratego => "stratego",
+    }
+}
+
+/// The casual (unrated) pool of a variant: private rooms and rematches.
+pub fn casual_pool(variant: Variant) -> String {
+    format!("{}:casual", variant_name(variant))
+}
+
+fn seat_number(player: Player) -> u16 {
+    match player {
+        Player::South => 0,
+        Player::North => 1,
+    }
+}
+
+fn unix_now() -> i64 {
+    game_accounts::client::unix_now()
 }
 
 /// The redacted view a participant may see. The only way an `AnyView` is built.
@@ -274,6 +343,18 @@ pub struct Room {
     last_key: Option<RoomKey>,
     closed: bool,
     paused: Option<Pause>,
+    /// Set when accounts are in use.
+    penalties: Option<PenaltyGate>,
+    /// How the current game was matched (accounts only).
+    matching: Option<Matching>,
+    /// The current game's match is staged with accounts, so its result is
+    /// reported.
+    reported: bool,
+    queue: Option<Queue>,
+    /// Why a `Timeout` op is being played: the turn timer or abandonment.
+    forfeit_kind: OutcomeKind,
+    /// When the current game began (Unix seconds), for the reported duration.
+    game_started: i64,
 }
 
 impl Room {
@@ -314,9 +395,303 @@ impl Room {
             last_key: None,
             closed: false,
             paused: None,
+            penalties: None,
+            matching: None,
+            reported: false,
+            queue: None,
+            forfeit_kind: OutcomeKind::Timeout,
+            game_started: unix_now(),
         };
         room.last_key = Some(room.summary(now).key());
         room
+    }
+
+    /// Turns on accounts for this room: seats can be bound to accounts, the
+    /// result of a game between two accounts is reported, and forfeits wait
+    /// for `penalties`. A new room's games are casual unless the queue made it.
+    pub fn enable_accounts(&mut self, penalties: PenaltyGate) {
+        self.penalties = Some(penalties);
+        let fresh = self.game.phase() == Phase::Setup
+            && Player::BOTH.iter().all(|p| self.seats[*p].is_none());
+        if self.matching.is_none() && fresh && self.persist.is_some() {
+            self.matching = Some(Matching {
+                pool: casual_pool(self.game.variant()),
+                rated: false,
+                request_id: None,
+            });
+        }
+    }
+
+    pub fn accounts_enabled(&self) -> bool {
+        self.penalties.is_some()
+    }
+
+    /// How the current game is reported, if it is.
+    pub fn matching(&self) -> Option<&Matching> {
+        self.matching.as_ref()
+    }
+
+    /// The queue request that made this room.
+    pub fn queue_request(&self) -> Option<Uuid> {
+        self.queue.map(|q| q.request_id)
+    }
+
+    /// Whether the current game's result is reported to accounts.
+    pub fn is_reported(&self) -> bool {
+        self.reported
+    }
+
+    /// The seat `account` holds here, if any.
+    pub fn seat_of(&self, account: Uuid) -> Option<Player> {
+        Player::BOTH
+            .into_iter()
+            .find(|p| self.seats[*p].as_ref().is_some_and(|m| m.account == Some(account)))
+    }
+
+    /// Lines a restored room up with its accounts ledger entry. `false`
+    /// means the game cannot go on (its match was called off, or a queue
+    /// match never opened) and the room has been closed.
+    pub fn reconcile_ledger(
+        &mut self,
+        entry: Option<&game_accounts::store::LedgerEntry>,
+        now: Instant,
+    ) -> bool {
+        let Some(matching) = &self.matching else {
+            return true;
+        };
+        let over = self.game.phase() == Phase::Over;
+        let voided = entry.is_some_and(|e| e.terminal.is_some()) && !over;
+        let unopened = matching.request_id.is_some() && entry.is_none_or(|e| e.opened.is_none());
+        if !over && (voided || unopened) {
+            self.void("match_void", "This match was called off");
+            return false;
+        }
+        self.reported = entry.is_some();
+        if let Some(request_id) = matching.request_id {
+            self.queue = Some(Queue {
+                request_id,
+                join_deadline: now,
+                state: QueueState::Open,
+            });
+        }
+        true
+    }
+
+    /// Closes the room for good and marks its game closed in the store.
+    fn void(&mut self, code: &str, message: &str) {
+        if let Some(persist) = &self.persist
+            && self.game.phase() != Phase::Over
+            && let Err(error) = persist.store.set_status(&persist.local_ref, Status::Closed)
+        {
+            tracing::error!(room = %self.code, %error, "could not close the stored game");
+        }
+        self.close_all(Some((code, message)), 4410, "match void");
+    }
+
+    /// A room the accounts queue asked for: both seats reserved for the
+    /// given accounts. Play waits until both have connected and accounts has
+    /// opened the match.
+    pub fn reserve_queue(
+        &mut self,
+        request_id: Uuid,
+        matching: Matching,
+        seats: [Uuid; 2],
+        join_deadline: Instant,
+        now: Instant,
+    ) {
+        self.matching = Some(matching);
+        self.queue = Some(Queue {
+            request_id,
+            join_deadline,
+            state: QueueState::Waiting,
+        });
+        for (player, account) in Player::BOTH.into_iter().zip(seats) {
+            let member = self.account_member(account, "Player", now);
+            self.seats[player] = Some(member);
+        }
+        self.save_game();
+        self.last_key = Some(self.summary(now).key());
+    }
+
+    /// The queue room's match, ready to open once both players are in.
+    pub fn take_queue_open(&mut self, now: Instant) -> Option<QueueOpen> {
+        let queue = self.queue?;
+        if queue.state != QueueState::Waiting || now >= queue.join_deadline || self.closed {
+            return None;
+        }
+        let everyone = Player::BOTH
+            .iter()
+            .all(|p| self.seats[*p].as_ref().is_some_and(|m| m.auth.is_some()));
+        if !everyone {
+            return None;
+        }
+        let open = self.open_match()?;
+        if let Some(queue) = &mut self.queue {
+            queue.state = QueueState::Opening;
+        }
+        // Keeps the names the players signed in with.
+        self.save_game();
+        Some(QueueOpen {
+            open,
+            deadline: queue.join_deadline,
+        })
+    }
+
+    /// Accounts answered the queue room's open: play begins, or the room
+    /// closes.
+    pub fn queue_opened(&mut self, result: Result<Opened, String>, now: Instant) {
+        let Some(queue) = &mut self.queue else { return };
+        if self.closed || queue.state != QueueState::Opening {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                queue.state = QueueState::Open;
+                self.reported = true;
+                self.game_started = unix_now();
+                self.last_activity = now;
+                tracing::info!(room = %self.code, "queue match opened");
+                self.finish_op(now, None);
+                self.broadcast_state(now, None, false);
+            }
+            Err(error) => {
+                tracing::warn!(room = %self.code, %error, "queue match could not open");
+                self.void("match_failed", "Match couldn't start");
+            }
+        }
+    }
+
+    /// The accounts queue called the room off. Only a match that has not
+    /// opened is cancelled.
+    pub fn cancel_queue(&mut self) -> bool {
+        match self.queue {
+            Some(queue) if queue.state != QueueState::Open => {
+                self.void("match_cancelled", "This match was cancelled");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn awaiting_open(&self) -> bool {
+        self.queue.is_some_and(|q| q.state != QueueState::Open)
+    }
+
+    /// Disconnects every signed-in connection `closes` picks (a revoked
+    /// session, a suspended account), with close code 4401.
+    pub fn close_signed_in(
+        &mut self,
+        closes: impl Fn(&game_accounts::Player) -> bool,
+        now: Instant,
+    ) -> usize {
+        let clock = self.clock(now);
+        let mut closed = 0;
+        for player in Player::BOTH {
+            let Some(member) = self.seats[player].as_mut() else {
+                continue;
+            };
+            if !member.auth.as_ref().is_some_and(&closes) {
+                continue;
+            }
+            member.auth = None;
+            if let Some(conn) = member.conn.take() {
+                let _ = conn.tx.try_send(Outgoing::Close {
+                    code: game_accounts::auth::REVOKED_CLOSE_CODE,
+                    reason: "signed out",
+                });
+                member.absent_since = clock;
+                closed += 1;
+            }
+        }
+        if closed > 0 {
+            self.finish_op(now, None);
+        }
+        closed
+    }
+
+    /// The accounts open for the current game, when both seats hold accounts.
+    fn open_match(&self) -> Option<OpenMatch> {
+        let matching = self.matching.as_ref()?;
+        let persist = self.persist.as_ref()?;
+        let local_ref = ledger::match_ref(&persist.local_ref)?;
+        let mut seats = Vec::with_capacity(2);
+        for player in Player::BOTH {
+            let account = self.seats[player].as_ref()?.account?;
+            seats.push(Seat {
+                seat: seat_number(player),
+                account_id: account,
+                bot: false,
+            });
+        }
+        Some(OpenMatch {
+            local_ref,
+            pool: matching.pool.clone(),
+            rules_version: field_tactics_core::RULES_REV.to_string(),
+            source: if matching.request_id.is_some() {
+                MatchSource::Queue
+            } else {
+                MatchSource::Room
+            },
+            request_id: matching.request_id,
+            room_code: self.code.clone(),
+            seats,
+            time_control: TimeControl::Realtime {
+                turn_secs: self.timer_seconds.unwrap_or(0),
+            },
+            rated: matching.rated,
+            variant: variant_name(self.game.variant()).to_string(),
+            config: serde_json::json!({
+                "rules": self.game.rules(),
+                "timer_seconds": self.timer_seconds,
+            }),
+        })
+    }
+
+    /// The seat outcomes and result to report with the action that ended
+    /// the current game.
+    fn ending_ops(&self) -> LedgerOps {
+        let Some(result) = self.game.result() else {
+            return LedgerOps::default();
+        };
+        let at = unix_now();
+        let mut outcomes = Vec::with_capacity(2);
+        let mut placements = Vec::with_capacity(2);
+        for player in Player::BOTH {
+            let place = match result.winner {
+                Some(winner) if winner != player => 2,
+                _ => 1,
+            };
+            let kind = if place == 1 {
+                OutcomeKind::Finished
+            } else {
+                match result.reason {
+                    EndReason::Resigned => OutcomeKind::Resign,
+                    EndReason::Timeout => self.forfeit_kind.clone(),
+                    _ => OutcomeKind::Finished,
+                }
+            };
+            outcomes.push(SeatOutcome {
+                seat: seat_number(player),
+                place: (kind == OutcomeKind::Finished).then_some(place),
+                kind,
+                at,
+            });
+            placements.push(Placement {
+                seat: seat_number(player),
+                place,
+            });
+        }
+        LedgerOps {
+            open: None,
+            outcomes,
+            terminal: Some(Terminal::Result(MatchResult {
+                placements,
+                ended_at: at,
+                duration_secs: u64::try_from(at.saturating_sub(self.game_started)).unwrap_or(0),
+                moves: u64::from(self.game.ply()),
+                extra: serde_json::json!({ "reason": result.reason }),
+            })),
+        }
     }
 
     pub fn code(&self) -> &str {
@@ -421,16 +796,21 @@ impl Room {
             seed: self.seed,
             timer_seconds: self.timer_seconds,
             game_no: self.games,
+            matching: self.matching.clone(),
         }
     }
 
-    /// Writes the current game's row (seats and config) to the store.
-    fn save_game(&self) {
+    /// Writes the current game's row (seats and config) to the store. Once
+    /// both seats of a casual game hold accounts, its match is staged with
+    /// accounts in the same write; if that fails the game is played
+    /// unreported.
+    fn save_game(&mut self) {
         let Some(persist) = &self.persist else { return };
         let seat = |m: &Option<Member>| {
             m.as_ref().map(|m| StoredSeat {
                 name: m.name.clone(),
                 token_hash: m.token_hash.clone(),
+                account_id: m.account,
             })
         };
         let row = GameRow {
@@ -444,6 +824,26 @@ impl Room {
             rules_rev: field_tactics_core::RULES_REV,
             engine_build: store::ENGINE_BUILD.to_string(),
         };
+        let open = if self.reported || self.queue.is_some() {
+            None
+        } else {
+            self.open_match()
+        };
+        if let Some(open) = open {
+            let ops = LedgerOps {
+                open: Some(open),
+                ..LedgerOps::default()
+            };
+            match persist.store.save_game_with(&row, &ops) {
+                Ok(()) => {
+                    self.reported = true;
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(room = %self.code, %error, "could not stage the match; it is unreported");
+                }
+            }
+        }
         if let Err(error) = persist.store.save_game(&row) {
             tracing::error!(room = %self.code, %error, "could not save the room");
         }
@@ -496,6 +896,7 @@ impl Room {
         room.game = game;
         room.seed = row.config.seed;
         room.games = row.config.game_no;
+        room.matching = row.config.matching.clone();
         room.persist = Some(Persist {
             store,
             local_ref: row.local_ref.clone(),
@@ -510,6 +911,8 @@ impl Room {
                     name: seat.name.clone(),
                     conn: None,
                     absent_since: now,
+                    account: seat.account_id,
+                    auth: None,
                 }
             });
         }
@@ -585,6 +988,11 @@ impl Room {
         let previous = std::mem::replace(&mut self.game, next);
         let ended = before != Phase::Over && self.game.phase() == Phase::Over;
         let bundle = if ended { self.replay_bundle() } else { None };
+        let ops = if ended && self.reported {
+            self.ending_ops()
+        } else {
+            LedgerOps::default()
+        };
         let persist = self.persist.as_mut().expect("checked above");
         let logged = LoggedAction {
             idx: persist.next_idx,
@@ -592,10 +1000,20 @@ impl Room {
             op,
             state_hash: self.game.state_hash(),
         };
-        if let Err(error) = persist
-            .store
-            .append(&persist.local_ref, &logged, bundle.as_deref())
+        let mut saved =
+            persist
+                .store
+                .append_with(&persist.local_ref, &logged, bundle.as_deref(), &ops);
+        if let Err(error) = &saved
+            && !ops.is_empty()
         {
+            // The game must not get stuck on accounts bookkeeping.
+            tracing::error!(room = %self.code, %error, "could not stage the result; it is unreported");
+            saved = persist
+                .store
+                .append(&persist.local_ref, &logged, bundle.as_deref());
+        }
+        if let Err(error) = saved {
             tracing::error!(room = %self.code, %error, "could not log an action");
             self.game = previous;
             return Err(RoomError::new(
@@ -609,7 +1027,7 @@ impl Room {
     }
 
     fn phase(&self) -> RoomPhase {
-        if self.seats.south.is_none() || self.seats.north.is_none() {
+        if self.seats.south.is_none() || self.seats.north.is_none() || self.awaiting_open() {
             return RoomPhase::Waiting;
         }
         match self.game.phase() {
@@ -671,8 +1089,67 @@ impl Room {
             name: util::sanitize_name(name, self.cfg.max_name_chars, fallback),
             conn: None,
             absent_since: now,
+            account: None,
+            auth: None,
         };
         (member, token)
+    }
+
+    /// A seat held by an account. It has no bearer token: the player signs
+    /// in on the socket instead.
+    fn account_member(&mut self, account: Uuid, name: &str, now: Instant) -> Member {
+        Member {
+            id: self.next_id(),
+            token_hash: String::new(),
+            name: util::sanitize_name(name, self.cfg.max_name_chars, "Player"),
+            conn: None,
+            absent_since: now,
+            account: Some(account),
+            auth: None,
+        }
+    }
+
+    /// Seats the signed-in creator. Used once, right after `new`.
+    pub fn seat_creator_account(&mut self, seat: Player, account: Uuid, name: &str, now: Instant) {
+        let member = self.account_member(account, name, now);
+        self.seats[seat] = Some(member);
+        self.save_game();
+        self.finish_op(now, None);
+    }
+
+    /// Seats a signed-in player in the free seat, or hands back the seat
+    /// they already hold.
+    pub fn join_account(
+        &mut self,
+        account: Uuid,
+        name: &str,
+        now: Instant,
+    ) -> Result<Player, Refusal> {
+        if self.closed {
+            return Err(Refusal::Gone);
+        }
+        if let Some(seat) = self.seat_of(account) {
+            return Ok(seat);
+        }
+        if self.paused.is_some() {
+            return Err(Refusal::Paused);
+        }
+        if self.queue.is_some() {
+            return Err(Refusal::RoomFull);
+        }
+        let seat = if self.seats.south.is_none() {
+            Player::South
+        } else if self.seats.north.is_none() {
+            Player::North
+        } else {
+            return Err(Refusal::RoomFull);
+        };
+        let member = self.account_member(account, name, now);
+        self.seats[seat] = Some(member);
+        self.save_game();
+        self.last_activity = now;
+        self.finish_op(now, None);
+        Ok(seat)
     }
 
     /// Seats the creator. Used once, right after `new`.
@@ -691,6 +1168,9 @@ impl Room {
         }
         if self.paused.is_some() {
             return Err(Refusal::Paused);
+        }
+        if self.queue.is_some() {
+            return Err(Refusal::RoomFull);
         }
         let seat = if self.seats.south.is_none() {
             Player::South
@@ -750,6 +1230,36 @@ impl Room {
             return None;
         }
         let who = self.find(token)?;
+        self.attach_who(who, conn, now);
+        Some(who)
+    }
+
+    /// Binds a new connection to the seat held by the signed-in `player`.
+    /// In a queue room the seat takes the player's account name.
+    pub fn attach_account(
+        &mut self,
+        player: &game_accounts::Player,
+        conn: Conn,
+        now: Instant,
+    ) -> Option<Who> {
+        if self.closed {
+            return None;
+        }
+        let seat = self.seat_of(player.id)?;
+        let waiting = self.awaiting_open();
+        let max = self.cfg.max_name_chars;
+        if let Some(member) = self.seats[seat].as_mut() {
+            member.auth = Some(player.clone());
+            if waiting {
+                member.name = util::sanitize_name(&player.name, max, "Player");
+            }
+        }
+        let who = Who::Seat(seat);
+        self.attach_who(who, conn, now);
+        Some(who)
+    }
+
+    fn attach_who(&mut self, who: Who, conn: Conn, now: Instant) {
         if self.paused.is_none() {
             self.process_deadlines(now);
         }
@@ -773,7 +1283,6 @@ impl Room {
             }
         }
         self.finish_op(now, Some(conn_id));
-        Some(who)
     }
 
     /// The socket behind `conn_id` is gone. Stale ids (already replaced) are ignored.
@@ -818,6 +1327,12 @@ impl Room {
             }
         };
         let before = self.game.phase();
+        if self.awaiting_open() && !matches!(msg, ClientMessage::Ping) {
+            return Err(RoomError::new(
+                "match_starting",
+                "the match is still starting; try again in a moment",
+            ));
+        }
         let op = match msg {
             ClientMessage::Ping => return Ok(()),
             ClientMessage::Rematch { vote } => {
@@ -857,6 +1372,16 @@ impl Room {
                 persist.local_ref = store::new_local_ref();
                 persist.next_idx = 0;
             }
+            // A rematch is a fresh, casual match.
+            if let Some(matching) = &mut self.matching {
+                matching.pool = casual_pool(self.game.variant());
+                matching.rated = false;
+                matching.request_id = None;
+            }
+            self.queue = None;
+            self.reported = false;
+            self.forfeit_kind = OutcomeKind::Timeout;
+            self.game_started = unix_now();
             self.save_game();
             self.rematch = PerPlayer::default();
             self.turn_deadline = None;
@@ -901,11 +1426,30 @@ impl Room {
             return;
         }
         let loser = match (self.turn_deadline, self.abandon) {
-            (Some((player, at)), _) if now >= at => Some((player, "turn timer ran out")),
-            (_, Some((player, at))) if now >= at => Some((player, "seat abandoned")),
+            (Some((player, at)), _) if now >= at => Some((player, "turn timer ran out", false)),
+            (_, Some((player, at))) if now >= at => Some((player, "seat abandoned", true)),
             _ => None,
         };
-        let Some((player, why)) = loser else { return };
+        let Some((player, why, abandoned)) = loser else {
+            return;
+        };
+        if self.reported && self.penalties.as_ref().is_some_and(|allowed| !allowed()) {
+            // Accounts cannot vouch for the clocks right now: give the
+            // player the full period again rather than a forfeit.
+            if abandoned {
+                self.abandon = Some((player, now + self.cfg.abandon_after));
+            } else if let Some(secs) = self.timer_seconds {
+                self.turn_deadline = Some((player, now + self.cfg.timer_unit * secs));
+            }
+            tracing::info!(room = %self.code, loser = ?player, why, "forfeit withheld");
+            self.broadcast_state(now, None, false);
+            return;
+        }
+        self.forfeit_kind = if abandoned {
+            OutcomeKind::Disconnect
+        } else {
+            OutcomeKind::Timeout
+        };
         let before = self.game.phase();
         if self.play_op(player, GameOp::Timeout, now).is_ok() {
             tracing::info!(room = %self.code, loser = ?player, why, "forfeit");
@@ -928,6 +1472,14 @@ impl Room {
             .retain(|m| m.conn.is_some() || now.saturating_duration_since(m.absent_since) < grace);
         self.finish_op(now, None);
 
+        if let Some(queue) = self.queue
+            && queue.state == QueueState::Waiting
+            && now >= queue.join_deadline
+        {
+            tracing::info!(room = %self.code, "queue match not joined in time");
+            self.void("match_void", "Your opponent didn't arrive in time");
+            return true;
+        }
         let age = |since: Instant| now.saturating_duration_since(since);
         let unclaimed = !self.ever_connected && age(self.created) >= self.cfg.room_unclaimed;
         let idle = age(self.last_activity) >= self.cfg.room_idle;
@@ -936,9 +1488,22 @@ impl Room {
             .is_some_and(|t| age(t) >= self.cfg.room_empty);
         if unclaimed || idle || empty {
             tracing::info!(room = %self.code, unclaimed, idle, empty, "room expired");
+            let ops = if self.reported && self.game.phase() != Phase::Over {
+                LedgerOps {
+                    terminal: Some(Terminal::Abandon {
+                        reason: AbandonReason::NoContest,
+                    }),
+                    ..LedgerOps::default()
+                }
+            } else {
+                LedgerOps::default()
+            };
             if self.game.phase() != Phase::Over
                 && let Some(persist) = &self.persist
-                && let Err(error) = persist.store.set_status(&persist.local_ref, Status::Closed)
+                && let Err(error) =
+                    persist
+                        .store
+                        .set_status_with(&persist.local_ref, Status::Closed, &ops)
             {
                 tracing::error!(room = %self.code, %error, "could not close the stored game");
             }
