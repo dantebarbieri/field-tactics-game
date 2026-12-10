@@ -186,7 +186,10 @@ impl AppState {
     /// Turns accounts on: settles the ledger of every game the last run
     /// left, lines the restored rooms up with it, then starts delivery and
     /// the event stream. Called once, before the server takes requests.
-    pub async fn set_accounts(self: &Arc<Self>, accounts: Arc<Accounts>) -> Result<(), ClientError> {
+    pub async fn set_accounts(
+        self: &Arc<Self>,
+        accounts: Arc<Accounts>,
+    ) -> Result<(), ClientError> {
         let client = accounts.client().clone();
         // Recovery must precede delivery: a match whose game is gone is
         // abandoned instead of left open.
@@ -387,7 +390,11 @@ impl AppState {
         }
         let timer = match time_control {
             TimeControl::Realtime { turn_secs: 0 } => None,
-            TimeControl::Realtime { turn_secs } if *turn_secs <= 3600 => Some(*turn_secs),
+            TimeControl::Realtime { turn_secs }
+                if self.config.timer_options.contains(turn_secs) =>
+            {
+                Some(*turn_secs)
+            }
             _ => return Err("unsupported time control".into()),
         };
         if self.store.is_none() {

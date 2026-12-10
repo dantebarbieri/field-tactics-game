@@ -139,6 +139,45 @@ impl TestServer {
         }
     }
 
+    /// A socket that signs in with an accounts access token instead of a
+    /// room token.
+    pub async fn connect_signed_in(&self, code: &str, access: &str) -> Client {
+        let url = format!("ws://{}/api/rooms/{code}/ws", self.addr);
+        let (socket, _) = connect_async(url).await.expect("websocket upgrade");
+        let mut client = Client {
+            socket,
+            log: Vec::new(),
+            closed: None,
+        };
+        client
+            .send(json!({ "type": "Hello", "token": access }))
+            .await;
+        client
+    }
+
+    pub async fn post_as(&self, path: &str, body: &Value, access: &str) -> (u16, Value) {
+        let response = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(access)
+            .json(body)
+            .send()
+            .await
+            .expect("POST");
+        read(response).await
+    }
+
+    pub async fn get_as(&self, path: &str, access: &str) -> (u16, Value) {
+        let response = self
+            .http
+            .get(self.url(path))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("GET");
+        read(response).await
+    }
+
     /// A room with a creator and a joiner, both connected, in setup.
     pub async fn table(&self, body: Value) -> Table {
         let creator = self.create(body).await;

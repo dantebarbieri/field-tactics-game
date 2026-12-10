@@ -8,7 +8,9 @@
 //! transaction, in exactly the row format (and with the same validation) the
 //! crate uses; the crate then reads and delivers them.
 
-use game_accounts::protocol::{MatchRef, OpenMatch, OutcomeKind, SeatOutcome, Terminal, TimeControl};
+use game_accounts::protocol::{
+    MatchRef, OpenMatch, OutcomeKind, SeatOutcome, Terminal, TimeControl,
+};
 use game_accounts::store::{Acknowledged, LedgerEntry};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashSet;

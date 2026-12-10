@@ -131,7 +131,7 @@ async fn run_socket(
     let (tx, mut rx) = mpsc::channel(cfg.outbox_capacity.max(8));
     let conn_id = state.next_conn_id();
     let conn = Conn { id: conn_id, tx };
-    let attached = match (token, state.accounts().cloned()) {
+    let attached = match (token.filter(|t| !t.is_empty()), state.accounts().cloned()) {
         // No room token and sign-in on: the first frame must be
         // `{"type":"Hello","token":"<access token>"}`, within five seconds.
         (None, Some(accounts)) => {

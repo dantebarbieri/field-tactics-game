@@ -6,9 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::{HeaderMap, StatusCode, header};
+use game_accounts::Player;
 use game_accounts::auth::AuthError;
 use game_accounts::client::{AccountsClient, BackgroundTasks, ClientConfig, ClientError};
-use game_accounts::Player;
 
 use crate::http::ApiError;
 use crate::room::PenaltyGate;
@@ -108,7 +108,10 @@ impl Accounts {
         let token = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+            .and_then(|v| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .ok_or_else(sign_in_required)?;

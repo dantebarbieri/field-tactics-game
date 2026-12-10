@@ -129,10 +129,13 @@ async fn main() -> std::io::Result<()> {
             std::io::Error::other(error.to_string())
         })?;
     if let Some(accounts) = &accounts {
-        state.set_accounts(accounts.clone()).await.map_err(|error| {
-            tracing::error!(%error, "could not start accounts");
-            std::io::Error::other(error.to_string())
-        })?;
+        state
+            .set_accounts(accounts.clone())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "could not start accounts");
+                std::io::Error::other(error.to_string())
+            })?;
     }
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;

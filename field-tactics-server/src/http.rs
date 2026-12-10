@@ -156,7 +156,10 @@ async fn meta(State(state): State<Shared>) -> Json<Meta> {
 
 /// The signed-in player, when accounts are on. Without accounts the
 /// header is ignored and play stays anonymous.
-fn signed_in(state: &AppState, headers: &HeaderMap) -> Result<Option<game_accounts::Player>, ApiError> {
+fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<game_accounts::Player>, ApiError> {
     state
         .accounts()
         .map(|accounts| accounts.player(headers))
@@ -184,7 +187,11 @@ async fn join_room(
 ) -> Result<Json<JoinResponse>, ApiError> {
     let player = signed_in(&state, &headers)?;
     let request: NameRequest = parse_body(body)?;
-    Ok(Json(state.join_room(&code, &request.name, player.as_ref())?))
+    Ok(Json(state.join_room(
+        &code,
+        &request.name,
+        player.as_ref(),
+    )?))
 }
 
 #[derive(Debug, Serialize)]

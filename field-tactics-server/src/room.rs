@@ -27,11 +27,11 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::config::Config;
+use crate::ledger::LedgerOps;
 use crate::protocol::{
     AbandonInfo, ClientMessage, Deadline, RawCell, Role, RoomKey, RoomPhase, RoomSummary,
     ServerMessage, SetupAction, error_frame,
 };
-use crate::ledger::LedgerOps;
 use crate::store::{
     GameConfig, GameOp, GameRow, LoggedAction, Matching, Status, Store, StoredSeat,
 };
@@ -443,9 +443,11 @@ impl Room {
 
     /// The seat `account` holds here, if any.
     pub fn seat_of(&self, account: Uuid) -> Option<Player> {
-        Player::BOTH
-            .into_iter()
-            .find(|p| self.seats[*p].as_ref().is_some_and(|m| m.account == Some(account)))
+        Player::BOTH.into_iter().find(|p| {
+            self.seats[*p]
+                .as_ref()
+                .is_some_and(|m| m.account == Some(account))
+        })
     }
 
     /// Lines a restored room up with its accounts ledger entry. `false`
