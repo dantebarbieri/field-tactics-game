@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
 	import { colours } from '#lib/colours.svelte.ts';
+	import AccountHeader from '#lib/components/AccountHeader.svelte';
 	import PieceDefs from '#lib/components/PieceDefs.svelte';
 	import PwaBanner from '#lib/components/PwaBanner.svelte';
 	import { gameChoice } from '#lib/game.svelte.ts';
@@ -23,6 +24,7 @@
 
 <PieceDefs />
 <div class="app" data-motion={motion.setting === 'reduce' ? 'reduce' : undefined}>
+	<AccountHeader />
 	<PwaBanner />
 	{@render children()}
 </div>

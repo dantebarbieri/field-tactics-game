@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
 import type { AccountsClient } from '@danteb/accounts-client';
+import { accountStore } from './account.svelte';
 import { accountsFor } from './accounts';
 import { createRoom, joinRoom, myRooms } from './api';
 import { backoffMs, closePolicy, formatClock, inviteLink, normaliseCode, parseInvite, socketUrl, timerLabel } from './protocol';
@@ -636,6 +637,16 @@ describe('signed-in play', () => {
 		expect(client?.origin).toBe('https://accounts.example.test');
 		expect(accountsFor(withAccounts, make)).toBe(client);
 		expect(made).toEqual(['https://accounts.example.test']);
+	});
+
+	it('plays under the account name only for saved accounts', () => {
+		accountStore.account = null;
+		expect(accountStore.name).toBeNull();
+		accountStore.account = { id: 'a', name: 'Guest-7Q2K', kind: 'guest' };
+		expect(accountStore.name).toBeNull();
+		accountStore.account = { id: 'a', name: 'Ann', kind: 'full' };
+		expect(accountStore.name).toBe('Ann');
+		accountStore.account = null;
 	});
 
 	function startSignedIn(signIn: () => Promise<string>) {

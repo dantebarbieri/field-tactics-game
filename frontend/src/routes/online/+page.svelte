@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import GamePicker from '#lib/components/GamePicker.svelte';
 	import GameScreen from '#lib/components/GameScreen.svelte';
 	import Modal from '#lib/components/Modal.svelte';
@@ -8,8 +8,7 @@
 	import { loadEngine } from '#lib/engine/wasm.ts';
 	import { gameChoice } from '#lib/game.svelte.ts';
 	import { gameInfo } from '#lib/games.ts';
-	import type { AccountsClient } from '@danteb/accounts-client';
-	import { AccountChip } from '@danteb/accounts-svelte';
+	import { accountStore } from '#lib/online/account.svelte.ts';
 	import { accountsFor } from '#lib/online/accounts.ts';
 	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, myRooms, spectateRoom } from '#lib/online/api.ts';
 	import {
@@ -41,7 +40,9 @@
 	let meta = $state<ServerMeta | null>(null);
 	let metaFailed = $state(false);
 	/** Set when this server signs players in; null keeps play anonymous. */
-	let accounts = $state.raw<AccountsClient | null>(null);
+	const accounts = $derived(accountStore.client);
+	/** A saved account plays under its own name, so the name box is hidden. */
+	const accountName = $derived(accountStore.name);
 	/** Games the signed-in account has a seat in, from any device. */
 	let mine = $state.raw<MyRoom[]>([]);
 	let session = $state.raw<OnlineSession | null>(null);
@@ -131,16 +132,16 @@
 	}
 
 	function enter(entered: Entered, role: Role) {
-		const entry: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name: name.trim() };
+		const entry: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name: accountName ?? name.trim() };
 		if (!entered.token && role !== 'spectator') entry.account = true;
 		saveRoom(entry);
-		saveName(entry.name);
+		if (!accountName) saveName(entry.name);
 		saved = entry;
 		openSession(entry);
 	}
 
 	function cleanName(): string | null {
-		const trimmed = name.trim();
+		const trimmed = accountName ?? name.trim();
 		if (trimmed === '') {
 			failure = 'Enter a name so your opponent knows who they are playing.';
 			return null;
@@ -227,7 +228,7 @@
 
 	/** Picks up a signed-in game from the account's list, wherever it was started. */
 	function rejoinMine(entry: MyRoom) {
-		const room: SavedRoom = { code: entry.room.code, token: '', role: entry.seat, name: name.trim(), account: true };
+		const room: SavedRoom = { code: entry.room.code, token: '', role: entry.seat, name: accountName ?? name.trim(), account: true };
 		saveRoom(room);
 		saved = room;
 		openSession(room);
@@ -237,10 +238,7 @@
 		try {
 			meta = await fetchMeta();
 			metaFailed = false;
-			if (!accounts) {
-				accounts = accountsFor(meta);
-				void accounts?.start().then(refreshMine);
-			}
+			void accountStore.load(meta).then(refreshMine);
 		} catch {
 			metaFailed = true;
 		}
@@ -297,6 +295,12 @@
 	function wake() {
 		if (typeof document !== 'undefined' && document.visibilityState === 'visible') session?.nudge();
 	}
+
+	// Signing in or out in the header changes which games are this player's.
+	$effect(() => {
+		void accountStore.account?.id;
+		untrack(() => void refreshMine());
+	});
 
 	$effect(() => {
 		if (!session) return;
@@ -426,7 +430,6 @@
 		<a class="back" href="/">← Menu</a>
 		<h1>Play with a friend</h1>
 		{#if accounts}
-			<div class="account"><AccountChip client={accounts} onSignIn={() => accounts?.openPopup()} /></div>
 			<p class="lede">Make a private room, then send your friend the code or the link. These games are not rated.</p>
 		{:else}
 			<p class="lede">
@@ -468,19 +471,21 @@
 			</section>
 		{/each}
 
-		<fieldset class="who">
-			<legend>Your name</legend>
-			<input
-				type="text"
-				bind:value={name}
-				maxlength={maxName}
-				autocomplete="nickname"
-				autocapitalize="words"
-				spellcheck="false"
-				aria-label="Your name"
-				placeholder="What should your opponent call you?"
-			/>
-		</fieldset>
+		{#if !accountName}
+			<fieldset class="who">
+				<legend>Your name</legend>
+				<input
+					type="text"
+					bind:value={name}
+					maxlength={maxName}
+					autocomplete="nickname"
+					autocapitalize="words"
+					spellcheck="false"
+					aria-label="Your name"
+					placeholder="What should your opponent call you?"
+				/>
+			</fieldset>
+		{/if}
 
 		<form
 			class="block"
@@ -597,11 +602,6 @@
 	.lede {
 		margin: 0;
 		color: var(--muted);
-	}
-
-	.account :global(button) {
-		min-height: 2.5rem;
-		padding: 0.3rem 0.9rem;
 	}
 
 	.block,
