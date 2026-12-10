@@ -8,6 +8,7 @@
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 
+use crate::bot::{Bot as DsBot, Difficulty};
 use crate::game::{
     self as ds, Game as DsGame, GameError, GameRecord as DsRecord, GameResult, Phase,
 };
@@ -450,6 +451,72 @@ impl AnyGame {
         match self {
             AnyGame::Ds(game) => game.setup_unready(player),
             AnyGame::Stratego(game) => game.setup_unready(player),
+        }
+    }
+}
+
+/// A computer player for either mode. Like the bots it wraps, every decision
+/// is a pure function of the seed, the ply, the seat and the views it was
+/// shown on its own turns, so [`AnyBot::resume`] rebuilds it exactly.
+#[derive(Debug, Clone)]
+pub enum AnyBot {
+    Ds(Box<DsBot>),
+    Stratego(Box<stratego::Bot>),
+}
+
+impl AnyBot {
+    pub fn new(variant: Variant, difficulty: Difficulty, me: Player, seed: u64) -> AnyBot {
+        match variant {
+            Variant::FieldTactics => AnyBot::Ds(Box::new(DsBot::new(difficulty, me, seed))),
+            Variant::Stratego => {
+                AnyBot::Stratego(Box::new(stratego::Bot::new(difficulty, me, seed)))
+            }
+        }
+    }
+
+    /// The bot as it would be after the first `actions` actions of `record`.
+    pub fn resume(
+        difficulty: Difficulty,
+        me: Player,
+        seed: u64,
+        record: &AnyRecord,
+        actions: usize,
+    ) -> Result<AnyBot, GameError> {
+        Ok(match record {
+            AnyRecord::Ds(record) => AnyBot::Ds(Box::new(DsBot::resume(
+                difficulty, me, seed, record, actions,
+            )?)),
+            AnyRecord::Stratego(record) => AnyBot::Stratego(Box::new(stratego::Bot::resume(
+                difficulty, me, seed, record, actions,
+            )?)),
+        })
+    }
+
+    pub fn variant(&self) -> Variant {
+        match self {
+            AnyBot::Ds(_) => Variant::FieldTactics,
+            AnyBot::Stratego(_) => Variant::Stratego,
+        }
+    }
+
+    pub fn difficulty(&self) -> Difficulty {
+        match self {
+            AnyBot::Ds(bot) => bot.difficulty(),
+            AnyBot::Stratego(bot) => bot.difficulty(),
+        }
+    }
+
+    /// The move for `view` as `(from, to)` row/column pairs, or `None` when
+    /// it is not this bot's turn or the view is of the other mode.
+    pub fn choose_cells(&mut self, view: &AnyView) -> Option<((u8, u8), (u8, u8))> {
+        match (self, view) {
+            (AnyBot::Ds(bot), AnyView::Ds(view)) => bot
+                .choose_move(view)
+                .map(|m| ((m.from.row(), m.from.col()), (m.to.row(), m.to.col()))),
+            (AnyBot::Stratego(bot), AnyView::Stratego(view)) => bot
+                .choose_move(view)
+                .map(|m| ((m.from.row(), m.from.col()), (m.to.row(), m.to.col()))),
+            _ => None,
         }
     }
 }

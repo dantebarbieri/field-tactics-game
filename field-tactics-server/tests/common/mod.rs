@@ -455,6 +455,32 @@ pub async fn play_plies(
     views
 }
 
+/// Plays `me` against a bot seated by the server: a legal random move on each
+/// of `me`'s turns, until the game ends. Returns the `game_over` frame.
+pub async fn play_against_bot(client: &mut Client, me: &str, rng: &mut Rng) -> Value {
+    let mut moved_at = None;
+    for _ in 0..50_000 {
+        let frame = client.frame().await;
+        match frame["type"].as_str() {
+            Some("game_over") => return frame,
+            Some("view" | "welcome") => {
+                let view = &frame["view"];
+                let ply = view["ply"].as_u64();
+                if view["phase"] == "play" && view["turn"] == me && moved_at != ply {
+                    moved_at = ply;
+                    let moves = view["legal_moves"].as_array().unwrap();
+                    let choice = &moves[rng.below(moves.len())];
+                    client
+                        .send(json!({ "type": "move", "from": choice["from"], "to": choice["to"] }))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("the game against the bot did not end");
+}
+
 /// Plays legal random moves, taken from each mover's own `legal_moves`, until
 /// the game ends. Every connection in `watchers` is read in step so its log is
 /// complete. Returns the `game_over` frame the south player received.

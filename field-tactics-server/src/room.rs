@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use field_tactics_core::{
-    AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, GameError, PerPlayer, Phase, Player,
+    AnyBot, AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, Difficulty, GameError, PerPlayer,
+    Phase, Player,
 };
 use rand::Rng;
 use serde_json::Value;
@@ -35,7 +36,7 @@ use crate::protocol::{
 use crate::store::{
     GameConfig, GameOp, GameRow, LoggedAction, Matching, Status, Store, StoredSeat,
 };
-use crate::{ledger, replay, store, util};
+use crate::{bots, ledger, replay, store, util};
 use field_tactics_core::{EndReason, Variant};
 use game_accounts::protocol::{
     AbandonReason, MatchResult, MatchSource, OpenMatch, Opened, OutcomeKind, Placement, Seat,
@@ -166,6 +167,66 @@ struct Member {
     /// Who signed in on the current connection, so a revoked session or a
     /// suspended account can be disconnected.
     auth: Option<game_accounts::Player>,
+    /// Set for a seat the server plays itself. A bot is always present: it
+    /// never runs an abandon clock and needs no connection.
+    bot: Option<Difficulty>,
+}
+
+/// A bot to seat: its difficulty and, when accounts know it, its account
+/// and name.
+#[derive(Debug, Clone)]
+pub struct BotSeat {
+    pub difficulty: Difficulty,
+    pub account: Option<(Uuid, String)>,
+}
+
+/// One seat of a queue room.
+#[derive(Debug, Clone)]
+pub enum QueueSeat {
+    Human(Uuid),
+    Bot(BotSeat),
+}
+
+/// A bot's move being worked out away from the room lock.
+pub struct BotJob {
+    seat: Player,
+    game_no: u32,
+    ply: u32,
+    bot: AnyBot,
+    view: AnyView,
+}
+
+impl std::fmt::Debug for BotJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BotJob")
+            .field("seat", &self.seat)
+            .field("game_no", &self.game_no)
+            .field("ply", &self.ply)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A bot's decided move, to hand back to the room.
+pub struct BotMove {
+    seat: Player,
+    game_no: u32,
+    ply: u32,
+    bot: AnyBot,
+    cells: Option<((u8, u8), (u8, u8))>,
+}
+
+impl BotJob {
+    /// Decides the move. This is the slow part; it needs no lock.
+    pub fn run(mut self) -> BotMove {
+        let cells = self.bot.choose_cells(&self.view);
+        BotMove {
+            seat: self.seat,
+            game_no: self.game_no,
+            ply: self.ply,
+            bot: self.bot,
+            cells,
+        }
+    }
 }
 
 /// Whether forfeits (turn timer, abandonment) may be applied right now.
@@ -209,6 +270,11 @@ pub fn variant_name(variant: Variant) -> &'static str {
 /// The casual (unrated) pool of a variant: private rooms and rematches.
 pub fn casual_pool(variant: Variant) -> String {
     format!("{}:casual", variant_name(variant))
+}
+
+/// The rated pool of a variant: `stratego:1v1`, `fieldtactics:1v1`.
+pub fn rated_pool(variant: Variant) -> String {
+    format!("{}:1v1", variant_name(variant))
 }
 
 fn seat_number(player: Player) -> u16 {
@@ -355,6 +421,11 @@ pub struct Room {
     forfeit_kind: OutcomeKind,
     /// When the current game began (Unix seconds), for the reported duration.
     game_started: i64,
+    /// Each bot seat's bot, kept between its turns. Rebuilt from the record
+    /// when missing (after a restart), which gives the same bot.
+    bot_brains: PerPlayer<Option<AnyBot>>,
+    /// A bot whose move is being worked out.
+    bot_thinking: Option<Player>,
 }
 
 impl Room {
@@ -401,6 +472,11 @@ impl Room {
             queue: None,
             forfeit_kind: OutcomeKind::Timeout,
             game_started: unix_now(),
+            bot_brains: PerPlayer {
+                south: None,
+                north: None,
+            },
+            bot_thinking: None,
         };
         room.last_key = Some(room.summary(now).key());
         room
@@ -490,14 +566,14 @@ impl Room {
         self.close_all(Some((code, message)), 4410, "match void");
     }
 
-    /// A room the accounts queue asked for: both seats reserved for the
-    /// given accounts. Play waits until both have connected and accounts has
-    /// opened the match.
+    /// A room the accounts queue asked for: both seats reserved, for the
+    /// given accounts or bots. Play waits until every human has connected
+    /// and accounts has opened the match.
     pub fn reserve_queue(
         &mut self,
         request_id: Uuid,
         matching: Matching,
-        seats: [Uuid; 2],
+        seats: [QueueSeat; 2],
         join_deadline: Instant,
         now: Instant,
     ) {
@@ -507,8 +583,11 @@ impl Room {
             join_deadline,
             state: QueueState::Waiting,
         });
-        for (player, account) in Player::BOTH.into_iter().zip(seats) {
-            let member = self.account_member(account, "Player", now);
+        for (player, seat) in Player::BOTH.into_iter().zip(seats) {
+            let member = match seat {
+                QueueSeat::Human(account) => self.account_member(account, "Player", now),
+                QueueSeat::Bot(bot) => self.bot_member(&bot, now),
+            };
             self.seats[player] = Some(member);
         }
         self.save_game();
@@ -521,9 +600,11 @@ impl Room {
         if queue.state != QueueState::Waiting || now >= queue.join_deadline || self.closed {
             return None;
         }
-        let everyone = Player::BOTH
-            .iter()
-            .all(|p| self.seats[*p].as_ref().is_some_and(|m| m.auth.is_some()));
+        let everyone = Player::BOTH.iter().all(|p| {
+            self.seats[*p]
+                .as_ref()
+                .is_some_and(|m| m.auth.is_some() || m.bot.is_some())
+        });
         if !everyone {
             return None;
         }
@@ -617,12 +698,14 @@ impl Room {
         let persist = self.persist.as_ref()?;
         let local_ref = ledger::match_ref(&persist.local_ref)?;
         let mut seats = Vec::with_capacity(2);
+        let mut bots = false;
         for player in Player::BOTH {
-            let account = self.seats[player].as_ref()?.account?;
+            let member = self.seats[player].as_ref()?;
+            bots |= member.bot.is_some();
             seats.push(Seat {
                 seat: seat_number(player),
-                account_id: account,
-                bot: false,
+                account_id: member.account?,
+                bot: member.bot.is_some(),
             });
         }
         Some(OpenMatch {
@@ -631,6 +714,8 @@ impl Room {
             rules_version: field_tactics_core::RULES_REV.to_string(),
             source: if matching.request_id.is_some() {
                 MatchSource::Queue
+            } else if bots && matching.rated {
+                MatchSource::RatedBots
             } else {
                 MatchSource::Room
             },
@@ -813,6 +898,7 @@ impl Room {
                 name: m.name.clone(),
                 token_hash: m.token_hash.clone(),
                 account_id: m.account,
+                bot: m.bot,
             })
         };
         let row = GameRow {
@@ -915,6 +1001,7 @@ impl Room {
                     absent_since: now,
                     account: seat.account_id,
                     auth: None,
+                    bot: seat.bot,
                 }
             });
         }
@@ -1041,7 +1128,10 @@ impl Room {
 
     pub fn summary(&self, now: Instant) -> RoomSummary {
         let name = |seat: &Option<Member>| seat.as_ref().map(|m| m.name.clone());
-        let live = |seat: &Option<Member>| seat.as_ref().is_some_and(|m| m.conn.is_some());
+        let live = |seat: &Option<Member>| {
+            seat.as_ref()
+                .is_some_and(|m| m.conn.is_some() || m.bot.is_some())
+        };
         RoomSummary {
             code: self.code.clone(),
             phase: self.phase(),
@@ -1063,6 +1153,10 @@ impl Room {
                 player,
                 remaining_ms: millis_until(at, now),
             }),
+            bots: PerPlayer {
+                south: self.bot_of(Player::South),
+                north: self.bot_of(Player::North),
+            },
         }
     }
 
@@ -1093,8 +1187,48 @@ impl Room {
             absent_since: now,
             account: None,
             auth: None,
+            bot: None,
         };
         (member, token)
+    }
+
+    /// A seat the server plays. Like an account seat it has no bearer
+    /// token, so no connection can claim it.
+    fn bot_member(&mut self, bot: &BotSeat, now: Instant) -> Member {
+        let name = bot
+            .account
+            .as_ref()
+            .map_or_else(|| bots::default_name(bot.difficulty), |(_, n)| n.clone());
+        Member {
+            id: self.next_id(),
+            token_hash: String::new(),
+            name: util::sanitize_name(&name, self.cfg.max_name_chars, "Bot"),
+            conn: None,
+            absent_since: now,
+            account: bot.account.as_ref().map(|(id, _)| *id),
+            auth: None,
+            bot: Some(bot.difficulty),
+        }
+    }
+
+    /// Seats a bot. Used right after `new`, before the creator is seated.
+    pub fn seat_bot(&mut self, seat: Player, bot: &BotSeat, now: Instant) {
+        let member = self.bot_member(bot, now);
+        self.seats[seat] = Some(member);
+    }
+
+    /// Makes the room's games Rated vs bots in `pool`: reported with source
+    /// `rated_bots`, and rated if accounts agrees. Used right after
+    /// `enable_accounts`.
+    pub fn rate_vs_bots(&mut self, pool: String) {
+        if let Some(matching) = &mut self.matching {
+            matching.pool = pool;
+            matching.rated = true;
+        }
+    }
+
+    fn bot_of(&self, seat: Player) -> Option<Difficulty> {
+        self.seats[seat].as_ref().and_then(|m| m.bot)
     }
 
     /// A seat held by an account. It has no bearer token: the player signs
@@ -1108,6 +1242,7 @@ impl Room {
             absent_since: now,
             account: Some(account),
             auth: None,
+            bot: None,
         }
     }
 
@@ -1388,6 +1523,11 @@ impl Room {
             self.rematch = PerPlayer::default();
             self.turn_deadline = None;
             self.abandon = None;
+            self.bot_brains = PerPlayer {
+                south: None,
+                north: None,
+            };
+            self.bot_thinking = None;
             tracing::info!(room = %self.code, game = self.games, "rematch started");
             self.broadcast_state(now, None, false);
         }
@@ -1411,6 +1551,11 @@ impl Room {
         }
         let ended = after == Phase::Over && before != Phase::Over;
         if ended {
+            for seat in Player::BOTH {
+                if self.bot_of(seat).is_some() {
+                    self.rematch[seat] = true;
+                }
+            }
             tracing::info!(
                 room = %self.code,
                 game = self.games,
@@ -1534,6 +1679,120 @@ impl Room {
         }
     }
 
+    /// Whether a bot may act now: the room is live, full, opened and not
+    /// paused for an update.
+    fn bots_can_act(&self) -> bool {
+        !self.closed
+            && self.paused.is_none()
+            && !self.awaiting_open()
+            && self.seats.south.is_some()
+            && self.seats.north.is_some()
+    }
+
+    /// Sets up every bot seat that is not ready yet: a random layout, then
+    /// ready. Quick, so it runs inline.
+    fn bot_setup(&mut self, now: Instant) {
+        if !self.bots_can_act() || self.game.phase() != Phase::Setup {
+            return;
+        }
+        for seat in Player::BOTH {
+            if self.bot_of(seat).is_none() || self.game.phase() != Phase::Setup {
+                continue;
+            }
+            // Refused once the bot is ready.
+            if self.play_op(seat, GameOp::RandomFill, now).is_err() {
+                continue;
+            }
+            let before = self.game.phase();
+            match self.play_op(seat, GameOp::Ready, now) {
+                Ok(report) => self.after_action(before, now, report),
+                Err(error) => {
+                    tracing::error!(room = %self.code, ?seat, error = %error.message, "bot could not ready");
+                }
+            }
+        }
+    }
+
+    /// The bot move due now, to be worked out away from the room lock and
+    /// handed back to `bot_done`. `None` when no bot is to move or one is
+    /// already thinking.
+    pub fn bot_job(&mut self) -> Option<BotJob> {
+        if !self.bots_can_act() || self.game.phase() != Phase::Play || self.bot_thinking.is_some() {
+            return None;
+        }
+        let seat = self.game.turn();
+        let difficulty = self.bot_of(seat)?;
+        let bot = match self.bot_brains[seat].take() {
+            Some(bot) => bot,
+            None => {
+                let record = self.game.record()?;
+                let actions = record.action_count();
+                match AnyBot::resume(
+                    difficulty,
+                    seat,
+                    bots::bot_seed(self.seed, seat),
+                    &record,
+                    actions,
+                ) {
+                    Ok(bot) => bot,
+                    Err(error) => {
+                        tracing::error!(room = %self.code, ?seat, %error, "bot could not resume");
+                        return None;
+                    }
+                }
+            }
+        };
+        self.bot_thinking = Some(seat);
+        Some(BotJob {
+            seat,
+            game_no: self.games,
+            ply: self.game.ply(),
+            bot,
+            view: self.game.view(Some(seat)),
+        })
+    }
+
+    /// Plays a bot's worked-out move, if the game is still where it was
+    /// when the bot started thinking.
+    pub fn bot_done(&mut self, done: BotMove, now: Instant) {
+        if self.bot_thinking == Some(done.seat) {
+            self.bot_thinking = None;
+        }
+        let current = !self.closed
+            && self.paused.is_none()
+            && self.games == done.game_no
+            && self.game.phase() == Phase::Play
+            && self.game.ply() == done.ply
+            && self.game.turn() == done.seat
+            && self.bot_of(done.seat).is_some();
+        if !current {
+            return;
+        }
+        let Some((from, to)) = done.cells else {
+            tracing::error!(room = %self.code, seat = ?done.seat, "bot found no move");
+            return;
+        };
+        self.process_deadlines(now);
+        if self.game.phase() != Phase::Play || self.game.ply() != done.ply {
+            return;
+        }
+        let before = self.game.phase();
+        let op = GameOp::Move {
+            from: [from.0, from.1],
+            to: [to.0, to.1],
+        };
+        match self.play_op(done.seat, op, now) {
+            Ok(report) => {
+                self.bot_brains[done.seat] = Some(done.bot);
+                self.after_action(before, now, report);
+            }
+            Err(error) => {
+                tracing::error!(room = %self.code, seat = ?done.seat, error = %error.message, "bot move refused");
+            }
+        }
+        self.finish_op(now, None);
+    }
+
     fn connection_count(&self) -> usize {
         let seats = Player::BOTH
             .iter()
@@ -1544,7 +1803,8 @@ impl Room {
 
     /// Recomputes who, if anyone, is running out the abandon clock.
     fn refresh_abandon(&mut self, now: Instant) {
-        let present = |seat: &Option<Member>| seat.as_ref().map(|m| m.conn.is_some());
+        let present =
+            |seat: &Option<Member>| seat.as_ref().map(|m| m.conn.is_some() || m.bot.is_some());
         let target = if self.game.phase() == Phase::Play {
             match (present(&self.seats.south), present(&self.seats.north)) {
                 (Some(false), Some(true)) => Some(Player::South),
@@ -1564,6 +1824,7 @@ impl Room {
     /// Housekeeping after any state change: abandon clock, emptiness, and a
     /// `room` frame when the public facts changed.
     fn finish_op(&mut self, now: Instant, skip_conn: Option<u64>) {
+        self.bot_setup(now);
         let mut skip = skip_conn;
         // Sending can drop a slow connection, which changes the facts again.
         for _ in 0..4 {
@@ -2304,5 +2565,90 @@ mod tests {
             f.room.summary(f.t0).variant,
             field_tactics_core::Variant::Stratego
         );
+    }
+
+    /// A room with a bot in both seats: not something players can make, but
+    /// it drives the bot loop with nobody else involved.
+    fn bot_room(rules: AnyRules, seed: u64, t0: Instant) -> Room {
+        let mut room = Room::new(
+            "BOTTY".to_string(),
+            Arc::new(Config::default()),
+            rules,
+            None,
+            t0,
+            None,
+        );
+        room.seed = seed;
+        room.game = new_game(rules, seed);
+        for seat in Player::BOTH {
+            let bot = BotSeat {
+                difficulty: Difficulty::Sergeant,
+                account: None,
+            };
+            room.seat_bot(seat, &bot, t0);
+        }
+        // Bots set up as soon as an operation finishes.
+        room.tick(t0);
+        assert_eq!(room.game.phase(), Phase::Play);
+        room
+    }
+
+    /// Plays the game out, or `limit` moves of it. With `rebuild`
+    /// every move comes from a bot rebuilt from the game record, as after a
+    /// restart.
+    fn bot_moves(room: &mut Room, rebuild: bool, limit: usize, t0: Instant) -> Vec<[u8; 4]> {
+        let mut moves = Vec::new();
+        while room.game.phase() == Phase::Play && moves.len() < limit {
+            if rebuild {
+                room.bot_brains = PerPlayer {
+                    south: None,
+                    north: None,
+                };
+            }
+            let job = room.bot_job().expect("a bot is on turn");
+            assert!(room.bot_job().is_none(), "one bot thinks at a time");
+            let done = job.run();
+            let ((a, b), (c, d)) = done.cells.expect("the bot found a move");
+            moves.push([a, b, c, d]);
+            room.bot_done(done, t0);
+        }
+        moves
+    }
+
+    #[test]
+    fn bots_play_whole_games_and_a_rebuilt_bot_plays_the_same_moves() {
+        for rules in [ds(), stratego()] {
+            let t0 = Instant::now();
+            let mut room = bot_room(rules, 42, t0);
+            let moves = bot_moves(&mut room, false, 20_000, t0);
+            // The game ended and both bots voted for a rematch.
+            assert_eq!(
+                room.game.phase(),
+                Phase::Over,
+                "{rules:?} after {} moves",
+                moves.len()
+            );
+            assert!(room.rematch.south && room.rematch.north);
+
+            let mut rebuilt = bot_room(rules, 42, t0);
+            let prefix = bot_moves(&mut rebuilt, true, 60, t0);
+            assert_eq!(prefix[..], moves[..prefix.len()], "{rules:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_bot_move_is_dropped() {
+        let t0 = Instant::now();
+        let mut room = bot_room(ds(), 7, t0);
+        let job = room.bot_job().unwrap();
+        let ply = room.game.ply();
+        room.sync_pause(Some(t0 + secs(60)), t0);
+        room.bot_done(job.run(), t0);
+        assert_eq!(room.game.ply(), ply, "no move while paused");
+        room.sync_pause(None, t0);
+        // The dropped move freed the bot to think again.
+        let job = room.bot_job().unwrap();
+        room.bot_done(job.run(), t0);
+        assert_eq!(room.game.ply(), ply + 1);
     }
 }

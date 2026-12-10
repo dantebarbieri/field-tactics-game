@@ -7,13 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Client, TestServer, fast_config, start_game};
+use common::{Client, Rng, TestServer, fast_config, play_against_bot, start_game};
 use field_tactics_server::Config;
 use field_tactics_server::accounts::Accounts;
 use game_accounts::client::{AccountsClient, unix_now};
-use game_accounts::fake::FakeAccounts;
+use game_accounts::fake::{FakeAccounts, FakeMatch};
 use game_accounts::protocol::{
-    AccessClaims, AccountKind, AccountsEvent, EventEnvelope, RoomStart, Seat, Terminal, TimeControl,
+    AccessClaims, AccountKind, AccountsEvent, BotProfile, EventEnvelope, MatchSource, RoomStart,
+    Seat, Terminal, TimeControl,
 };
 use game_accounts::store::Store;
 use serde_json::{Value, json};
@@ -54,9 +55,13 @@ async fn start(dir: &Path) -> (TestServer, Arc<FakeAccounts>) {
 }
 
 async fn start_with(dir: &Path, fake: Arc<FakeAccounts>) -> TestServer {
+    start_configured(dir, fake, fast_config()).await
+}
+
+async fn start_configured(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -> TestServer {
     let server = TestServer::start(Config {
         state_dir: Some(dir.to_path_buf()),
-        ..fast_config()
+        ..config
     })
     .await;
     let url = format!("sqlite:{}?mode=rwc", dir.join("game.db").display());
@@ -357,7 +362,7 @@ async fn queue_room_opens_when_both_players_arrive() {
 }
 
 #[tokio::test]
-async fn queue_room_with_bots_is_declined() {
+async fn queue_room_with_an_unknown_bot_is_declined() {
     let dir = tempfile::tempdir().unwrap();
     let (_server, fake) = start(dir.path()).await;
     let request_id = Uuid::new_v4();
@@ -430,4 +435,255 @@ async fn reported_game_resumes_after_a_restart_and_still_reports() {
         .filter(|(_, path, _)| path.ends_with("/abandon"))
         .count();
     assert_eq!(terminals, 0, "a resumed game must not be abandoned");
+}
+
+const BOT_IDS: [(&str, u128); 2] = [("stratego-recruit", 0xB0), ("stratego-general", 0xB1)];
+
+/// Accounts' bot profiles for the Stratego Recruit and General.
+fn stratego_bots() -> Vec<BotProfile> {
+    BOT_IDS
+        .iter()
+        .map(|(strategy, id)| BotProfile {
+            strategy: (*strategy).into(),
+            strategy_version: field_tactics_server::bots::STRATEGY_VERSION.into(),
+            account_id: Uuid::from_u128(*id),
+            name: format!("Bot-{id:x}"),
+        })
+        .collect()
+}
+
+/// The match opened for room `code`, once accounts has it.
+async fn opened_match(fake: &FakeAccounts, code: &str) -> FakeMatch {
+    let mut found = None;
+    eventually("the match to open", || {
+        found = fake.calls().iter().find_map(|(method, path, _)| {
+            let id = (method == "PUT")
+                .then(|| path.strip_prefix("/internal/v1/matches/"))
+                .flatten()?
+                .parse::<Uuid>()
+                .ok()?;
+            fake.match_state(id).filter(|m| m.open.room_code == code)
+        });
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+#[tokio::test]
+async fn a_bot_seat_is_reported_with_its_bot_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    fake.set_bots(stratego_bots());
+    let server = start_with(dir.path(), fake.clone()).await;
+    let ann = sign_in(&fake, "Ann");
+    let (status, created) = server
+        .post_as(
+            "/api/rooms",
+            &json!({ "variant": "stratego", "bot": "recruit", "seat": "south" }),
+            &ann.token,
+        )
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let code = created["code"].as_str().unwrap().to_string();
+    let (_, room) = server.get(&format!("/api/rooms/{code}")).await;
+    assert_eq!(room["bots"]["north"], "recruit");
+    assert_eq!(room["names"]["north"], "Bot-b0", "{room}");
+
+    let game = opened_match(&fake, &code).await;
+    assert_eq!(game.open.source, MatchSource::Room);
+    assert_eq!(game.open.pool, "stratego:casual");
+    assert!(!game.open.rated);
+    let bot = game.open.seats.iter().find(|s| s.bot).unwrap();
+    assert_eq!(bot.account_id, Uuid::from_u128(0xB0));
+    assert_eq!(bot.seat, 1);
+
+    let mut client = server.connect_signed_in(&code, &ann.token).await;
+    client.until("welcome").await;
+    client.setup("random_fill").await;
+    client.setup("ready").await;
+    client.view_in_phase("play").await;
+    client.send(json!({ "type": "resign" })).await;
+    client.until("game_over").await;
+    eventually("the result", || fake.result_count() == 1).await;
+}
+
+#[tokio::test]
+async fn rated_against_a_bot_opens_as_rated_bots() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    fake.set_bots(stratego_bots());
+    let server = start_with(dir.path(), fake.clone()).await;
+    let ann = sign_in(&fake, "Ann");
+
+    // Only bots accounts knows, on the standard rules, can be rated.
+    for body in [
+        json!({ "variant": "field_tactics", "bot": "general", "rated": true }),
+        json!({ "variant": "stratego", "bot": "commander", "rated": true }),
+        json!({ "variant": "stratego", "bot": "general", "rated": true,
+                "rules": { "idle_plies_draw": 50 } }),
+    ] {
+        let (status, error) = server.post_as("/api/rooms", &body, &ann.token).await;
+        assert_eq!(
+            (status, &error["code"]),
+            (400, &json!("bad_rated")),
+            "{body}"
+        );
+    }
+
+    let (status, created) = server
+        .post_as(
+            "/api/rooms",
+            &json!({ "variant": "stratego", "bot": "general", "rated": true }),
+            &ann.token,
+        )
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let code = created["code"].as_str().unwrap().to_string();
+    let game = opened_match(&fake, &code).await;
+    assert_eq!(game.open.source, MatchSource::RatedBots);
+    assert_eq!(game.open.pool, "stratego:1v1");
+    assert!(game.open.rated);
+    assert_eq!(game.open.request_id, None);
+
+    let mut client = server.connect_signed_in(&code, &ann.token).await;
+    client.until("welcome").await;
+    client.setup("random_fill").await;
+    client.setup("ready").await;
+    client.view_in_phase("play").await;
+    client.send(json!({ "type": "resign" })).await;
+    client.until("game_over").await;
+    eventually("the rated result", || fake.result_count() == 1).await;
+}
+
+/// While accounts is unreachable nobody can vouch for the clocks, so a turn
+/// timer that runs out is extended rather than forfeited; once accounts is
+/// back the forfeit applies.
+#[tokio::test]
+async fn forfeits_are_withheld_while_accounts_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    fake.set_bots(stratego_bots());
+    let config = Config {
+        timer_options: vec![1],
+        timer_unit: Duration::from_millis(300),
+        tick_interval: Duration::from_millis(20),
+        ..fast_config()
+    };
+    let server = start_configured(dir.path(), fake.clone(), config).await;
+    let ann = sign_in(&fake, "Ann");
+    let (status, created) = server
+        .post_as(
+            "/api/rooms",
+            &json!({ "variant": "stratego", "bot": "recruit", "seat": "south", "timer_seconds": 1 }),
+            &ann.token,
+        )
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let code = created["code"].as_str().unwrap().to_string();
+    opened_match(&fake, &code).await;
+    let mut client = server.connect_signed_in(&code, &ann.token).await;
+    client.until("welcome").await;
+
+    // Accounts goes away (a failed health poll) before the clocks start;
+    // the background poller's first poll lands before that.
+    let accounts = server.state.accounts().unwrap();
+    eventually("accounts healthy", || accounts.client().penalties_allowed()).await;
+    for _ in 0..20 {
+        if !accounts.client().penalties_allowed() {
+            break;
+        }
+        fake.fail_next(503);
+        accounts.client().poll_health().await;
+    }
+    assert!(!accounts.client().penalties_allowed());
+
+    client.setup("random_fill").await;
+    client.setup("ready").await;
+    client
+        .view_where("ann on turn", |f| {
+            f["view"]["phase"] == "play" && f["view"]["turn"] == "south"
+        })
+        .await;
+    // Several turn periods pass without a forfeit.
+    let window = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Some(left) = window.checked_duration_since(tokio::time::Instant::now()) {
+        let _ = client.try_frame(left).await;
+    }
+    assert!(
+        client.log.iter().all(|f| f["type"] != "game_over"),
+        "forfeited while accounts was unreachable: {:?}",
+        client.log.iter().find(|f| f["type"] == "game_over")
+    );
+    assert_eq!(fake.result_count(), 0);
+
+    accounts.client().poll_health().await;
+    assert!(accounts.client().penalties_allowed());
+    let over = client.until("game_over").await;
+    assert_eq!(over["result"]["winner"], "north");
+    assert_eq!(over["result"]["reason"], "timeout");
+    eventually("the forfeit result", || fake.result_count() == 1).await;
+}
+
+/// Forward-compatible: should the accounts queue seat a bot, the room seats
+/// the engine bot and opens the match with it.
+#[tokio::test]
+async fn queue_room_with_a_known_bot_seats_the_engine_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    fake.set_bots(stratego_bots());
+    let server = start_with(dir.path(), fake.clone()).await;
+    let ann = sign_in(&fake, "Ann");
+    let request_id = Uuid::new_v4();
+    let event = AccountsEvent::CreateRoom {
+        request_id,
+        seats: vec![
+            Seat {
+                seat: 0,
+                account_id: Uuid::from_u128(0xB1),
+                bot: true,
+            },
+            Seat {
+                seat: 1,
+                account_id: ann.id,
+                bot: false,
+            },
+        ],
+        pool: "stratego:casual".into(),
+        rules_version: field_tactics_core::RULES_REV.to_string(),
+        variant: "stratego".into(),
+        rated: false,
+        time_control: TimeControl::Realtime { turn_secs: 0 },
+        start: RoomStart::OnJoin,
+        join_deadline: Some(unix_now() + 60),
+    };
+    let ack_path = format!("/internal/v1/room-requests/{request_id}");
+    let mut code = String::new();
+    publish_until(&fake, event, || {
+        let ack = fake
+            .calls()
+            .into_iter()
+            .find(|(_, path, _)| *path == ack_path)
+            .and_then(|(_, _, body)| body);
+        if let Some(body) = ack {
+            assert_eq!(body["state"], "created", "{body}");
+            code = body["room_code"].as_str().unwrap().to_string();
+            true
+        } else {
+            false
+        }
+    })
+    .await;
+    let mut client = server.connect_signed_in(&code, &ann.token).await;
+    let welcome = client.until("welcome").await;
+    assert_eq!(welcome["role"], "north");
+    let game = opened_match(&fake, &code).await;
+    assert_eq!(game.open.source, MatchSource::Queue);
+    assert!(game.open.seats.iter().any(|s| s.bot && s.seat == 0));
+    client.room_where(|r| r["phase"] == "setup").await;
+    client.setup("random_fill").await;
+    client.setup("ready").await;
+    let mut rng = Rng::new(5);
+    play_against_bot(&mut client, "north", &mut rng).await;
+    eventually("the result", || fake.result_count() == 1).await;
 }

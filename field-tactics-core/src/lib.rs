@@ -20,7 +20,7 @@ pub use game::{
 };
 pub use movegen::LateralMovement;
 pub use types::{Move, PerPlayer, PieceKind, Player, Pos};
-pub use variant::{AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, Variant};
+pub use variant::{AnyBot, AnyGame, AnyRecord, AnyReport, AnyRules, AnyView, Variant};
 pub use view::{PlayerView, YourFlag};
 
 use serde::Serialize;

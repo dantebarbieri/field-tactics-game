@@ -58,6 +58,12 @@ export interface RoomSummary {
 	names: { south: string | null; north: string | null };
 	/** Whether the seat holder has a live socket right now. */
 	connected: { south: boolean; north: boolean };
+	/**
+	 * Seats held by a server bot, with its difficulty. Absent when the room
+	 * has no bot. A bot seat is always connected and always votes for a
+	 * rematch.
+	 */
+	bots?: { south: Difficulty | null; north: Difficulty | null };
 	/** Spectators with a live socket. */
 	spectators: number;
 	/**
@@ -78,6 +84,9 @@ export interface RoomSummary {
 	 */
 	abandon: { player: Player; remaining_ms: number } | null;
 }
+
+/** Server bot strength, weakest first. */
+export type Difficulty = 'recruit' | 'sergeant' | 'commander' | 'general';
 
 /** The running turn clock. `player` is the one whose time is running. */
 export interface Deadline {
@@ -181,6 +190,17 @@ export interface CreateRoomRequest {
 	 */
 	rules?: Partial<AnyRuleSet>;
 	timer_seconds?: number | null; // null/absent = no timer; else one of Meta.timer_options
+	/**
+	 * Seat a server bot of this difficulty in the other seat. The room is
+	 * then full; the bot plays under the same rules and timers as a human.
+	 */
+	bot?: Difficulty;
+	/**
+	 * Accounts on only: rate the game against the bot in the variant's 1v1
+	 * pool (`stratego:1v1` / `fieldtactics:1v1`). Needs `bot`, a bot with an
+	 * account, the default rules and a signed-in player. Rematches are casual.
+	 */
+	rated?: boolean;
 }
 export interface CreateRoomResponse {
 	code: string;
@@ -194,7 +214,16 @@ export interface CreateRoomResponse {
 example a `variant` that is not a string), `400 bad_input` (`variant` is a
 string but not one of `Meta.variants`), `400 bad_rules` (`rules` is invalid for
 that variant), `400 bad_timer` (not in `timer_options`),
-`400 bad_seat`, `503 server_full` (room limit reached).
+`400 bad_seat`, `400 bad_bot` (`bot` is not a difficulty), `400 bad_rated`
+(`rated` without a bot, a bot without an account, or custom rules),
+`401 sign_in_required` (`rated` without accounts or a signed-in player),
+`503 server_full` (room limit reached).
+
+A room with a bot is otherwise an ordinary room: spectators may watch, the
+bot's moves arrive as `view` frames, and a game in progress survives a
+restart (the bot is rebuilt from the game record and plays the same moves it
+would have). With accounts on, the bot plays under its bot account from
+`bots.json`; without one it is named after its difficulty.
 
 ### `POST /api/rooms/{code}/join` - take the empty seat
 

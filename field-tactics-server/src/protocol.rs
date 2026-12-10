@@ -1,7 +1,7 @@
 //! The wire types. docs/PROTOCOL.md is the authoritative description.
 
 use field_tactics_core::{
-    AnyRecord, AnyReport, AnyRules, AnyView, GameResult, PerPlayer, Player, Variant,
+    AnyRecord, AnyReport, AnyRules, AnyView, Difficulty, GameResult, PerPlayer, Player, Variant,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,6 +53,13 @@ pub struct RoomSummary {
     pub rematch: PerPlayer<bool>,
     pub games: u32,
     pub abandon: Option<AbandonInfo>,
+    /// Seats the server plays, and how strongly. Absent when there are none.
+    #[serde(skip_serializing_if = "no_bots")]
+    pub bots: PerPlayer<Option<Difficulty>>,
+}
+
+fn no_bots(bots: &PerPlayer<Option<Difficulty>>) -> bool {
+    bots.south.is_none() && bots.north.is_none()
 }
 
 /// What decides whether a `room` frame is worth sending: everything in the
@@ -66,6 +73,7 @@ pub struct RoomKey {
     rematch: PerPlayer<bool>,
     games: u32,
     abandon: Option<Player>,
+    bots: PerPlayer<Option<Difficulty>>,
 }
 
 impl RoomSummary {
@@ -78,6 +86,7 @@ impl RoomSummary {
             rematch: self.rematch,
             games: self.games,
             abandon: self.abandon.as_ref().map(|a| a.player),
+            bots: self.bots,
         }
     }
 }
@@ -208,6 +217,15 @@ pub struct CreateRoomRequest {
     pub rules: Option<Value>,
     #[serde(default)]
     pub timer_seconds: Option<u32>,
+    /// Play the server's bot instead of waiting for a second player:
+    /// `recruit`, `sergeant`, `commander` or `general`. The bot takes the
+    /// seat the creator did not.
+    #[serde(default)]
+    pub bot: Option<String>,
+    /// With `bot`, a signed-in creator may ask for a rated game (Rated vs
+    /// bots). Accounts decides whether it counts.
+    #[serde(default)]
+    pub rated: bool,
 }
 
 #[derive(Debug, Deserialize)]
