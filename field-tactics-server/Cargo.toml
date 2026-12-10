@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "HTTP and WebSocket server for online Field Tactics"
-default-run = "field-tactics-server"
 
 [dependencies]
 field-tactics-core = { path = "../field-tactics-core" }
