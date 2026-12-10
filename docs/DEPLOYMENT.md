@@ -258,17 +258,19 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
      a `version` (`STRATEGY_VERSION`); bump it in
      `field-tactics-server/src/bots.rs` and in `bots.json` whenever a bot's
      play changes, so its rating restarts.
-     The accounts queue does not assign bots yet; a queue room with a bot
-     seat would seat the engine bot, but accounts only offers rated bot
-     games through private rooms (`rated: true`).
+     A game with a bot seat is always casual: bots have ratings to compare
+     against (shown on their profiles and seat badges), but a human never
+     wins or loses points to one. The server refuses `rated: true` on
+     private rooms and declines rated queue rooms with a bot seat. The
+     accounts queue does not assign bots yet; a casual queue room with a bot
+     seat would seat the engine bot.
   7. Import the bots' fixed ratings after the bot sync:
      `accounts-admin calibration import calibration/stratego-1v1.json` and
      `accounts-admin calibration import calibration/fieldtactics-1v1.json`.
      The accounts service must be configured with
      `ACCOUNTS_ENGINE_BUILD_STRATEGO` and `ACCOUNTS_RULES_VERSION_STRATEGO`
      equal to the files' `engine_build` and `rules_version`, or it refuses
-     the import. Until a bot is calibrated, rated games against it are
-     unrated. See `calibration/README.md` for what the files hold and when
+     the import. A bot without a calibration shows no rating. See `calibration/README.md` for what the files hold and when
      to recalibrate.
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are

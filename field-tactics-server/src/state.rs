@@ -24,7 +24,7 @@ use crate::protocol::{
     ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, RoomSummary,
     SpectateResponse,
 };
-use crate::room::{BotSeat, Conn, QueueSeat, Refusal, Restored, Room, RoomError, Who, rated_pool};
+use crate::room::{BotSeat, Conn, QueueSeat, Refusal, Restored, Room, RoomError, Who};
 use crate::store::{self, Matching, Status, Store, StoreError};
 use crate::{bots, ledger, util};
 
@@ -412,6 +412,9 @@ impl AppState {
             (QueueSeat::Human(a), QueueSeat::Human(b)) if a == b => {
                 return Err("seats must be held by two players".into());
             }
+            (QueueSeat::Bot(_), _) | (_, QueueSeat::Bot(_)) if rated => {
+                return Err("games with a bot are never rated".into());
+            }
             _ => {}
         }
         let accounts_by_seat = [first, second];
@@ -694,7 +697,6 @@ impl AppState {
                 ApiError::bad_request("bad_input", "variant must be field_tactics or stratego")
             })?,
         };
-        let custom_rules = req.rules.as_ref().is_some_and(|r| !r.is_null());
         let rules = parse_rules(variant, req.rules)?;
         if req
             .timer_seconds
@@ -730,26 +732,12 @@ impl AppState {
                 })
             }
         };
-        let rated_pool = if req.rated {
-            let Some(bot) = &bot else {
-                return Err(ApiError::bad_request(
-                    "bad_rated",
-                    "only games against a bot can be rated here; use the queue",
-                ));
-            };
-            if player.is_none() || self.accounts().is_none() || self.store.is_none() {
-                return Err(crate::accounts::sign_in_required());
-            }
-            if bot.account.is_none() || custom_rules {
-                return Err(ApiError::bad_request(
-                    "bad_rated",
-                    "rated games use the standard rules against a known bot",
-                ));
-            }
-            Some(rated_pool(variant))
-        } else {
-            None
-        };
+        if req.rated {
+            return Err(ApiError::bad_request(
+                "bad_rated",
+                "private rooms and games against bots are never rated; use the queue",
+            ));
+        }
 
         let now = Instant::now();
         let mut rooms = self.write_rooms();
@@ -768,9 +756,7 @@ impl AppState {
         if let Some(accounts) = self.accounts() {
             room.enable_accounts(accounts.penalty_gate());
         }
-        if let Some(pool) = rated_pool {
-            room.rate_vs_bots(pool);
-        }
+
         if let Some(bot) = &bot {
             room.seat_bot(seat.opponent(), bot, now);
         }

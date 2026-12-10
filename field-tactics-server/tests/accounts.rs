@@ -508,20 +508,18 @@ async fn a_bot_seat_is_reported_with_its_bot_account() {
     eventually("the result", || fake.result_count() == 1).await;
 }
 
+/// Humans never win or lose rating points to a bot: asking for a rated
+/// private room is refused, with or without a bot.
 #[tokio::test]
-async fn rated_against_a_bot_opens_as_rated_bots() {
+async fn games_against_bots_are_never_rated() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
     fake.set_bots(stratego_bots());
     let server = start_with(dir.path(), fake.clone()).await;
     let ann = sign_in(&fake, "Ann");
-
-    // Only bots accounts knows, on the standard rules, can be rated.
     for body in [
-        json!({ "variant": "field_tactics", "bot": "general", "rated": true }),
-        json!({ "variant": "stratego", "bot": "commander", "rated": true }),
-        json!({ "variant": "stratego", "bot": "general", "rated": true,
-                "rules": { "idle_plies_draw": 50 } }),
+        json!({ "variant": "stratego", "bot": "general", "rated": true }),
+        json!({ "variant": "stratego", "rated": true }),
     ] {
         let (status, error) = server.post_as("/api/rooms", &body, &ann.token).await;
         assert_eq!(
@@ -531,31 +529,38 @@ async fn rated_against_a_bot_opens_as_rated_bots() {
         );
     }
 
-    let (status, created) = server
-        .post_as(
-            "/api/rooms",
-            &json!({ "variant": "stratego", "bot": "general", "rated": true }),
-            &ann.token,
-        )
-        .await;
-    assert_eq!(status, 201, "{created}");
-    let code = created["code"].as_str().unwrap().to_string();
-    let game = opened_match(&fake, &code).await;
-    assert_eq!(game.open.source, MatchSource::RatedBots);
-    assert_eq!(game.open.pool, "stratego:1v1");
-    assert!(game.open.rated);
-    assert_eq!(game.open.request_id, None);
-
-    let mut client = server.connect_signed_in(&code, &ann.token).await;
-    client.until("welcome").await;
-    client.setup("random_fill").await;
-    client.setup("ready").await;
-    client.view_in_phase("play").await;
-    client.send(json!({ "type": "resign" })).await;
-    client.until("game_over").await;
-    eventually("the rated result", || fake.result_count() == 1).await;
+    // The queue cannot make one rated either.
+    let request_id = Uuid::new_v4();
+    let event = AccountsEvent::CreateRoom {
+        request_id,
+        seats: vec![
+            Seat {
+                seat: 0,
+                account_id: Uuid::from_u128(0xB1),
+                bot: true,
+            },
+            Seat {
+                seat: 1,
+                account_id: ann.id,
+                bot: false,
+            },
+        ],
+        pool: "stratego:1v1".into(),
+        rules_version: field_tactics_core::RULES_REV.to_string(),
+        variant: "stratego".into(),
+        rated: true,
+        time_control: TimeControl::Realtime { turn_secs: 0 },
+        start: RoomStart::OnJoin,
+        join_deadline: Some(unix_now() + 60),
+    };
+    let ack_path = format!("/internal/v1/room-requests/{request_id}");
+    publish_until(&fake, event, || {
+        fake.calls().iter().any(|(_, path, body)| {
+            *path == ack_path && body.as_ref().is_some_and(|b| b["state"] == "failed")
+        })
+    })
+    .await;
 }
-
 /// While accounts is unreachable nobody can vouch for the clocks, so a turn
 /// timer that runs out is extended rather than forfeited; once accounts is
 /// back the forfeit applies.
