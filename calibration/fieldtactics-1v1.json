@@ -1,0 +1,232 @@
+{
+  "format_version": 1,
+  "algo_version": "skillratings-0.29.3/adapter-1",
+  "pool": "fieldtactics:1v1",
+  "engine_build": "20081928308dc924e8f7db45ecaa079e4721c342",
+  "rules_version": "2",
+  "fitting_games": 40000,
+  "held_out_games": 2000,
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "held_out_seed": 909,
+  "spec": {
+    "model": "glicko2",
+    "parameters": [
+      {
+        "id": "fieldtactics-recruit",
+        "kind": "bot"
+      },
+      {
+        "id": "fieldtactics-sergeant",
+        "kind": "bot"
+      },
+      {
+        "id": "fieldtactics-commander",
+        "kind": "bot"
+      },
+      {
+        "id": "fieldtactics-general",
+        "kind": "bot"
+      }
+    ],
+    "anchor": 2
+  },
+  "fit": {
+    "estimates": [
+      {
+        "id": "fieldtactics-recruit",
+        "kind": "bot",
+        "latent": 1239.783459342563,
+        "standard_error": 3.6032335012772654,
+        "interval_95": [
+          1232.7211216800595,
+          1246.8457970050665
+        ],
+        "fixed_uncertainty": 30.0
+      },
+      {
+        "id": "fieldtactics-sergeant",
+        "kind": "bot",
+        "latent": 1395.311928823185,
+        "standard_error": 3.23200507682839,
+        "interval_95": [
+          1388.9771988726015,
+          1401.6466587737686
+        ],
+        "fixed_uncertainty": 30.0
+      },
+      {
+        "id": "fieldtactics-commander",
+        "kind": "bot",
+        "latent": 1500.0,
+        "standard_error": 0.0,
+        "interval_95": [
+          1500.0,
+          1500.0
+        ],
+        "fixed_uncertainty": 30.0
+      },
+      {
+        "id": "fieldtactics-general",
+        "kind": "bot",
+        "latent": 1518.0624273735577,
+        "standard_error": 3.2301651420446005,
+        "interval_95": [
+          1511.7313036951502,
+          1524.3935510519652
+        ],
+        "fixed_uncertainty": 30.0
+      }
+    ],
+    "iterations": 5,
+    "penalized_log_likelihood": -23372.028309364196
+  },
+  "excluded_strategies": [],
+  "win_rates": [
+    {
+      "parameter_id": "fieldtactics-recruit",
+      "games": 20005,
+      "wins": 4271.0
+    },
+    {
+      "parameter_id": "fieldtactics-sergeant",
+      "games": 20000,
+      "wins": 9295.0
+    },
+    {
+      "parameter_id": "fieldtactics-commander",
+      "games": 20000,
+      "wins": 12918.0
+    },
+    {
+      "parameter_id": "fieldtactics-general",
+      "games": 19995,
+      "wins": 13516.0
+    }
+  ],
+  "acceptance": {
+    "held_out_cells": [
+      {
+        "id": "fieldtactics-recruit:fieldtactics-sergeant",
+        "games": 334,
+        "observed": 0.25,
+        "predicted": 0.2900185743127243
+      },
+      {
+        "id": "fieldtactics-recruit:fieldtactics-commander",
+        "games": 334,
+        "observed": 0.1781437125748503,
+        "predicted": 0.1827349350483971
+      },
+      {
+        "id": "fieldtactics-recruit:fieldtactics-general",
+        "games": 333,
+        "observed": 0.16216216216216217,
+        "predicted": 0.1677158809710175
+      },
+      {
+        "id": "fieldtactics-sergeant:fieldtactics-commander",
+        "games": 333,
+        "observed": 0.39039039039039036,
+        "predicted": 0.3537415406638406
+      },
+      {
+        "id": "fieldtactics-sergeant:fieldtactics-general",
+        "games": 333,
+        "observed": 0.3003003003003003,
+        "predicted": 0.3303486326603933
+      },
+      {
+        "id": "fieldtactics-commander:fieldtactics-general",
+        "games": 333,
+        "observed": 0.45045045045045046,
+        "predicted": 0.4740294704387855
+      }
+    ],
+    "held_out_log_loss": 0.5753893884115453,
+    "equal_strength_log_loss": 0.6931471805599453,
+    "probe": {
+      "parameter_id": "fieldtactics-general",
+      "games": 400,
+      "final_display": 1509.6375765861144,
+      "fitted_display": 1518.0624273735577,
+      "final_rd": 62.81071574506088
+    },
+    "synthetic_recovery": [
+      {
+        "parameter_id": "fieldtactics-recruit",
+        "truth": 1239.783459342563,
+        "fitted": 1237.8342620577803,
+        "standard_error": 3.6100068867037565
+      },
+      {
+        "parameter_id": "fieldtactics-sergeant",
+        "truth": 1395.311928823185,
+        "fitted": 1393.8503317902387,
+        "standard_error": 3.235374121226385
+      },
+      {
+        "parameter_id": "fieldtactics-commander",
+        "truth": 1500.0,
+        "fitted": 1500.0,
+        "standard_error": 0.0
+      },
+      {
+        "parameter_id": "fieldtactics-general",
+        "truth": 1518.0624273735577,
+        "fitted": 1516.48871777466,
+        "standard_error": 3.2313402852736313
+      }
+    ],
+    "golden_games": 500,
+    "golden_sha256": "3f821fd9ee95a894d2a9c791830535f15311ea350bef298288d52b52ab05e0aa",
+    "repeated_golden_sha256": "3f821fd9ee95a894d2a9c791830535f15311ea350bef298288d52b52ab05e0aa",
+    "seed_spreads": [
+      {
+        "parameter_id": "fieldtactics-recruit",
+        "estimates": [
+          1242.4285273815976,
+          1232.9936479397802,
+          1240.9122878235642,
+          1243.1997740982772,
+          1239.38705628122
+        ]
+      },
+      {
+        "parameter_id": "fieldtactics-sergeant",
+        "estimates": [
+          1400.3422964731174,
+          1389.3637363763605,
+          1390.183688731833,
+          1394.2241933221599,
+          1402.4835040036305
+        ]
+      },
+      {
+        "parameter_id": "fieldtactics-commander",
+        "estimates": [
+          1500.0,
+          1500.0,
+          1500.0,
+          1500.0,
+          1500.0
+        ]
+      },
+      {
+        "parameter_id": "fieldtactics-general",
+        "estimates": [
+          1523.442822726,
+          1513.2443943189814,
+          1513.5495482765634,
+          1520.760964416512,
+          1519.3667145795112
+        ]
+      }
+    ]
+  }
+}
