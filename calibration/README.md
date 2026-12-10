@@ -6,6 +6,23 @@ calibration file for `accounts-admin calibration import`; each `<pool>.md`
 is its report (ratings, win rates, the score matrix and the acceptance
 checks).
 
+## Results
+
+| Pool | Bot | Rating | SE |
+|---|---|---:|---:|
+| `stratego:1v1` | `stratego-sergeant` | 1244 | 4.6 |
+| `stratego:1v1` | `stratego-commander` (anchor) | 1500 | — |
+| `stratego:1v1` | `stratego-general` | 1635 | 4.1 |
+| `fieldtactics:1v1` | `fieldtactics-recruit` | 1240 | 3.6 |
+| `fieldtactics:1v1` | `fieldtactics-sergeant` | 1395 | 3.2 |
+| `fieldtactics:1v1` | `fieldtactics-commander` (anchor) | 1500 | — |
+| `fieldtactics:1v1` | `fieldtactics-general` | 1518 | 3.2 |
+
+`stratego:1v1` was accepted after 2 passes (20,000 fitting games) and
+`fieldtactics:1v1` after 3 passes (40,000 fitting games; widest seed spread
+13.1). Field Tactics Recruit fits the model and is calibrated; Stratego
+Recruit is not (see below).
+
 ## How the files were made
 
 ```sh
