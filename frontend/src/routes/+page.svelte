@@ -49,6 +49,10 @@
 			<strong>How to play</strong>
 			<span>Pieces, movement, battles and how a game is won.</span>
 		</a>
+		<a class="card" href="/replay">
+			<strong>Watch a replay</strong>
+			<span>Step through a finished game, from either side or with every piece shown.</span>
+		</a>
 		{#if game === 'field_tactics'}
 			<a class="card" href="/themes">
 				<strong>Board styles</strong>

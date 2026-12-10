@@ -168,6 +168,11 @@ describe('reconnect policy', () => {
 		expect(closePolicy(1006)).toEqual({ retry: true, minDelayMs: 0 });
 		expect(closePolicy(4503)).toEqual({ retry: true, minDelayMs: 5000 });
 	});
+
+	it('waits out a server update and gives up on a game that could not be restored', () => {
+		expect(closePolicy(1012)).toEqual({ retry: true, minDelayMs: 3000 });
+		expect(closePolicy(4410)).toMatchObject({ retry: false, forget: true, reason: 'gone' });
+	});
 });
 
 describe('OnlineSession', () => {
@@ -383,11 +388,13 @@ describe('OnlineSession', () => {
 		socket().open();
 		socket().push(welcome());
 		const record = { rules, first: 'south', layouts: { south: [], north: [] }, actions: [] };
-		socket().push({ type: 'game_over', game: 1, view: view({ phase: 'over' }), record, result: { winner: 'south', reason: 'resigned' } });
+		socket().push({ type: 'game_over', game: 1, view: view({ phase: 'over' }), record, result: { winner: 'south', reason: 'resigned' }, local_ref: 'ab'.repeat(16) });
 		expect(session.record).toEqual(record);
+		expect(session.localRef).toBe('ab'.repeat(16));
 		expect(session.clock).toBeNull();
 		socket().push({ type: 'view', game: 2, view: view(), report: null, deadline: null });
 		expect(session.record).toBeNull();
+		expect(session.localRef).toBeNull();
 		session.dispose();
 	});
 

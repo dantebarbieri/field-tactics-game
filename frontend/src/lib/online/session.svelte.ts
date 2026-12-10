@@ -77,6 +77,8 @@ export class OnlineSession implements PlaySession {
 	attempts = $state(0);
 	notice = $state<string | null>(null);
 	record = $state.raw<GameRecord | null>(null);
+	/** The server's id for the finished game's replay, once it has one. */
+	localRef = $state<string | null>(null);
 	game = $state(0);
 	closed = $state.raw<Extract<CloseAction, { retry: false }> | null>(null);
 	/** Whose turn is being timed, and when it runs out. */
@@ -267,6 +269,7 @@ export class OnlineSession implements PlaySession {
 				this.view = frame.view;
 				this.hasView = true;
 				this.record = frame.record ?? null;
+				this.localRef = frame.local_ref ?? null;
 				this.setClocks(frame.deadline, frame.room.abandon);
 				this.prune();
 				this.connection = 'live';
@@ -286,6 +289,7 @@ export class OnlineSession implements PlaySession {
 				this.adopt(frame.game);
 				this.view = frame.view;
 				this.record = frame.record;
+				this.localRef = frame.local_ref ?? null;
 				this.clock = null;
 				this.prune();
 				break;
@@ -307,6 +311,7 @@ export class OnlineSession implements PlaySession {
 		this.game = game;
 		this.marks = {};
 		this.record = null;
+		this.localRef = null;
 	}
 
 	private setClocks(

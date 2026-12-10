@@ -28,10 +28,10 @@ export interface Deadline {
 }
 
 export type ServerFrame =
-	| { type: 'welcome'; role: Role; room: RoomSummary; view: PlayerView; deadline: Deadline | null; record?: GameRecord }
+	| { type: 'welcome'; role: Role; room: RoomSummary; view: PlayerView; deadline: Deadline | null; record?: GameRecord; local_ref?: string }
 	| { type: 'room'; room: RoomSummary }
 	| { type: 'view'; game: number; view: PlayerView; report: MoveReport | null; deadline: Deadline | null }
-	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult }
+	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult; local_ref?: string }
 	| { type: 'error'; code: string; message: string }
 	| { type: 'pong' };
 
@@ -134,6 +134,11 @@ export function closePolicy(code: number): CloseAction {
 		case 1009:
 		case 4400:
 			return { retry: false, forget: false, reason: 'refused', message: 'The server stopped the connection.' };
+		case 4410:
+			return { retry: false, forget: true, reason: 'gone', message: "This game couldn't be restored after a server update." };
+		case 1012:
+			// The server is restarting for an update and keeps the game; give it a moment.
+			return { retry: true, minDelayMs: 3000 };
 		case 4503:
 			return { retry: true, minDelayMs: 5000 };
 		default:
@@ -144,6 +149,9 @@ export function closePolicy(code: number): CloseAction {
 export const REASONS: Record<string, string> = {
 	not_a_player: 'Spectators can watch but not play.',
 	rate_limited: 'Slow down a little.',
+	server_updating: 'The server is updating. The game will be back in about a minute.',
+	storage_failed: 'The server could not save that, so it was not played. Try again.',
+	game_unrecoverable: "This game couldn't be restored after a server update.",
 	bad_message: 'The server could not understand that.',
 	too_large: 'That message was too large.',
 	room_expired: 'This room has closed.',

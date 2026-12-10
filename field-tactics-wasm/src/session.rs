@@ -366,10 +366,41 @@ pub fn replay_view(record_json: &str, actions: usize) -> ApiResult<String> {
     Session::from_record(record_json, Some(actions))?.view("all")
 }
 
+/// A record's actions replayed to `actions`, as `viewer` (`"south"`,
+/// `"north"`, `"spectator"` or `"all"`) saw it then.
+pub fn replay_view_as(record_json: &str, actions: usize, viewer: &str) -> ApiResult<String> {
+    Session::from_record(record_json, Some(actions))?.view(viewer)
+}
+
+/// One short line per action of a record, e.g. "South moves 6,1 → 5,1".
+pub fn replay_labels(record_json: &str) -> ApiResult<String> {
+    json(&parse_record(record_json)?.action_labels())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn a_replay_is_seen_from_either_seat() {
+        let mut session = started("stratego", 3);
+        let view: Value = value(&session.view("south").unwrap());
+        let mv = view["legal_moves"][0].to_string();
+        session.play("south", &mv).unwrap();
+        session.resign("north").unwrap();
+        let record = session.record().unwrap().unwrap();
+
+        let labels: Vec<String> = serde_json::from_str(&replay_labels(&record).unwrap()).unwrap();
+        assert_eq!(labels.len(), 2);
+        assert!(labels[1].contains("resigns"), "{labels:?}");
+
+        let south = value(&replay_view_as(&record, 1, "south").unwrap());
+        let all = value(&replay_view_as(&record, 1, "all").unwrap());
+        assert_eq!(south["viewer"], "south");
+        assert_ne!(south, all);
+        assert!(replay_view_as(&record, 1, "east").is_err());
+    }
 
     fn value(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
