@@ -1,6 +1,6 @@
 import type { PieceKind } from './engine/types';
 
-/** Points of a five-pointed star centred on (cx, cy). */
+/** Points of a five-pointed star centered on (cx, cy). */
 export function starPoints(cx: number, cy: number, outer: number, inner = outer * 0.42): string {
 	const points: string[] = [];
 	for (let i = 0; i < 10; i++) {
@@ -21,7 +21,7 @@ const TWO_STARS: [number, number][] = [
 	[64, 41]
 ];
 
-/** Star centres for the ranks shown as stars: Field Tactics generals and Stratego's top three below the Marshal. */
+/** Star centers for the ranks shown as stars: Field Tactics generals and Stratego's top three below the Marshal. */
 export const STAR_LAYOUT: Partial<Record<PieceKind, [number, number][]>> = {
 	general: [
 		[37, 30],
@@ -64,7 +64,7 @@ export function isInsignia(kind: PieceKind): boolean {
 	return kind in STAR_LAYOUT || kind in STRIPES;
 }
 
-/** Vertical centres for `count` stripes spaced `gap` apart around `centre`. */
-export function stripeOffsets(count: number, gap: number, centre = 40): number[] {
-	return Array.from({ length: count }, (_, i) => centre + (i - (count - 1) / 2) * gap);
+/** Vertical centers for `count` stripes spaced `gap` apart around `center`. */
+export function stripeOffsets(count: number, gap: number, center = 40): number[] {
+	return Array.from({ length: count }, (_, i) => center + (i - (count - 1) / 2) * gap);
 }

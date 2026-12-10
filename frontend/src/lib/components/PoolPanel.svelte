@@ -16,7 +16,7 @@
 		pool: PoolEntry[];
 		armed?: PieceKind | null;
 		onarm: (kind: PieceKind | null) => void;
-		/** Your army colour, as the viewer sees it. */
+		/** Your army color, as the viewer sees it. */
 		owner: Player;
 		style: 'minimal' | '2d' | '8bit';
 		variant?: string;

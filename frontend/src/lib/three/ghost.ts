@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /*
- * A stamp in 3D is the piece's own model drawn in gold. Every colour is mapped by its brightness
+ * A stamp in 3D is the piece's own model drawn in gold. Every color is mapped by its brightness
  * onto a dark-brown to bright-gold ramp, which keeps the model's details legible on any ground and
  * matches the flat themes' gold tint.
  */
@@ -34,7 +34,7 @@ function goldOf(source: THREE.Material): THREE.Material {
 	return found;
 }
 
-/** Recolours a freshly built model in place. The shared source materials are left alone. */
+/** Recolors a freshly built model in place. The shared source materials are left alone. */
 export function ghostify(model: THREE.Object3D): void {
 	model.traverse((part) => {
 		const mesh = part as THREE.Mesh;

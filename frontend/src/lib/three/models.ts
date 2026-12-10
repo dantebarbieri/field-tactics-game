@@ -6,7 +6,7 @@ import { TEAM } from '../themes';
 
 /*
  * Every model here is built from basic primitives, so the art is original and
- * carries no third-party licence. They are deliberately simple placeholders.
+ * carries no third-party license. They are deliberately simple placeholders.
  * All of them stand on y = 0 and face -z; the board rotates the enemy half round.
  */
 
@@ -344,7 +344,7 @@ export function buildModel(kind: PieceKind, owner: Player): THREE.Group {
 	}
 }
 
-/** What the opponent sees of a piece: a plain block in the owner's colours. */
+/** What the opponent sees of a piece: a plain block in the owner's colors. */
 export function buildHidden(owner: Player): THREE.Group {
 	const g = new THREE.Group();
 	const team = palette(owner);

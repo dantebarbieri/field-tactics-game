@@ -1,4 +1,4 @@
-//! REST and WebSocket behaviour over real sockets.
+//! REST and WebSocket behavior over real sockets.
 
 mod common;
 
@@ -532,7 +532,7 @@ async fn a_dropped_player_gets_the_same_game_back_in_either_variant() {
             .room_where(|r| r["connected"]["north"] == true && r["abandon"].is_null())
             .await;
 
-        // Past the deadline the drop would have had: coming back cancelled it.
+        // Past the deadline the drop would have had: coming back canceled it.
         south.drain(millis(2000)).await;
         assert!(
             !game_over_seen(&south),

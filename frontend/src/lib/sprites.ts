@@ -7,7 +7,7 @@ export const SPRITE_H = 11;
 
 /**
  * Original 15x11 pixel pictures for the 8-bit style, drawn for this project.
- * Each letter is a colour from the 16-colour palette:
+ * Each letter is a color from the 16-color palette:
  * `#` white, `o` gold, `x` dark, `f` the Regiment's cloth (animated),
  * `s` steel, `S` dark steel, `g` green, `G` teal, `r` orange, `R` red, `b` brown.
  */
@@ -157,7 +157,7 @@ const ART: Partial<Record<PieceKind, string[]>> = {
 	]
 };
 
-/** A plus-shaped five-pixel star centred on (cx, cy). */
+/** A plus-shaped five-pixel star centered on (cx, cy). */
 function plus(cx: number, cy: number): [number, number][] {
 	return [
 		[cx, cy - 1],
@@ -236,7 +236,7 @@ export type PixelClass =
 	| 'red'
 	| 'brown';
 
-/** Palette colour of each sprite class. The Regiment's cloth is white. */
+/** Palette color of each sprite class. The Regiment's cloth is white. */
 export const PIXEL_FILL: Record<PixelClass, string> = {
 	main: PIXEL.ink,
 	accent: PIXEL.accent,

@@ -4,8 +4,8 @@
 	import CapturedBank from '#lib/components/CapturedBank.svelte';
 	import NoJumpDemo from '#lib/components/NoJumpDemo.svelte';
 	import SealTray from '#lib/components/SealTray.svelte';
-	import { COLOUR_MODES, colourName, isColourMode, paintFor } from '#lib/colours.ts';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { COLOR_MODES, colorName, isColorMode, paintFor } from '#lib/colors.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import type { PieceKind, Player } from '#lib/engine/types.ts';
 	import { geometryFor, posKey } from '#lib/geometry.ts';
 	import { motion } from '#lib/motion.svelte.ts';
@@ -40,7 +40,7 @@
 
 	const initialTheme: ThemeId = isThemeId(wanted) ? wanted : '2d';
 	let theme = $state<ThemeId>(initialTheme);
-	// Each style remembers its own piece design and board colours.
+	// Each style remembers its own piece design and board colors.
 	const saved = storedChoices();
 	const choices = $state<Record<ThemeId, StyleChoice>>({
 		minimal: resolveChoice('minimal', saved.minimal?.piece, saved.minimal?.board),
@@ -56,9 +56,9 @@
 	let revealed = $state(params.get('view') === 'revealed');
 	let seat = $state<Player>(params.get('seat') === 'north' ? 'north' : 'south');
 	if (params.get('motion') === 'reduce') motion.setting = 'reduce';
-	const askedColours = params.get('colours');
+	const askedColors = params.get('colors') ?? params.get('colours'); // older links used the British spelling
 	// The layout has already read the saved choice; a requested mode applies on top for this visit.
-	if (isColourMode(askedColours)) colours.mode = askedColours;
+	if (isColorMode(askedColors)) colors.mode = askedColors;
 
 	const base = previewState();
 	const last = base.lastMove;
@@ -246,10 +246,10 @@
 			</div>
 		</div>
 		<div class="group">
-			<span class="label" id="colour-label">Army colours</span>
-			<div class="tabs" role="group" aria-labelledby="colour-label">
-				{#each COLOUR_MODES as entry (entry.id)}
-					<button type="button" class="tab" aria-pressed={colours.mode === entry.id} title={entry.blurb} onclick={() => colours.set(entry.id)}>
+			<span class="label" id="color-label">Army colors</span>
+			<div class="tabs" role="group" aria-labelledby="color-label">
+				{#each COLOR_MODES as entry (entry.id)}
+					<button type="button" class="tab" aria-pressed={colors.mode === entry.id} title={entry.blurb} onclick={() => colors.set(entry.id)}>
 						{entry.label}
 					</button>
 				{/each}
@@ -357,7 +357,7 @@
 					<SealTray
 						{armed}
 						onarm={(kind) => (armed = kind)}
-						owner={paintFor(enemy, seat, colours.mode)}
+						owner={paintFor(enemy, seat, colors.mode)}
 						style={flatStyle}
 						variant={theme === '3d' ? choices['2d'].piece : choice.piece}
 						model={theme === '3d' ? choice.piece : null}
@@ -402,8 +402,8 @@
 						<tr>
 							<th scope="col">Piece</th>
 							<th scope="col">Start</th>
-							<th scope="col" class={colourName('south', seat, colours.mode) === 'Blue' ? 'blue' : 'red'}>South {colourName('south', seat, colours.mode).toLowerCase()} on board / lost</th>
-							<th scope="col" class={colourName('north', seat, colours.mode) === 'Blue' ? 'blue' : 'red'}>North {colourName('north', seat, colours.mode).toLowerCase()} on board / lost</th>
+							<th scope="col" class={colorName('south', seat, colors.mode) === 'Blue' ? 'blue' : 'red'}>South {colorName('south', seat, colors.mode).toLowerCase()} on board / lost</th>
+							<th scope="col" class={colorName('north', seat, colors.mode) === 'Blue' ? 'blue' : 'red'}>North {colorName('north', seat, colors.mode).toLowerCase()} on board / lost</th>
 						</tr>
 					</thead>
 					<tbody>

@@ -548,7 +548,7 @@ default of 200.
 parses it as one of *its own* game's names, so a Field Tactics name in a
 Stratego room (`flag`, `spy`, ...) and a Stratego name in a Field Tactics room
 (`st_scout`) are both refused, exactly like a name that exists nowhere
-(`dragon`, an empty string, different capitalisation): `error` with code
+(`dragon`, an empty string, different capitalization): `error` with code
 `bad_input` and a short message; nothing changes and the socket stays open. An
 unknown name is no longer a malformed message (`bad_message`), because the
 protocol layer does not know which names a room allows.

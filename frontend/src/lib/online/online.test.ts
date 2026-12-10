@@ -4,7 +4,7 @@ import type { AccountsClient } from '@danteb/accounts-client';
 import { accountStore } from './account.svelte';
 import { accountsFor } from './accounts';
 import { createRoom, joinRoom, myRooms } from './api';
-import { backoffMs, closePolicy, formatClock, inviteLink, normaliseCode, parseInvite, socketUrl, timerLabel } from './protocol';
+import { backoffMs, closePolicy, formatClock, inviteLink, normalizeCode, parseInvite, socketUrl, timerLabel } from './protocol';
 import type { RoomSummary } from './protocol';
 import { loadSaved, saveRoom } from './saved';
 import { presence, remaining, rematchOffer, shortTimer } from './room';
@@ -131,9 +131,9 @@ afterEach(() => {
 
 describe('room codes and links', () => {
 	it('accepts a typed code, a pasted link and nothing else', () => {
-		expect(normaliseCode(' k7qxd ')).toBe('K7QXD');
-		expect(normaliseCode('K7QX')).toBeNull();
-		expect(normaliseCode('K7QXO')).toBeNull();
+		expect(normalizeCode(' k7qxd ')).toBe('K7QXD');
+		expect(normalizeCode('K7QX')).toBeNull();
+		expect(normalizeCode('K7QXO')).toBeNull();
 		expect(parseInvite('https://games.example/online?code=k7qxd')).toBe('K7QXD');
 		expect(parseInvite('/online?code=K7QXD&x=1')).toBe('K7QXD');
 		expect(parseInvite('hello world')).toBeNull();

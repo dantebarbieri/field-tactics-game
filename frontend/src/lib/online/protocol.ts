@@ -110,7 +110,7 @@ export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const CODE_LENGTH = 5;
 
 /** A room code typed by a person, or null when it cannot be one. */
-export function normaliseCode(input: string): string | null {
+export function normalizeCode(input: string): string | null {
 	const code = input.trim().toUpperCase();
 	if (code.length !== CODE_LENGTH) return null;
 	for (const ch of code) if (!CODE_ALPHABET.includes(ch)) return null;
@@ -121,12 +121,12 @@ export function normaliseCode(input: string): string | null {
 export function parseInvite(input: string): string | null {
 	const text = input.trim();
 	if (!text) return null;
-	const direct = normaliseCode(text);
+	const direct = normalizeCode(text);
 	if (direct) return direct;
 	try {
 		const url = new URL(text, 'https://invite.invalid');
 		const fromQuery = url.searchParams.get('code');
-		return fromQuery ? normaliseCode(fromQuery) : null;
+		return fromQuery ? normalizeCode(fromQuery) : null;
 	} catch {
 		return null;
 	}

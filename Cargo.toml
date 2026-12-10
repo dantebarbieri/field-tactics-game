@@ -6,6 +6,6 @@ resolver = "3"
 opt-level = "s"
 lto = true
 
-# The bot searches are slow unoptimised, and `cargo test` runs them.
+# The bot searches are slow unoptimized, and `cargo test` runs them.
 [profile.dev.package.field-tactics-core]
 opt-level = 3

@@ -48,11 +48,11 @@ export async function renderStampThumbs(setId: string, owner: Player): Promise<R
 			scene.add(holder);
 
 			const box = new THREE.Box3().setFromObject(holder);
-			const centre = box.getCenter(new THREE.Vector3());
+			const center = box.getCenter(new THREE.Vector3());
 			const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.5);
 			const distance = radius / Math.sin(THREE.MathUtils.degToRad(15)) * 0.92;
-			camera.position.set(centre.x, centre.y + distance * 0.5, centre.z + distance * 0.86);
-			camera.lookAt(centre);
+			camera.position.set(center.x, center.y + distance * 0.5, center.z + distance * 0.86);
+			camera.lookAt(center);
 			camera.updateProjectionMatrix();
 
 			renderer.render(scene, camera);

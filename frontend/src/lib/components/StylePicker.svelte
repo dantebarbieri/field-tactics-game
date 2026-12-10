@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { COLOUR_MODES } from '#lib/colours.ts';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { COLOR_MODES } from '#lib/colors.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import type { Variant } from '#lib/engine/types.ts';
 	import { motion } from '#lib/motion.svelte.ts';
 	import { style } from '#lib/style.svelte.ts';
@@ -63,16 +63,16 @@
 		<p class="hint">Classic Stratego keeps fixed armies: red moves first, blue second.</p>
 	{:else}
 		<fieldset>
-			<legend>Army colours</legend>
+			<legend>Army colors</legend>
 			<div class="row">
-				{#each COLOUR_MODES as mode (mode.id)}
-					<label class="chip" class:on={colours.mode === mode.id} title={mode.blurb}>
-						<input type="radio" name="colours" value={mode.id} checked={colours.mode === mode.id} onchange={() => colours.set(mode.id)} />
+				{#each COLOR_MODES as mode (mode.id)}
+					<label class="chip" class:on={colors.mode === mode.id} title={mode.blurb}>
+						<input type="radio" name="colors" value={mode.id} checked={colors.mode === mode.id} onchange={() => colors.set(mode.id)} />
 						{mode.label}
 					</label>
 				{/each}
 			</div>
-			<p class="hint">{COLOUR_MODES.find((mode) => mode.id === colours.mode)?.blurb}</p>
+			<p class="hint">{COLOR_MODES.find((mode) => mode.id === colors.mode)?.blurb}</p>
 		</fieldset>
 	{/if}
 

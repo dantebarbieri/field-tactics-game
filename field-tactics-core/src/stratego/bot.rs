@@ -91,7 +91,7 @@ fn one_hot(kind: Kind) -> Dist {
     dist
 }
 
-fn normalise(mut dist: Dist) -> Dist {
+fn normalize(mut dist: Dist) -> Dist {
     let mut sum: f32 = dist.iter().sum();
     if sum <= 0.0 {
         // The book-keeping disagrees with itself; fall back to any movable piece.
@@ -204,9 +204,9 @@ impl Memory {
         unmoved_back[index(Kind::Flag)] *= 3.0;
         unmoved_back[index(Kind::Bomb)] *= 1.5;
         Belief {
-            moved: normalise(moved),
-            unmoved: normalise(unmoved),
-            unmoved_back: normalise(unmoved_back),
+            moved: normalize(moved),
+            unmoved: normalize(unmoved),
+            unmoved_back: normalize(unmoved_back),
         }
     }
 }

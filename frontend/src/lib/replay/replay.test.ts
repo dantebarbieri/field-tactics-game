@@ -103,7 +103,7 @@ describe('loading a replay', () => {
 		expect(loadNotes(storage, ref)).toEqual({ notes: mine.notes, seat: 'south' });
 	});
 
-	it('keeps the step within the game and recognises server ids', () => {
+	it('keeps the step within the game and recognizes server ids', () => {
 		const record = finished();
 		const last = stepCount(record) - 1;
 		expect(clampStep(-3, record)).toBe(0);

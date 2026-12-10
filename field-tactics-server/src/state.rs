@@ -328,7 +328,7 @@ impl AppState {
                     && let Ok(handle) = self.find_room(&code)
                     && lock(&handle).cancel_queue()
                 {
-                    tracing::info!(room = %code, request = %request_id, "queue room cancelled");
+                    tracing::info!(room = %code, request = %request_id, "queue room canceled");
                 }
             }
             _ => {

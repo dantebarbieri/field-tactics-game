@@ -13,7 +13,7 @@
 	}: {
 		armed?: PieceKind | null;
 		onarm: (kind: PieceKind | null) => void;
-		/** The enemy's army colour as the viewer sees it. */
+		/** The enemy's army color as the viewer sees it. */
 		owner: Player;
 		style: 'minimal' | '2d' | '8bit';
 		variant?: string;
