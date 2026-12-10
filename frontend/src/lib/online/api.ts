@@ -1,7 +1,7 @@
 // The REST side of the online protocol: meta, create, join, spectate and look up a room.
 
 import type { AnyRuleSet, Variant } from '#lib/engine/types.ts';
-import { REASONS, type Entered, type RoomSummary, type ServerMeta } from './protocol';
+import { REASONS, type Entered, type MyRoom, type RoomSummary, type ServerMeta } from './protocol';
 
 export class ApiError extends Error {
 	constructor(
@@ -24,7 +24,11 @@ async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fet
 		response = await fetcher(`/api${path}`, {
 			...init,
 			signal: controller.signal,
-			headers: { accept: 'application/json', ...(init.body ? { 'content-type': 'application/json' } : {}) }
+			headers: {
+				accept: 'application/json',
+				...(init.body ? { 'content-type': 'application/json' } : {}),
+				...(init.headers as Record<string, string> | undefined)
+			}
 		});
 	} catch {
 		throw new ApiError('network', 'Could not reach the game server. Check your connection and try again.', 0);
@@ -46,7 +50,12 @@ async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fet
 	return (await response.json()) as T;
 }
 
-const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
+/** `bearer` is a signed-in player's game access token; without one the request is anonymous. */
+const post = (body: unknown, bearer?: string | null): RequestInit => ({
+	method: 'POST',
+	body: JSON.stringify(body),
+	...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {})
+});
 
 export const fetchMeta = (fetcher?: typeof fetch) => call<ServerMeta>('/meta', {}, fetcher);
 
@@ -56,6 +65,7 @@ export interface CreateOptions {
 	variant?: Variant;
 	rules?: Partial<AnyRuleSet>;
 	timerSeconds: number | null;
+	bearer?: string | null;
 }
 
 export const createRoom = (options: CreateOptions, fetcher?: typeof fetch) =>
@@ -67,12 +77,12 @@ export const createRoom = (options: CreateOptions, fetcher?: typeof fetch) =>
 			variant: options.variant ?? 'field_tactics',
 			rules: options.rules,
 			timer_seconds: options.timerSeconds
-		}),
+		}, options.bearer),
 		fetcher
 	);
 
-export const joinRoom = (code: string, name: string, fetcher?: typeof fetch) =>
-	call<Entered>(`/rooms/${encodeURIComponent(code)}/join`, post({ name }), fetcher).then((entered) => ({ ...entered, code }));
+export const joinRoom = (code: string, name: string, fetcher?: typeof fetch, bearer?: string | null) =>
+	call<Entered>(`/rooms/${encodeURIComponent(code)}/join`, post({ name }, bearer), fetcher).then((entered) => ({ ...entered, code }));
 
 export const spectateRoom = (code: string, name: string, fetcher?: typeof fetch) =>
 	call<Entered>(`/rooms/${encodeURIComponent(code)}/spectate`, post({ name }), fetcher).then((entered) => ({
@@ -82,3 +92,7 @@ export const spectateRoom = (code: string, name: string, fetcher?: typeof fetch)
 
 export const lookUpRoom = (code: string, fetcher?: typeof fetch) =>
 	call<RoomSummary>(`/rooms/${encodeURIComponent(code)}`, {}, fetcher);
+
+/** The rooms a signed-in player holds a seat in. */
+export const myRooms = (bearer: string, fetcher?: typeof fetch) =>
+	call<{ rooms: MyRoom[] }>('/me/rooms', { headers: { authorization: `Bearer ${bearer}` } }, fetcher).then((body) => body.rooms);

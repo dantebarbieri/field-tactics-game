@@ -53,6 +53,11 @@ export interface OnlineOptions {
 	pingMs?: number;
 	/** The server says this seat or room no longer exists, so a saved copy of it is useless. */
 	onForget?: () => void;
+	/**
+	 * A signed-in seat (no room token): a fresh game access token, sent as the socket's first
+	 * frame on every connection.
+	 */
+	signIn?: () => Promise<string>;
 }
 
 export interface Clock {
@@ -98,6 +103,7 @@ export class OnlineSession implements PlaySession {
 	private readonly random: () => number;
 	private readonly pingMs: number;
 	private readonly onForget: (() => void) | null;
+	private readonly signIn: (() => Promise<string>) | null;
 	private socket: SocketLike | null = null;
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -119,6 +125,7 @@ export class OnlineSession implements PlaySession {
 		this.random = options.random ?? Math.random;
 		this.pingMs = options.pingMs ?? 20_000;
 		this.onForget = options.onForget ?? null;
+		this.signIn = options.token ? null : (options.signIn ?? null);
 		this.open();
 	}
 
@@ -151,6 +158,7 @@ export class OnlineSession implements PlaySession {
 			if (socket !== this.socket) return;
 			this.lastSeen = this.now();
 			this.pingTimer = setInterval(() => this.heartbeat(socket), this.pingMs);
+			if (this.signIn) this.hello(socket, this.signIn);
 		};
 		socket.onmessage = (event) => {
 			if (socket !== this.socket) return;
@@ -164,6 +172,27 @@ export class OnlineSession implements PlaySession {
 		socket.onerror = () => {
 			// a close always follows; it decides what to do
 		};
+	}
+
+	/** Proves who is connecting before the server sends anything; it closes with 4401 if this fails. */
+	private hello(socket: SocketLike, signIn: () => Promise<string>): void {
+		signIn().then(
+			(token) => {
+				if (socket === this.socket && socket.readyState === OPEN) {
+					socket.send(JSON.stringify({ type: 'Hello', token } satisfies ClientFrame));
+				}
+			},
+			() => {
+				if (socket !== this.socket) return;
+				this.detach(socket);
+				try {
+					socket.close(1000, 'not signed in');
+				} catch {
+					// already gone
+				}
+				this.lost(4401);
+			}
+		);
 	}
 
 	private heartbeat(socket: SocketLike): void {
@@ -216,7 +245,10 @@ export class OnlineSession implements PlaySession {
 		const action = closePolicy(code);
 		if (!action.retry) {
 			this.connection = 'closed';
-			this.closed = action;
+			this.closed =
+				this.signIn && action.reason === 'invalid'
+					? { ...action, message: 'You are signed out, or this account has no seat here. Sign in and rejoin from the lobby.' }
+					: action;
 			this.clock = null;
 			if (action.forget) this.onForget?.();
 			return;

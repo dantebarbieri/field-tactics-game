@@ -44,6 +44,8 @@ export type SetupFrame =
 
 export type ClientFrame =
 	| { type: 'ping' }
+	/** A signed-in seat's first frame: proves who is connecting. */
+	| { type: 'Hello'; token: string }
 	| SetupFrame
 	| { type: 'move'; from: { row: number; col: number }; to: { row: number; col: number } }
 	| { type: 'resign' }
@@ -64,12 +66,21 @@ export interface ServerMeta {
 	variants?: Variant[];
 	timer_options: number[];
 	limits: ServerLimits;
+	/** Present when this server signs players in: where the shared accounts live. */
+	accounts?: { public_url: string };
 }
 
 export interface Entered {
 	code: string;
-	token: string;
+	/** A seat's secret. Absent for a signed-in player, who proves who they are on the socket instead. */
+	token?: string;
 	seat?: Player;
+	room: RoomSummary;
+}
+
+/** A room the signed-in player holds a seat in (`GET /api/me/rooms`). */
+export interface MyRoom {
+	seat: Player;
 	room: RoomSummary;
 }
 
@@ -106,7 +117,9 @@ export function inviteLink(origin: string, code: string): string {
 
 export function socketUrl(location: { protocol: string; host: string }, code: string, token: string): string {
 	const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-	return `${scheme}://${location.host}/api/rooms/${encodeURIComponent(code)}/ws?token=${encodeURIComponent(token)}`;
+	const base = `${scheme}://${location.host}/api/rooms/${encodeURIComponent(code)}/ws`;
+	// A signed-in seat has no room token; it sends a Hello frame instead.
+	return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
 export const BACKOFF_FIRST_MS = 1000;
@@ -150,6 +163,9 @@ export function closePolicy(code: number): CloseAction {
 
 export const REASONS: Record<string, string> = {
 	not_a_player: 'Spectators can watch but not play.',
+	sign_in_required: 'Sign in to play online.',
+	accounts_unavailable: 'Sign-in is briefly unavailable. Try again in a moment.',
+	match_starting: 'The game is starting. Try again in a moment.',
 	rate_limited: 'Slow down a little.',
 	server_updating: 'The server is updating. The game will be back in about a minute.',
 	updating: 'Updating… try again in a moment.',

@@ -122,6 +122,21 @@ async fn main() -> std::io::Result<()> {
         tracing::error!(%error, "could not open the game store");
         std::io::Error::other(error.to_string())
     })?;
+    let accounts = field_tactics_server::accounts::Accounts::from_env(config.state_dir.as_deref())
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "could not connect to accounts");
+            std::io::Error::other(error.to_string())
+        })?;
+    if let Some(accounts) = &accounts {
+        state
+            .set_accounts(accounts.clone())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "could not start accounts");
+                std::io::Error::other(error.to_string())
+            })?;
+    }
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;
     tracing::info!(
@@ -152,6 +167,9 @@ async fn main() -> std::io::Result<()> {
             shutdown_state.wait_for_connections(SHUTDOWN_GRACE).await;
         })
         .await?;
+    if let Some(accounts) = accounts {
+        accounts.shutdown().await;
+    }
     tracing::info!("stopped");
     Ok(())
 }

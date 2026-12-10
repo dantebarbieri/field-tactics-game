@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,7 +19,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::config::Config;
 use crate::protocol::{
-    CreateRoomRequest, CreateRoomResponse, JoinResponse, NameRequest, RoomSummary, SpectateResponse,
+    CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, NameRequest, RoomSummary,
+    SpectateResponse,
 };
 use crate::state::AppState;
 use crate::util::CODE_LEN;
@@ -114,6 +115,14 @@ struct Meta {
     variants: [Variant; 2],
     timer_options: Vec<u32>,
     limits: Limits,
+    /// Present when sign-in is on: where browsers sign in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accounts: Option<AccountsMeta>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountsMeta {
+    public_url: String,
 }
 
 async fn meta(State(state): State<Shared>) -> Json<Meta> {
@@ -139,24 +148,73 @@ async fn meta(State(state): State<Shared>) -> Json<Meta> {
             room_empty_secs: c.room_empty.as_secs(),
             room_unclaimed_secs: c.room_unclaimed.as_secs(),
         },
+        accounts: state.accounts().map(|a| AccountsMeta {
+            public_url: a.public_url().to_string(),
+        }),
     })
+}
+
+/// The signed-in player, when accounts are on. Without accounts the
+/// header is ignored and play stays anonymous.
+fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<game_accounts::Player>, ApiError> {
+    state
+        .accounts()
+        .map(|accounts| accounts.player(headers))
+        .transpose()
 }
 
 async fn create_room(
     State(state): State<Shared>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<CreateRoomResponse>), ApiError> {
+    let player = signed_in(&state, &headers)?;
     let request: CreateRoomRequest = parse_body(body)?;
-    Ok((StatusCode::CREATED, Json(state.create_room(request)?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(state.create_room(request, player.as_ref())?),
+    ))
 }
 
 async fn join_room(
     State(state): State<Shared>,
     Path(code): Path<String>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<JoinResponse>, ApiError> {
+    let player = signed_in(&state, &headers)?;
     let request: NameRequest = parse_body(body)?;
-    Ok(Json(state.join_room(&code, &request.name)?))
+    Ok(Json(state.join_room(
+        &code,
+        &request.name,
+        player.as_ref(),
+    )?))
+}
+
+#[derive(Debug, Serialize)]
+struct MyRooms {
+    rooms: Vec<MyRoom>,
+}
+
+/// The rooms the signed-in player holds a seat in, so a game can be picked
+/// up again from another tab or device.
+async fn my_rooms(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<MyRooms>, ApiError> {
+    let Some(player) = signed_in(&state, &headers)? else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "sign-in is not enabled on this server",
+        ));
+    };
+    Ok(Json(MyRooms {
+        rooms: state.rooms_for(player.id),
+    }))
 }
 
 async fn spectate_room(
@@ -222,7 +280,7 @@ async fn not_found() -> ApiError {
 fn cors_layer(origin: &str) -> Option<CorsLayer> {
     let layer = CorsLayer::new()
         .allow_methods(Any)
-        .allow_headers([header::CONTENT_TYPE]);
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
     match origin {
         "" => None,
         "*" => Some(layer.allow_origin(Any)),
@@ -244,6 +302,7 @@ pub fn router(state: Shared, config: &Config) -> Router {
         .route("/api/rooms/{code}/join", post(join_room))
         .route("/api/rooms/{code}/spectate", post(spectate_room))
         .route("/api/replays/{local_ref}", get(get_replay))
+        .route("/api/me/rooms", get(my_rooms))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CompressionLayer::new());
     let socket = Router::new().route("/api/rooms/{code}/ws", get(ws::upgrade));

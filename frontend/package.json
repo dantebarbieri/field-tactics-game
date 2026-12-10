@@ -11,7 +11,8 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p src/service-worker",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "vitest run",
-		"test:watch": "vitest"
+		"test:watch": "vitest",
+		"vendor:accounts": "node scripts/vendor-accounts.mjs"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-static": "^4.0.1",
@@ -27,6 +28,8 @@
 	},
 	"packageManager": "pnpm@12.28.0",
 	"dependencies": {
+		"@danteb/accounts-client": "file:vendor/danteb-accounts-client-0.1.0.tgz",
+		"@danteb/accounts-svelte": "file:vendor/danteb-accounts-svelte-0.1.0.tgz",
 		"three": "^0.187.0"
 	},
 	"imports": {

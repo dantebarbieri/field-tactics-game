@@ -39,6 +39,8 @@ RUN corepack enable
 
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+# The shared accounts packages are vendored tarballs (scripts/vendor-accounts.mjs).
+COPY frontend/vendor/ ./vendor/
 RUN --mount=type=cache,id=field-tactics-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile
 

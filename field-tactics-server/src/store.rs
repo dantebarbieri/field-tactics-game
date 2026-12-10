@@ -10,8 +10,10 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::ledger::{self, LedgerOps};
 use field_tactics_core::{AnyGame, AnyReport, GameError, PerPlayer, Player, Variant};
-use rusqlite::{Connection, OptionalExtension, params};
+use game_accounts::store::LedgerEntry;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -53,6 +55,17 @@ CREATE TABLE IF NOT EXISTS game_replays (
     bundle        BLOB NOT NULL,
     finished_at   INTEGER NOT NULL
 );
+-- Owned by the game-accounts crate, which creates the same tables when it
+-- connects; created here too so ledger items can be staged with an action.
+CREATE TABLE IF NOT EXISTS accounts_ledger (
+    local_ref    TEXT PRIMARY KEY,
+    body         TEXT NOT NULL,
+    attempts     BIGINT NOT NULL DEFAULT 0,
+    next_attempt BIGINT NOT NULL DEFAULT 0,
+    parked       BIGINT NOT NULL DEFAULT 0,
+    deliverable  BIGINT NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS accounts_cache (cache_key TEXT PRIMARY KEY, body TEXT NOT NULL);
 ";
 
 #[derive(Debug)]
@@ -65,6 +78,12 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+impl StoreError {
+    pub fn new(message: impl Into<String>) -> StoreError {
+        StoreError(message.into())
+    }
+}
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> StoreError {
@@ -128,11 +147,14 @@ impl GameOp {
 }
 
 /// A seat as stored: the display name and a hash of its bearer token, never
-/// the token itself.
+/// the token itself. A seat bound to an account has no token (an empty hash)
+/// and is claimed by signing in as that account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSeat {
     pub name: String,
     pub token_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<uuid::Uuid>,
 }
 
 /// Everything needed to rebuild a game before its first action.
@@ -144,6 +166,19 @@ pub struct GameConfig {
     pub timer_seconds: Option<u32>,
     /// Which game of the room this is (rematches count up from 1).
     pub game_no: u32,
+    /// How the game was matched, when accounts are in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching: Option<Matching>,
+}
+
+/// How an accounts-backed game was made: by sharing a room code (casual) or
+/// through the accounts queue (`request_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Matching {
+    pub pool: String,
+    pub rated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<uuid::Uuid>,
 }
 
 /// One row of `game_rooms`: a single game in a room.
@@ -274,9 +309,17 @@ impl Store {
 
     /// Inserts a game, or updates its seats (a player joined).
     pub fn save_game(&self, row: &GameRow) -> StoreResult<()> {
+        self.save_game_with(row, &LedgerOps::default())
+    }
+
+    /// [`Store::save_game`], staging `ledger` (an accounts match open) in the
+    /// same transaction.
+    pub fn save_game_with(&self, row: &GameRow, ledger: &LedgerOps) -> StoreResult<()> {
         let seats = serde_json::to_string(&row.seats)?;
         let config = serde_json::to_string(&row.config)?;
-        self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO game_rooms
                 (local_ref, room_code, seats, config, rules_rev, engine_build, status, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)
@@ -291,6 +334,8 @@ impl Store {
                 now_secs()
             ],
         )?;
+        ledger::stage(&tx, &row.local_ref, ledger)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -302,10 +347,22 @@ impl Store {
         action: &LoggedAction,
         bundle: Option<&[u8]>,
     ) -> StoreResult<()> {
+        self.append_with(local_ref, action, bundle, &LedgerOps::default())
+    }
+
+    /// [`Store::append`], staging `ledger` (seat outcomes and the match
+    /// result) in the same transaction as the action.
+    pub fn append_with(
+        &self,
+        local_ref: &str,
+        action: &LoggedAction,
+        bundle: Option<&[u8]>,
+        ledger: &LedgerOps,
+    ) -> StoreResult<()> {
         let op = serde_json::to_string(&action.op)?;
         let compressed = bundle.map(compress).transpose()?;
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_secs();
         tx.execute(
             "INSERT INTO game_actions (local_ref, idx, actor_seat, action, state_hash, at)
@@ -327,6 +384,7 @@ impl Store {
                 params![local_ref, now],
             )?;
         }
+        ledger::stage(&tx, local_ref, ledger)?;
         tx.commit()?;
         Ok(())
     }
@@ -343,11 +401,45 @@ impl Store {
     }
 
     pub fn set_status(&self, local_ref: &str, status: Status) -> StoreResult<()> {
-        self.conn().execute(
+        self.set_status_with(local_ref, status, &LedgerOps::default())
+    }
+
+    /// [`Store::set_status`], staging `ledger` in the same transaction.
+    pub fn set_status_with(
+        &self,
+        local_ref: &str,
+        status: Status,
+        ledger: &LedgerOps,
+    ) -> StoreResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE game_rooms SET status = ?2, updated_at = ?3 WHERE local_ref = ?1",
             params![local_ref, status.as_str(), now_secs()],
         )?;
+        ledger::stage(&tx, local_ref, ledger)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// The accounts ledger entry of a game, while it awaits delivery.
+    pub fn ledger_entry(&self, local_ref: &str) -> StoreResult<Option<LedgerEntry>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        ledger::entry(&tx, local_ref)
+    }
+
+    /// The stored status of a game: `active`, `finished`, `unrecoverable`
+    /// or `closed`.
+    pub fn game_status(&self, local_ref: &str) -> StoreResult<Option<String>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT status FROM game_rooms WHERE local_ref = ?1",
+                params![local_ref],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Every game still marked active, newest first, with its log.
@@ -482,6 +574,7 @@ mod tests {
                 south: Some(StoredSeat {
                     name: "Ann".into(),
                     token_hash: "aa".into(),
+                    account_id: None,
                 }),
                 north: None,
             },
@@ -491,6 +584,7 @@ mod tests {
                 seed: u64::MAX,
                 timer_seconds: Some(60),
                 game_no: 1,
+                matching: None,
             },
             rules_rev: field_tactics_core::RULES_REV,
             engine_build: ENGINE_BUILD.to_string(),
