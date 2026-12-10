@@ -11,8 +11,11 @@ one site (to be served at `stratego.danteb.com`):
 Both modes can be played against the computer, pass-and-play on one device, or
 online with a friend through a private room (invite link or room code). The app
 is an installable, offline-capable PWA; offline, games against the computer and
-pass-and-play still work. All art is original. Accounts, ratings and public
-matchmaking are not built yet; private rooms are accountless and unrated.
+pass-and-play still work. All art is original. Private rooms are unrated.
+Shared `danteb` accounts, Glicko-2 ratings and the realtime ranked queue are
+supported through [game-accounts](https://github.com/dantebarbieri/game-accounts)
+when the server is configured for them; without that configuration online play
+stays accountless.
 
 The rules decisions behind each mode, with their sources and open questions, are
 in [docs/RULES-DECISIONS.md](docs/RULES-DECISIONS.md).
@@ -44,3 +47,17 @@ docker compose up -d --build
 Rust checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
 and `cargo test --workspace`. Frontend checks (Node 22.17 or newer), from `frontend/`: `pnpm build:wasm`,
 then `pnpm check`, `pnpm test` and `pnpm build`.
+
+### Shared accounts packages
+
+The server uses the `game-accounts` and `game-ratings` crates as Cargo git
+dependencies pinned to a commit in the workspace `Cargo.toml`. The browser
+packages `@danteb/accounts-client` and `@danteb/accounts-svelte` are not on
+npm, so they are vendored as tarballs in `frontend/vendor/` and referenced with
+`file:` specifiers (plus a `pnpm-workspace.yaml` override so the Svelte
+package's own dependency on the client resolves to the vendored tarball). CI
+and the Docker build install them offline from those files. To upgrade, change
+`REV` in `frontend/scripts/vendor-accounts.mjs` (keep it equal to the Cargo
+`rev`), run `pnpm vendor:accounts` from `frontend/` (it clones that commit,
+builds it and runs `pnpm pack`), then `pnpm install` and commit the tarballs
+with the lockfile.

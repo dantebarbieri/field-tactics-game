@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
-import { createRoom } from './api';
+import type { AccountsClient } from '@danteb/accounts-client';
+import { accountsFor } from './accounts';
+import { createRoom, joinRoom, myRooms } from './api';
 import { backoffMs, closePolicy, formatClock, inviteLink, normaliseCode, parseInvite, socketUrl, timerLabel } from './protocol';
 import type { RoomSummary } from './protocol';
 import { loadSaved, saveRoom } from './saved';
@@ -570,5 +572,129 @@ describe('createRoom', () => {
 		await createRoom({ name: 'Ann', seat: 'random', variant: 'stratego', rules: undefined, timerSeconds: 60 }, fetcher);
 		expect(bodies[0]).toMatchObject({ variant: 'stratego', timer_seconds: 60 });
 		expect('rules' in bodies[0]).toBe(false);
+	});
+});
+
+describe('signed-in play', () => {
+	function headersOf(init?: RequestInit): Record<string, string> {
+		return (init?.headers ?? {}) as Record<string, string>;
+	}
+
+	it('sends a Bearer token only when there is one', async () => {
+		const seen: Record<string, string>[] = [];
+		const fetcher = (async (_url: string, init?: RequestInit) => {
+			seen.push(headersOf(init));
+			return new Response(JSON.stringify({ code: 'K7QXD', seat: 'north', room: room() }), { status: 200 });
+		}) as unknown as typeof fetch;
+		await createRoom({ name: 'Ann', seat: 'random', timerSeconds: null }, fetcher);
+		await createRoom({ name: 'Ann', seat: 'random', timerSeconds: null, bearer: 'jwt' }, fetcher);
+		const entered = await joinRoom('K7QXD', 'Ben', fetcher, 'jwt');
+		expect(seen[0].authorization).toBeUndefined();
+		expect(seen[0]['content-type']).toBe('application/json');
+		expect(seen[1].authorization).toBe('Bearer jwt');
+		expect(seen[2].authorization).toBe('Bearer jwt');
+		expect(entered.token).toBeUndefined();
+	});
+
+	it('lists the account rooms', async () => {
+		let asked = '';
+		const fetcher = (async (url: string, init?: RequestInit) => {
+			asked = `${url} ${headersOf(init).authorization}`;
+			return new Response(JSON.stringify({ rooms: [{ seat: 'south', room: room() }] }), { status: 200 });
+		}) as unknown as typeof fetch;
+		const rooms = await myRooms('jwt', fetcher);
+		expect(asked).toBe('/api/me/rooms Bearer jwt');
+		expect(rooms.map((entry) => entry.room.code)).toEqual(['K7QXD']);
+	});
+
+	it('leaves the token off the socket URL of a signed-in seat', () => {
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', '')).toBe('wss://a.test/api/rooms/K7QXD/ws');
+	});
+
+	it('keeps the account flag of a saved seat', () => {
+		const data = new Map<string, string>();
+		const store = {
+			getItem: (key: string) => data.get(key) ?? null,
+			setItem: (key: string, value: string) => void data.set(key, value),
+			removeItem: (key: string) => void data.delete(key)
+		};
+		saveRoom({ code: 'K7QXD', token: '', role: 'south', name: 'Ann', account: true }, store);
+		expect(loadSaved(store)).toEqual({ code: 'K7QXD', token: '', role: 'south', name: 'Ann', account: true });
+	});
+
+	it('only makes an accounts client when the server names one', () => {
+		const made: string[] = [];
+		const make = (origin: string) => {
+			made.push(origin);
+			return { origin, destroy() {} } as unknown as AccountsClient;
+		};
+		const meta = { name: 's', version: '1', online: true, timer_options: [], limits: {} } as never;
+		expect(accountsFor(null, make)).toBeNull();
+		expect(accountsFor(meta, make)).toBeNull();
+		const withAccounts = { ...(meta as object), accounts: { public_url: 'https://accounts.example.test/' } } as never;
+		const client = accountsFor(withAccounts, make);
+		expect(client?.origin).toBe('https://accounts.example.test');
+		expect(accountsFor(withAccounts, make)).toBe(client);
+		expect(made).toEqual(['https://accounts.example.test']);
+	});
+
+	function startSignedIn(signIn: () => Promise<string>) {
+		const session = new OnlineSession({
+			code: 'K7QXD',
+			token: '',
+			role: 'south',
+			signIn,
+			createSocket: (url) => new FakeSocket(url),
+			location: { protocol: 'https:', host: 'example.test' },
+			now: () => clockNow,
+			random: () => 0.5
+		});
+		return { session, socket: () => FakeSocket.all[FakeSocket.all.length - 1] };
+	}
+
+	it('signs in with a Hello frame on every connection', async () => {
+		let n = 0;
+		const { session, socket } = startSignedIn(async () => `jwt-${++n}`);
+		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws');
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket().frames()).toEqual([{ type: 'Hello', token: 'jwt-1' }]);
+		socket().push(welcome());
+		expect(session.live).toBe(true);
+
+		socket().drop(1012);
+		await vi.advanceTimersByTimeAsync(5000);
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket().frames()).toEqual([{ type: 'Hello', token: 'jwt-2' }]);
+		session.dispose();
+	});
+
+	it('stops with a sign-in message when there is no token', async () => {
+		const { session, socket } = startSignedIn(async () => {
+			throw new Error('signed out');
+		});
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket().sent).toEqual([]);
+		expect(session.connection).toBe('closed');
+		expect(session.closed?.message).toMatch(/sign in/i);
+		session.dispose();
+	});
+
+	it('never sends a Hello for a seat with a room token', async () => {
+		const session = new OnlineSession({
+			code: 'K7QXD',
+			token: 'secret-token',
+			role: 'south',
+			signIn: async () => 'jwt',
+			createSocket: (url) => new FakeSocket(url),
+			location: { protocol: 'https:', host: 'example.test' }
+		});
+		const socket = FakeSocket.all[FakeSocket.all.length - 1];
+		socket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket.sent).toEqual([]);
+		session.dispose();
 	});
 });

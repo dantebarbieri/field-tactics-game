@@ -8,6 +8,8 @@ export interface SavedRoom {
 	token: string;
 	role: Role;
 	name: string;
+	/** A signed-in seat: `token` is empty and the socket signs in with the account instead. */
+	account?: boolean;
 }
 
 const ROOM_KEY = 'field-tactics.online.room';
@@ -30,7 +32,9 @@ export function loadSaved(from: Store | null = store()): SavedRoom | null {
 		const data = JSON.parse(raw) as Partial<SavedRoom>;
 		const roleOk = data.role === 'south' || data.role === 'north' || data.role === 'spectator';
 		if (typeof data.code !== 'string' || typeof data.token !== 'string' || !roleOk) return null;
-		return { code: data.code, token: data.token, role: data.role!, name: typeof data.name === 'string' ? data.name : '' };
+		const room: SavedRoom = { code: data.code, token: data.token, role: data.role!, name: typeof data.name === 'string' ? data.name : '' };
+		if (data.account === true) room.account = true;
+		return room;
 	} catch {
 		return null;
 	}

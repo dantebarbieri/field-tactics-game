@@ -8,8 +8,21 @@
 	import { loadEngine } from '#lib/engine/wasm.ts';
 	import { gameChoice } from '#lib/game.svelte.ts';
 	import { gameInfo } from '#lib/games.ts';
-	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, spectateRoom } from '#lib/online/api.ts';
-	import { formatClock, inviteLink, parseInvite, timerLabel, type Entered, type Role, type ServerMeta } from '#lib/online/protocol.ts';
+	import type { AccountsClient } from '@danteb/accounts-client';
+	import { AccountChip } from '@danteb/accounts-svelte';
+	import { accountsFor } from '#lib/online/accounts.ts';
+	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, myRooms, spectateRoom } from '#lib/online/api.ts';
+	import {
+		REASONS,
+		formatClock,
+		inviteLink,
+		parseInvite,
+		timerLabel,
+		type Entered,
+		type MyRoom,
+		type Role,
+		type ServerMeta
+	} from '#lib/online/protocol.ts';
 	import { presence, rematchOffer, remaining, shortTimer } from '#lib/online/room.ts';
 	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
 	import { OnlineSession } from '#lib/online/session.svelte.ts';
@@ -27,6 +40,10 @@
 	let saved = $state<SavedRoom | null>(loadSaved());
 	let meta = $state<ServerMeta | null>(null);
 	let metaFailed = $state(false);
+	/** Set when this server signs players in; null keeps play anonymous. */
+	let accounts = $state.raw<AccountsClient | null>(null);
+	/** Games the signed-in account has a seat in, from any device. */
+	let mine = $state.raw<MyRoom[]>([]);
 	let session = $state.raw<OnlineSession | null>(null);
 	let busy = $state(false);
 	let failure = $state<string | null>(null);
@@ -73,12 +90,39 @@
 		return error instanceof ApiError ? error.message : 'Something went wrong. Try again.';
 	}
 
+	/** A game access token for the signed-in player, or null when this server has no sign-in. */
+	async function bearer(): Promise<string | null> {
+		if (!accounts) return null;
+		try {
+			return await accounts.getToken('game');
+		} catch {
+			throw new ApiError('sign_in_required', REASONS.sign_in_required, 401);
+		}
+	}
+
+	/** The socket's sign-in, which may run before the server's meta has loaded. */
+	async function signIn(): Promise<string> {
+		const client = accounts ?? accountsFor(meta ?? (await fetchMeta()));
+		if (!client) throw new Error('this server does not sign players in');
+		return client.getToken('game');
+	}
+
+	async function refreshMine() {
+		if (!accounts) return;
+		try {
+			mine = await myRooms(await accounts.getToken('game'));
+		} catch {
+			mine = [];
+		}
+	}
+
 	function openSession(entry: SavedRoom) {
 		session?.dispose();
 		session = new OnlineSession({
 			code: entry.code,
 			token: entry.token,
 			role: entry.role,
+			signIn: entry.account ? signIn : undefined,
 			onForget: () => {
 				forgetRoom();
 				saved = null;
@@ -87,7 +131,8 @@
 	}
 
 	function enter(entered: Entered, role: Role) {
-		const entry = { code: entered.code, token: entered.token, role, name: name.trim() };
+		const entry: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name: name.trim() };
+		if (!entered.token && role !== 'spectator') entry.account = true;
 		saveRoom(entry);
 		saveName(entry.name);
 		saved = entry;
@@ -117,7 +162,8 @@
 				variant: game,
 				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
 				rules: game === 'field_tactics' ? { lateral_movement: lateral } : undefined,
-				timerSeconds: timer
+				timerSeconds: timer,
+				bearer: await bearer()
 			});
 			enter(entered, entered.seat ?? 'south');
 		} catch (error) {
@@ -143,7 +189,7 @@
 			if (watch) {
 				enter(await spectateRoom(code, who), 'spectator');
 			} else {
-				const entered = await joinRoom(code, who);
+				const entered = await joinRoom(code, who, undefined, await bearer());
 				enter(entered, entered.seat ?? 'north');
 			}
 		} catch (error) {
@@ -179,10 +225,22 @@
 		saved = null;
 	}
 
+	/** Picks up a signed-in game from the account's list, wherever it was started. */
+	function rejoinMine(entry: MyRoom) {
+		const room: SavedRoom = { code: entry.room.code, token: '', role: entry.seat, name: name.trim(), account: true };
+		saveRoom(room);
+		saved = room;
+		openSession(room);
+	}
+
 	async function loadMeta() {
 		try {
 			meta = await fetchMeta();
 			metaFailed = false;
+			if (!accounts) {
+				accounts = accountsFor(meta);
+				void accounts?.start().then(refreshMine);
+			}
 		} catch {
 			metaFailed = true;
 		}
@@ -192,6 +250,7 @@
 		session?.dispose();
 		session = null;
 		confirmLeave = false;
+		void refreshMine();
 	}
 
 	function leaveRoom() {
@@ -309,7 +368,9 @@
 
 			{#if inviting}
 				<div class="invite">
-					<p><strong>Invite your opponent.</strong> Send them the code or this link; they do not need an account.</p>
+					<p>
+						<strong>Invite your opponent.</strong> Send them the code or this link{accounts ? '.' : '; they do not need an account.'}
+					</p>
 					<input type="text" readonly value={link} aria-label="Invitation link" onfocus={(event) => event.currentTarget.select()} />
 				</div>
 			{/if}
@@ -364,9 +425,14 @@
 	<main class="new">
 		<a class="back" href="/">← Menu</a>
 		<h1>Play with a friend</h1>
-		<p class="lede">
-			Make a private room, then send your friend the code or the link. No account is needed, and these games are not rated.
-		</p>
+		{#if accounts}
+			<div class="account"><AccountChip client={accounts} onSignIn={() => accounts?.openPopup()} /></div>
+			<p class="lede">Make a private room, then send your friend the code or the link. These games are not rated.</p>
+		{:else}
+			<p class="lede">
+				Make a private room, then send your friend the code or the link. No account is needed, and these games are not rated.
+			</p>
+		{/if}
 
 		{#if !online}
 			<p class="notice" role="status">You are offline. Online games need a connection, but the computer and pass-and-play still work.</p>
@@ -389,6 +455,18 @@
 				</div>
 			</section>
 		{/if}
+
+		{#each mine.filter((entry) => entry.room.code !== saved?.code && entry.room.phase !== 'over') as entry (entry.room.code)}
+			<section class="resume" aria-label={`Your game in room ${entry.room.code}`}>
+				<div>
+					<strong>Your game in room <code>{entry.room.code}</code></strong>
+					<span>{gameInfo(entry.room.variant ?? 'field_tactics').label} · saved to your account.</span>
+				</div>
+				<div class="row">
+					<button type="button" class="start small" onclick={() => rejoinMine(entry)} disabled={busy}>Rejoin</button>
+				</div>
+			</section>
+		{/each}
 
 		<fieldset class="who">
 			<legend>Your name</legend>
@@ -519,6 +597,11 @@
 	.lede {
 		margin: 0;
 		color: var(--muted);
+	}
+
+	.account :global(button) {
+		min-height: 2.5rem;
+		padding: 0.3rem 0.9rem;
 	}
 
 	.block,

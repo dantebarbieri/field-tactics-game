@@ -148,12 +148,17 @@ expected to be set; the limits have working defaults.
 | `FIELD_TACTICS_IDLE_TIMEOUT_SECS`  | `60`    | A socket silent for this long is dropped.                    |
 | `FIELD_TACTICS_ADMIN_PORT`         | `9090`  | Admin listener on `127.0.0.1` inside the container (quiesce). `0` disables it. |
 | `STATE_DIR`                        | unset   | Directory for `game.db` (game log and replays). Unset = memory only, as before. In the image use `/var/lib/field-tactics` with a volume. |
+| `ACCOUNTS_INTERNAL_URL`            | unset   | Shared accounts service's internal API, e.g. `http://accounts:8081`. **Unset = no sign-in: the site behaves exactly as without accounts.** When set, the four below are needed too. |
+| `ACCOUNTS_PUBLIC_URL`              | -       | Required with accounts: the HTTPS origin browsers sign in at, `https://accounts.danteb.com`. Sent to browsers in `/api/meta`. |
+| `ACCOUNTS_CREDENTIAL_FILE`         | -       | Required with accounts: path of the game's internal-API credential, a mounted secret such as `/run/secrets/stratego_accounts_credential`. |
+| `ACCOUNTS_GAME_ID`                 | `stratego` | This game's id in the accounts service's games file.      |
 
 Build argument `ENGINE_BUILD` (default `dev`; e.g. the short commit SHA) is
 recorded in every replay bundle.
 
-No secret is needed anywhere. The protocol is documented in
-[PROTOCOL.md](PROTOCOL.md).
+Without accounts no secret is needed anywhere. With accounts the one secret is
+the game credential (see *Shared accounts* below). The protocol is documented
+in [PROTOCOL.md](PROTOCOL.md).
 
 ## Resources and limits
 
@@ -218,6 +223,34 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   is owned by `nonroot` (uid 65532), so a new named volume is writable; a bind
   mount must be `chown 65532:65532`. Finished games keep their replay bundle
   (zstd-compressed) in the same database, served at `/api/replays/{id}`.
+- **Shared accounts.** Optional; off unless `ACCOUNTS_INTERNAL_URL` is set.
+  When on, players take seats with their shared account (the lobby shows the
+  accounts chip and sign-in), games are reported to the accounts service, and
+  the realtime ranked queue (pools `stratego:1v1` and `fieldtactics:1v1`,
+  Glicko-2, time controls limited to the server's turn-timer options) can open
+  rooms here. Spectating needs no account. Private rooms are casual
+  (`stratego:casual`, `fieldtactics:casual`) and unrated. Setup:
+  1. Register the game in the accounts service's `ACCOUNTS_GAMES_FILE` with
+     `"id": "stratego"`, `"origin": "https://stratego.danteb.com"` and a
+     `credential_file`; the credential is a random value of at least 256 bits
+     (`openssl rand -base64 48`), shared by both services.
+  2. Mount the same value into the backend as a secret, readable by uid 65532
+     (`nonroot`), and point `ACCOUNTS_CREDENTIAL_FILE` at it.
+  3. Join the backend to the accounts service's internal network (for example
+     `accounts_internal`) and set `ACCOUNTS_INTERNAL_URL` to its internal
+     address. Never publish the internal port.
+  4. Set `ACCOUNTS_PUBLIC_URL=https://accounts.danteb.com` and keep
+     `STATE_DIR` on its volume: accounts require it (the match ledger, the
+     outbox of results and the JWKS cache live in `game.db`). The backend
+     refuses to start if accounts are configured without it or the credential
+     cannot be read.
+  5. The frontend's Content-Security-Policy (`docker/nginx.conf`) allows
+     `https://accounts.danteb.com` for frames and fetches; change it there if
+     the accounts origin differs.
+  If the accounts service is down, games already running continue, results
+  wait in the outbox and are delivered later, and timeout forfeits are
+  withheld until it is back; creating or joining rooms needs a fresh token
+  and fails while sign-in is unavailable.
 - **Backups.** Without `STATE_DIR`, nothing. With it, `game.db` (copy it with
   `sqlite3 game.db ".backup out.db"` or while the backend is stopped).
 - **Hidden information.** The server is authoritative and never sends a
@@ -240,7 +273,9 @@ server's own repository. None of it is done here.
      network with alias `backend`, with `FIELD_TACTICS_PORT=8080`,
      `FIELD_TACTICS_CORS_ORIGIN=""` and `RUST_LOG`. To keep games across
      updates also set `STATE_DIR=/var/lib/field-tactics` with a named volume
-     mounted there, and pass `ENGINE_BUILD` as a build argument.
+     mounted there, and pass `ENGINE_BUILD` as a build argument. For shared
+     accounts add the `ACCOUNTS_*` variables, the credential secret and the
+     accounts internal network (see *Shared accounts* under Operations).
 2. **`${FIELD_TACTICS_PATH}`** in `.env` and `docker/sample.env`: the path of
    the Field Tactics checkout used as the build context.
 3. **Network declaration** for the internal network in that compose file.

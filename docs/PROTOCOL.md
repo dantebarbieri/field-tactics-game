@@ -130,8 +130,42 @@ export interface Meta {
 		room_empty_secs: number; // nobody connected this long = room closed
 		room_unclaimed_secs: number; // nobody ever connected this long = room closed
 	};
+	/** Present only when the server signs players in (see Shared accounts below). */
+	accounts?: { public_url: string }; // e.g. "https://accounts.danteb.com"
 }
 ```
+
+### Shared accounts
+
+A server started with `ACCOUNTS_INTERNAL_URL` signs players in with the shared
+`danteb` accounts; `GET /api/meta` then carries `accounts.public_url`. Without
+it nothing below applies and play is anonymous exactly as described elsewhere.
+
+- `POST /api/rooms` and `POST /api/rooms/{code}/join` need
+  `Authorization: Bearer <game access token>` (from the accounts client's
+  `getToken("game")`). Missing or invalid: `401 sign_in_required`; the server
+  has not yet loaded the accounts keys: `503 accounts_unavailable`. The seat
+  belongs to the account, so the response has **no** `token`, and joining a
+  room the account already sits in returns that same seat. Spectating needs no
+  account.
+- The WebSocket of an account seat is opened **without** `?token=`, and its
+  first frame must be `{ "type": "Hello", "token": "<game access token>" }`
+  within five seconds. Anything else, an invalid token, or a token for an
+  account without a seat in the room closes the socket with `4401`
+  (`sign_in_required`). Send a fresh `Hello` on every reconnect. A connection
+  whose accounts session is revoked is closed with `4401` too.
+- `GET /api/me/rooms` (Bearer) returns `{ rooms: { seat: Player; room: RoomSummary }[] }`:
+  the rooms the account holds a seat in, so a game can be picked up from
+  another tab or device. `404` on a server without accounts.
+- Private rooms are casual (pools `stratego:casual`, `fieldtactics:casual`).
+  Rated games come from the accounts service's realtime queue (pools
+  `stratego:1v1`, `fieldtactics:1v1`): the server makes the room, both
+  players find it in `/api/me/rooms` (and in the accounts client's game list),
+  and until the accounts service confirms the match every action is refused
+  with `match_starting`.
+- Finished games are reported to the accounts service. While it is
+  unreachable, timeout and abandonment forfeits are withheld (the clock waits)
+  rather than applied without a record.
 
 ### `POST /api/rooms` - create a room (and take a seat)
 
@@ -522,6 +556,8 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `too_large` | WS, fatal | Text frame over `max_message_bytes` (close `1009`). A frame far over the limit (4x, at least 1 KiB) is dropped by the transport with no `error` first. |
 | `rate_limited` | WS | Message dropped: over the rate limit. 50 dropped messages in a row are fatal (`1008`); any accepted message resets the count. |
 | `not_a_player` | WS | A spectator tried a player action. |
+| `match_starting` | WS | A rated room whose match the accounts service has not confirmed yet. Try again shortly. |
+| `sign_in_required` | WS, fatal | Accounts on: no valid `Hello` first frame, or that account has no seat here (close `4401`). |
 | `bad_token` | WS, fatal | Unknown token for this room (close `4401`). |
 | `room_not_found` | WS, fatal | No such room (close `4404`). |
 | `room_expired` | WS, fatal | The room was removed while connected (close `4404`). |
@@ -531,6 +567,8 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `storage_failed` | WS | The action could not be written to the game log; it was not played. Try again. |
 | `paused` (frame type) | WS | Not an `error`: the server is paused for an update and did not play the echoed `action`. Resend it after `retry_after_ms`. |
 | `updating` | REST 503 | Room creation or join during an update pause. Try again shortly. |
+| `sign_in_required` | REST 401 | Accounts on: missing or invalid `Authorization: Bearer` token. |
+| `accounts_unavailable` | REST 503 | Accounts on, but the server cannot verify tokens yet. Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
@@ -550,7 +588,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | 1012 | server updating (games are kept and come back) | yes, with backoff |
 | 1013 | the server could not keep up with this connection (its outgoing queue overflowed) | yes, with backoff |
 | 4400 | too many malformed messages | no (bug) |
-| 4401 | bad token | no: forget the saved room |
+| 4401 | bad token, or (accounts) sign-in required / session revoked | no: forget the saved room (an account seat can be found again in `/api/me/rooms` after signing in) |
 | 4404 | room not found / expired | no: forget the saved room |
 | 4408 | idle timeout | yes |
 | 4409 | replaced by a newer connection with this token | no |
