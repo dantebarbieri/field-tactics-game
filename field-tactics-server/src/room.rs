@@ -77,13 +77,24 @@ impl Who {
 pub struct RoomError {
     pub code: String,
     pub message: String,
+    /// Set when the server is quiesced: the action was not looked at, and the
+    /// sender gets a `paused` frame asking it to resend after this long.
+    pub retry_after_ms: Option<u64>,
 }
 
 impl RoomError {
-    fn new(code: &str, message: impl Into<String>) -> RoomError {
+    pub fn new(code: &str, message: impl Into<String>) -> RoomError {
         RoomError {
             code: code.to_string(),
             message: message.into(),
+            retry_after_ms: None,
+        }
+    }
+
+    pub fn paused(retry_after_ms: u64) -> RoomError {
+        RoomError {
+            retry_after_ms: Some(retry_after_ms),
+            ..RoomError::new("paused", "the server is updating; resend shortly")
         }
     }
 
@@ -105,6 +116,7 @@ impl From<GameError> for RoomError {
         RoomError {
             code,
             message: error.to_string(),
+            retry_after_ms: None,
         }
     }
 }
@@ -115,6 +127,20 @@ pub enum Refusal {
     RoomFull,
     SpectatorsFull,
     Gone,
+    /// The server is quiesced for an update; nothing new is written.
+    Paused,
+}
+
+/// The longest a quiesced client is told to wait before resending.
+const MAX_RETRY_AFTER_MS: u64 = 2000;
+/// The shortest, so a client never spins.
+const MIN_RETRY_AFTER_MS: u64 = 250;
+
+/// The room is quiesced: no action is committed and no timer runs.
+#[derive(Debug, Clone, Copy)]
+struct Pause {
+    since: Instant,
+    until: Instant,
 }
 
 #[derive(Debug)]
@@ -247,6 +273,7 @@ pub struct Room {
     empty_since: Option<Instant>,
     last_key: Option<RoomKey>,
     closed: bool,
+    paused: Option<Pause>,
 }
 
 impl Room {
@@ -286,6 +313,7 @@ impl Room {
             empty_since: Some(now),
             last_key: None,
             closed: false,
+            paused: None,
         };
         room.last_key = Some(room.summary(now).key());
         room
@@ -302,6 +330,83 @@ impl Room {
     /// The store reference of the current game, when it is logged.
     pub fn local_ref(&self) -> Option<&str> {
         self.persist.as_ref().map(|p| p.local_ref.as_str())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    /// Brings the room in line with the server's quiesce. `Some(until)`
+    /// pauses it (or moves the end of the pause); `None` resumes it and
+    /// credits the paused time back to every timer, as if it never passed.
+    pub fn sync_pause(&mut self, until: Option<Instant>, now: Instant) {
+        match (self.paused, until) {
+            (None, None) => {}
+            (Some(pause), Some(until)) => self.paused = Some(Pause { until, ..pause }),
+            (None, Some(until)) => {
+                self.paused = Some(Pause { since: now, until });
+                tracing::info!(room = %self.code, "paused");
+                self.broadcast_paused(now);
+            }
+            (Some(pause), None) => self.resume(pause.since, now),
+        }
+    }
+
+    /// The time timers are measured against: while paused it stands still at
+    /// the start of the pause, so a timer started meanwhile loses nothing.
+    fn clock(&self, now: Instant) -> Instant {
+        self.paused.map_or(now, |pause| pause.since)
+    }
+
+    fn retry_after_ms(&self, now: Instant) -> u64 {
+        let left = self
+            .paused
+            .map_or(0, |pause| millis_until(pause.until, now));
+        left.clamp(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+    }
+
+    fn paused_frame(&self, now: Instant) -> Arc<str> {
+        ServerMessage::Paused {
+            retry_after_ms: self.retry_after_ms(now),
+            action: None,
+        }
+        .to_json()
+        .into()
+    }
+
+    fn broadcast_paused(&mut self, now: Instant) {
+        let frame = self.paused_frame(now);
+        for (_, member) in members(&mut self.seats, &mut self.spectators) {
+            deliver(member, &frame, now);
+        }
+    }
+
+    fn resume(&mut self, since: Instant, now: Instant) {
+        let paused = now.saturating_duration_since(since);
+        self.paused = None;
+        if let Some((_, at)) = &mut self.turn_deadline {
+            *at += paused;
+        }
+        if let Some((_, at)) = &mut self.abandon {
+            *at += paused;
+        }
+        self.created += paused;
+        self.last_activity += paused;
+        if let Some(at) = &mut self.empty_since {
+            *at += paused;
+        }
+        for (_, member) in members(&mut self.seats, &mut self.spectators) {
+            member.absent_since += paused;
+        }
+        if self.closed {
+            return;
+        }
+        tracing::info!(room = %self.code, paused_ms = paused.as_millis(), "resumed");
+        // Fresh clocks for everyone: the room frame carries the abandon
+        // clock, the view frame the turn clock.
+        self.last_key = None;
+        self.finish_op(now, None);
+        self.broadcast_state(now, None, false);
     }
 
     #[doc(hidden)]
@@ -584,6 +689,9 @@ impl Room {
         if self.closed {
             return Err(Refusal::Gone);
         }
+        if self.paused.is_some() {
+            return Err(Refusal::Paused);
+        }
         let seat = if self.seats.south.is_none() {
             Player::South
         } else if self.seats.north.is_none() {
@@ -642,7 +750,9 @@ impl Room {
             return None;
         }
         let who = self.find(token)?;
-        self.process_deadlines(now);
+        if self.paused.is_none() {
+            self.process_deadlines(now);
+        }
         let conn_id = conn.id;
         if let Some(member) = self.member_mut(who) {
             if let Some(old) = member.conn.take() {
@@ -654,14 +764,21 @@ impl Room {
             member.conn = Some(conn);
         }
         self.ever_connected = true;
-        self.last_activity = now;
+        self.last_activity = self.clock(now);
         self.send_welcome(who, now);
+        if self.paused.is_some() {
+            let frame = self.paused_frame(now);
+            if let Some(member) = self.member_mut(who) {
+                deliver(member, &frame, now);
+            }
+        }
         self.finish_op(now, Some(conn_id));
         Some(who)
     }
 
     /// The socket behind `conn_id` is gone. Stale ids (already replaced) are ignored.
     pub fn detach(&mut self, who: Who, conn_id: u64, now: Instant) {
+        let clock = self.clock(now);
         let Some(member) = self.member_mut(who) else {
             return;
         };
@@ -669,7 +786,7 @@ impl Room {
             return;
         }
         member.conn = None;
-        member.absent_since = now;
+        member.absent_since = clock;
         self.finish_op(now, None);
     }
 
@@ -677,6 +794,9 @@ impl Room {
     pub fn handle(&mut self, who: Who, msg: ClientMessage, now: Instant) -> Result<(), RoomError> {
         if self.closed {
             return Err(RoomError::new("room_expired", "this room has closed"));
+        }
+        if self.paused.is_some() {
+            return Err(RoomError::paused(self.retry_after_ms(now)));
         }
         self.process_deadlines(now);
         let result = self.apply(who, msg, now);
@@ -798,6 +918,10 @@ impl Room {
         if self.closed {
             return true;
         }
+        // Quiesced: every timer stands still and nothing expires.
+        if self.paused.is_some() {
+            return false;
+        }
         self.process_deadlines(now);
         let grace = self.cfg.spectator_grace;
         self.spectators
@@ -865,7 +989,7 @@ impl Room {
         };
         self.abandon = match (self.abandon, target) {
             (Some((current, at)), Some(wanted)) if current == wanted => Some((current, at)),
-            (_, Some(wanted)) => Some((wanted, now + self.cfg.abandon_after)),
+            (_, Some(wanted)) => Some((wanted, self.clock(now) + self.cfg.abandon_after)),
             (_, None) => None,
         };
     }
@@ -880,7 +1004,7 @@ impl Room {
             if self.connection_count() > 0 {
                 self.empty_since = None;
             } else if self.empty_since.is_none() {
-                self.empty_since = Some(now);
+                self.empty_since = Some(self.clock(now));
             }
             let summary = self.summary(now);
             let key = summary.key();
@@ -1238,6 +1362,43 @@ mod tests {
         f.room.tick(f.t0 + secs(10 + 301));
         let result = f.room.game.result().unwrap();
         assert_eq!(result.winner, Some(Player::North));
+    }
+
+    #[test]
+    fn a_pause_stops_the_turn_and_abandon_clocks_and_credits_them_back() {
+        let mut f = fixture(Some(30));
+        f.start_play();
+        f.room.detach(Who::Seat(Player::South), 1, f.t0 + secs(5));
+        drain(&mut f.north_rx);
+        f.room.sync_pause(Some(f.t0 + secs(400)), f.t0 + secs(10));
+        assert!(types(&drain(&mut f.north_rx)).contains(&"paused"));
+
+        // Both clocks would have run out many times over.
+        f.room.tick(f.t0 + secs(390));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        let error = f
+            .room
+            .handle(
+                Who::Seat(Player::North),
+                ClientMessage::Resign,
+                f.t0 + secs(390),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "paused");
+        assert!(error.retry_after_ms.is_some());
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        let joined = f.room.join("Late", f.t0 + secs(390));
+        assert!(matches!(joined, Err(Refusal::Paused)));
+
+        // 380 s of pause is credited: the turn timer had 20 s left.
+        f.room.sync_pause(None, f.t0 + secs(390));
+        let frames = drain(&mut f.north_rx);
+        let view = frames.iter().find(|f| f["type"] == "view").unwrap();
+        assert_eq!(view["deadline"]["remaining_ms"], 20_000);
+        f.room.tick(f.t0 + secs(409));
+        assert_eq!(f.room.game.phase(), Phase::Play);
+        f.room.tick(f.t0 + secs(411));
+        assert_eq!(f.room.game.phase(), Phase::Over);
     }
 
     #[test]

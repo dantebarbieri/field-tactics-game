@@ -256,7 +256,13 @@ async fn run_socket(
                             }
                             Ok(message) => {
                                 if let Err(error) = state.handle(&code, who, message) {
-                                    let frame = error_frame(&error.code, &error.message);
+                                    let frame = match error.retry_after_ms {
+                                        Some(retry_after_ms) => {
+                                            let action = serde_json::from_str::<serde_json::Value>(&text).ok();
+                                            ServerMessage::Paused { retry_after_ms, action: action.as_ref() }.to_json()
+                                        }
+                                        None => error_frame(&error.code, &error.message),
+                                    };
                                     if !send(&mut sink, Message::Text(frame.into())).await {
                                         break;
                                     }

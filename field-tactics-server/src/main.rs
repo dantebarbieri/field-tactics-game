@@ -74,6 +74,11 @@ struct Args {
     /// room in memory only, as before.
     #[arg(long, env = "STATE_DIR")]
     state_dir: Option<PathBuf>,
+
+    /// Port of the admin listener (quiesce/release for deploys). It binds
+    /// 127.0.0.1 only and is not meant to be published; 0 turns it off.
+    #[arg(long, env = "FIELD_TACTICS_ADMIN_PORT", default_value_t = 9090)]
+    admin_port: u16,
 }
 
 impl Args {
@@ -126,6 +131,17 @@ async fn main() -> std::io::Result<()> {
         state_dir = ?config.state_dir,
         "listening"
     );
+
+    if args.admin_port != 0 {
+        let admin = tokio::net::TcpListener::bind(("127.0.0.1", args.admin_port)).await?;
+        tracing::info!(addr = %admin.local_addr()?, "admin listening");
+        let admin_router = field_tactics_server::admin::router(state.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(admin, admin_router).await {
+                tracing::error!(%error, "admin listener stopped");
+            }
+        });
+    }
 
     let shutdown_state = state.clone();
     axum::serve(listener, router)

@@ -3,6 +3,7 @@
 //! docs/PROTOCOL.md describes the wire format; docs/DEPLOYMENT.md the
 //! operational contract.
 
+pub mod admin;
 pub mod config;
 pub mod http;
 pub mod protocol;
@@ -104,11 +105,20 @@ mod tests {
     #[test]
     fn server_never_asks_for_the_revealed_view() {
         let needle = concat!("view_", "revealed");
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(!text.contains(needle), "{} uses {needle}", path.display());
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains(needle), "{} uses {needle}", path.display());
+            }
         }
     }
 }

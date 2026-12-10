@@ -5,6 +5,8 @@
 // player's actions, and be clear about when it cannot vouch for the board. While the socket
 // is down `live` is false, nothing is queued or retried for the player, and the screen says
 // the position may be out of date; the next `welcome` replaces everything with fresh state.
+// The one exception is a deploy's brief pause (a `paused` frame): the server refused the action
+// without playing it, so it is held and sent again in order once the pause should be over.
 
 import type { GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 import { REASONS } from '#lib/play/reasons.ts';
@@ -85,6 +87,8 @@ export class OnlineSession implements PlaySession {
 	clock = $state.raw<Clock | null>(null);
 	/** A disconnected seat, and when its game is forfeited. */
 	abandon = $state.raw<Clock | null>(null);
+	/** The server is paused for an update: clocks are stopped and actions wait to be resent. */
+	paused = $state(false);
 
 	private marks = $state<Record<number, PieceKind>>({});
 	private readonly token: string;
@@ -98,6 +102,9 @@ export class OnlineSession implements PlaySession {
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	private probeTimer: ReturnType<typeof setTimeout> | null = null;
+	private resendTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Actions the server refused while paused, oldest first. */
+	private held: ClientFrame[] = [];
 	private lastSeen = 0;
 	private disposed = false;
 
@@ -195,13 +202,17 @@ export class OnlineSession implements PlaySession {
 		if (this.pingTimer) clearInterval(this.pingTimer);
 		if (this.probeTimer) clearTimeout(this.probeTimer);
 		if (this.retryTimer) clearTimeout(this.retryTimer);
-		this.pingTimer = this.probeTimer = this.retryTimer = null;
+		if (this.resendTimer) clearTimeout(this.resendTimer);
+		this.pingTimer = this.probeTimer = this.retryTimer = this.resendTimer = null;
 	}
 
 	private lost(code: number): void {
 		if (this.disposed) return;
 		this.clearTimers();
 		this.socket = null;
+		// Nothing is held for a connection that is gone; the next welcome is the truth.
+		this.held = [];
+		this.paused = false;
 		const action = closePolicy(code);
 		if (!action.retry) {
 			this.connection = 'closed';
@@ -276,9 +287,11 @@ export class OnlineSession implements PlaySession {
 				this.attempts = 0;
 				this.closed = null;
 				this.notice = null;
+				this.unpause();
 				break;
 			case 'view':
 				if (frame.game < this.game) break;
+				this.unpause();
 				this.adopt(frame.game);
 				this.view = frame.view;
 				this.setClocks(frame.deadline, this.room?.abandon ?? null);
@@ -295,7 +308,15 @@ export class OnlineSession implements PlaySession {
 				break;
 			case 'room':
 				this.room = frame.room;
-				this.setClocks(undefined, frame.room.abandon);
+				if (!this.paused) this.setClocks(undefined, frame.room.abandon);
+				break;
+			case 'paused':
+				this.paused = true;
+				this.notice = ONLINE_REASONS.paused;
+				this.clock = null;
+				this.abandon = null;
+				if (frame.action) this.held.push(frame.action);
+				this.scheduleResend(frame.retry_after_ms);
 				break;
 			case 'error':
 				this.notice = REASONS[frame.code] ?? ONLINE_REASONS[frame.code] ?? frame.message;
@@ -303,6 +324,34 @@ export class OnlineSession implements PlaySession {
 			case 'pong':
 				break;
 		}
+	}
+
+	/** Sends the held actions again once the server should be accepting them. */
+	private scheduleResend(ms: number): void {
+		if (this.resendTimer) clearTimeout(this.resendTimer);
+		this.resendTimer = setTimeout(() => {
+			this.resendTimer = null;
+			this.resend();
+		}, Math.max(0, ms));
+	}
+
+	private resend(): void {
+		const socket = this.socket;
+		if (!socket || socket.readyState !== OPEN) return;
+		const frames = this.held;
+		this.held = [];
+		// Still paused? Each comes back in another `paused` frame and is held again.
+		for (const frame of frames) socket.send(JSON.stringify(frame));
+	}
+
+	/** Fresh state means the pause is over: send whatever was held, in order. */
+	private unpause(): void {
+		if (!this.paused) return;
+		this.paused = false;
+		if (this.notice === ONLINE_REASONS.paused) this.notice = null;
+		if (this.resendTimer) clearTimeout(this.resendTimer);
+		this.resendTimer = null;
+		this.resend();
 	}
 
 	/** A new game in the same room starts afresh: stamps and the old record no longer apply. */
@@ -333,7 +382,7 @@ export class OnlineSession implements PlaySession {
 		}
 	}
 
-	// ---- outgoing: an action is sent now or refused now, never held for later ----
+	// ---- outgoing: an action is sent now or refused now; only a server pause holds it ----
 
 	private refusal(): string | null {
 		if (this.viewer === null) return ONLINE_REASONS.not_a_player;
@@ -349,6 +398,11 @@ export class OnlineSession implements PlaySession {
 		const refusal = this.refusal();
 		this.notice = refusal;
 		if (refusal) return false;
+		if (this.paused) {
+			this.held.push(frame);
+			this.notice = ONLINE_REASONS.paused;
+			return true;
+		}
 		this.socket!.send(JSON.stringify(frame));
 		return true;
 	}

@@ -126,6 +126,15 @@ pub enum ServerMessage<'a> {
         code: &'a str,
         message: &'a str,
     },
+    /// The server is quiesced for an update. Sent to everyone when it starts,
+    /// on connecting while it lasts, and in place of handling any action; the
+    /// refused action is echoed so the client can resend it after
+    /// `retry_after_ms`.
+    Paused {
+        retry_after_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<&'a Value>,
+    },
     Pong,
 }
 
