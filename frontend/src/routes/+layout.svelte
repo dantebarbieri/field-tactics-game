@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import AccountHeader from '#lib/components/AccountHeader.svelte';
 	import PieceDefs from '#lib/components/PieceDefs.svelte';
 	import PwaBanner from '#lib/components/PwaBanner.svelte';
@@ -13,7 +13,7 @@
 	let { children }: { children: Snippet } = $props();
 
 	// The app is a client-only SPA (ssr = false), so the saved choice is read before any page renders.
-	colours.init();
+	colors.init();
 	style.init();
 	gameChoice.init();
 	onMount(() => {

@@ -73,7 +73,7 @@ pub fn resolve(attacker: PieceKind, defender: PieceKind) -> Outcome {
     }
 }
 
-/// Result of `attacker` fighting a Flag whose neighbour on the owner's back-row
+/// Result of `attacker` fighting a Flag whose neighbor on the owner's back-row
 /// side is `behind` (`None` when that cell is empty or off the board).
 pub fn resolve_flag(attacker: PieceKind, behind: Option<PieceKind>) -> Outcome {
     match behind {

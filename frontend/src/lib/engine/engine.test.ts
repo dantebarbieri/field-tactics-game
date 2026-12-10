@@ -67,7 +67,7 @@ describe('the rules core through WASM', () => {
 		expect(south.legal_moves.length > 0).toBe(first === 'south');
 	});
 
-	it('never leaks an enemy identity in any serialised view', () => {
+	it('never leaks an enemy identity in any serialized view', () => {
 		const { game } = started(11);
 		const hidden = (view: PlayerView, enemy: Player) =>
 			view.pieces.filter((piece) => piece.owner === enemy).every((piece) => piece.kind === null);

@@ -1,5 +1,5 @@
 // The board style the player has chosen: a theme plus, for each theme, a piece design and
-// board colours. Stored in the browser under the same keys the preview page uses.
+// board colors. Stored in the browser under the same keys the preview page uses.
 
 import { DEFAULT_CHOICES, isThemeId, PIECE_VARIANTS, BOARD_PALETTES, resolveChoice, type StyleChoice, type ThemeId } from './themes';
 

@@ -2,8 +2,8 @@
 	import * as THREE from 'three';
 	import { onMount } from 'svelte';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
-	import { paintFor, type Paint } from '#lib/colours.ts';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { paintFor, type Paint } from '#lib/colors.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import type { PieceKind, Player, Pos } from '#lib/engine/types.ts';
 	import { CELL, geometryFor, posKey } from '#lib/geometry.ts';
 	import { motion } from '#lib/motion.svelte.ts';
@@ -40,8 +40,8 @@
 		variant?: string;
 		perspective?: Player;
 		/**
-		 * Whose army is "mine" for colouring: `null` for a spectator, who sees fixed
-		 * army colours. Defaults to the player the board faces.
+		 * Whose army is "mine" for coloring: `null` for a spectator, who sees fixed
+		 * army colors. Defaults to the player the board faces.
 		 */
 		viewer?: Player | null;
 		pieces: BoardPiece[];
@@ -64,7 +64,7 @@
 	interface Entry {
 		id: number;
 		owner: Player;
-		/** The paint the current model was built with, so a colour change rebuilds it. */
+		/** The paint the current model was built with, so a color change rebuilds it. */
 		paint: Paint;
 		pos: Pos;
 		group: THREE.Group;
@@ -222,9 +222,9 @@
 			const hq = isHq(cell);
 			boardGroup.add(box(rect.width / CELL - 0.03, 0.15, rect.height / CELL - 0.03, hq ? sand : grass[(cell.row + cell.col) % 2], x, -0.075, z));
 			if (hq) {
-				// One continuous camp: a single raised pad with a team-coloured border.
+				// One continuous camp: a single raised pad with a team-colored border.
 				const owner: Player = cell.row === 0 ? 'north' : 'south';
-				const trim = material(TEAM[paintFor(owner, viewer, colours.mode)].main);
+				const trim = material(TEAM[paintFor(owner, viewer, colors.mode)].main);
 				const w = rect.width / CELL - 0.16;
 				const d = rect.height / CELL - 0.16;
 				for (const [tw, td, tx, tz] of [
@@ -367,7 +367,7 @@
 	}
 
 	function rebuild(entry: Entry, kind: PieceKind | null) {
-		// The stamp copies the active model set and army colour, so it is redrawn with the piece.
+		// The stamp copies the active model set and army color, so it is redrawn with the piece.
 		clearSeal(entry);
 		if (entry.model) {
 			entry.group.remove(entry.model);
@@ -378,7 +378,7 @@
 			disposeObject(entry.label);
 		}
 		const models = getModelSet(variant);
-		const paint = paintFor(entry.owner, viewer, colours.mode);
+		const paint = paintFor(entry.owner, viewer, colors.mode);
 		const model = kind ? models.build(kind, paint) : models.buildHidden(paint);
 		entry.model = model;
 		entry.paint = paint;
@@ -446,7 +446,7 @@
 				entry = {
 					id: piece.id,
 					owner: piece.owner,
-					paint: paintFor(piece.owner, viewer, colours.mode),
+					paint: paintFor(piece.owner, viewer, colors.mode),
 					pos: piece.pos,
 					group,
 					model: null,
@@ -479,7 +479,7 @@
 			if (
 				entry.shown !== kind ||
 				entry.setId !== getModelSet(variant).id ||
-				entry.paint !== paintFor(entry.owner, viewer, colours.mode)
+				entry.paint !== paintFor(entry.owner, viewer, colors.mode)
 			) {
 				rebuild(entry, kind);
 			}
@@ -684,7 +684,7 @@
 		if (!mounted) return;
 		void perspective;
 		void viewer;
-		void colours.mode;
+		void colors.mode;
 		buildBoard();
 	});
 
@@ -696,7 +696,7 @@
 		void snap;
 		void perspective;
 		void viewer;
-		void colours.mode;
+		void colors.mode;
 		void variant;
 		syncPieces();
 	});

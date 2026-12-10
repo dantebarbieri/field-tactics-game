@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { colours } from '#lib/colours.svelte.ts';
-	import { paintFor } from '#lib/colours.ts';
+	import { colors } from '#lib/colors.svelte.ts';
+	import { paintFor } from '#lib/colors.ts';
 	import PieceToken from './PieceToken.svelte';
 
 	let { style = '2d', variant }: { style?: 'minimal' | '2d' | '8bit'; variant?: string } = $props();
 
 	// The diagram is drawn from South's seat, so the Tank and Major are the viewer's own.
-	const own = $derived(paintFor('south', 'south', colours.mode));
-	const foe = $derived(paintFor('north', 'south', colours.mode));
+	const own = $derived(paintFor('south', 'south', colors.mode));
+	const foe = $derived(paintFor('north', 'south', colors.mode));
 </script>
 
 <!-- A tiny diagram of the no-jump rule: the second cell is out of reach whenever the first is occupied. -->

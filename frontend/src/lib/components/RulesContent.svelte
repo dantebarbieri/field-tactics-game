@@ -104,7 +104,7 @@
 			<li>The <strong>Engineer</strong> beats Mines and the Spy but loses to the Cavalry. The <strong>Spy</strong> beats Generals and loses to almost everything else.</li>
 			<li>A <strong>Mine</strong> always disappears when anything fights it. It ties most pieces but loses to the Airplane and the Engineer.</li>
 			<li>
-				The <strong>Regiment</strong> cannot move. In a fight it is as strong as the piece directly behind it (the cell next to it towards your back
+				The <strong>Regiment</strong> cannot move. In a fight it is as strong as the piece directly behind it (the cell next to it toward your back
 				row). With an enemy piece or nothing behind it, it loses to anything.
 			</li>
 		</ul>

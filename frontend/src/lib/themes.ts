@@ -13,7 +13,7 @@ export interface ThemeInfo {
 /** Chess.com-style board styles. All art is original; nothing is taken from the DS game. */
 export const THEMES: readonly ThemeInfo[] = [
 	{ id: 'minimal', label: 'Minimal', blurb: 'Clean flat SVG: plain shapes, thin lines, easiest to read.', webgl: false },
-	{ id: '2d', label: 'Classic 2D', blurb: 'Colourful clipart: bright illustrated pieces, grass and a sparkling river.', webgl: false },
+	{ id: '2d', label: 'Classic 2D', blurb: 'Colorful clipart: bright illustrated pieces, grass and a sparkling river.', webgl: false },
 	{ id: '8bit', label: '8-bit', blurb: 'Pixel art for the pieces, ground, river and bridges, with stepped animation.', webgl: false },
 	{ id: '3d', label: '3D', blurb: 'Low-poly models on a fixed-camera board.', webgl: true }
 ];
@@ -33,10 +33,10 @@ export const PIECE_VARIANTS: Record<ThemeId, readonly VariantInfo[]> = {
 	minimal: [
 		{ id: 'tile', label: 'Tile', blurb: 'Rounded square with a plain glyph.' },
 		{ id: 'disc', label: 'Disc', blurb: 'Round token, like a game counter.' },
-		{ id: 'outline', label: 'Outline', blurb: 'Thin team-coloured line art on a dark tile.' }
+		{ id: 'outline', label: 'Outline', blurb: 'Thin team-colored line art on a dark tile.' }
 	],
 	'2d': [
-		{ id: 'sticker', label: 'Sticker', blurb: 'Full-colour clipart with a white sticker outline.' },
+		{ id: 'sticker', label: 'Sticker', blurb: 'Full-color clipart with a white sticker outline.' },
 		{ id: 'badge', label: 'Badge', blurb: 'Clipart on a round enamel badge.' }
 	],
 	'8bit': [
@@ -50,7 +50,7 @@ export const PIECE_VARIANTS: Record<ThemeId, readonly VariantInfo[]> = {
 	]
 };
 
-/** Board colours and ground within each style. */
+/** Board colors and ground within each style. */
 export const BOARD_PALETTES: Record<ThemeId, readonly VariantInfo[]> = {
 	minimal: [
 		{ id: 'night', label: 'Night', blurb: 'Dark green ground with pale lines.' },
@@ -88,13 +88,13 @@ export function resolveChoice(theme: ThemeId, piece?: string | null, board?: str
 	};
 }
 
-/** Team colours. North is warm and South is cool so the sides never rely on shape alone. */
+/** Team colors. North is warm and South is cool so the sides never rely on shape alone. */
 export const TEAM: Record<Player, { main: string; dark: string; light: string; pixel: string }> = {
 	south: { main: '#2f6fb0', dark: '#1d4572', light: '#6fa8e0', pixel: '#3b5dc9' },
 	north: { main: '#c8553d', dark: '#8a3322', light: '#ee8d74', pixel: '#b13e53' }
 };
 
-/** The 16-colour palette used by the 8-bit style (Sweetie 16, public domain by GrafxKid). */
+/** The 16-color palette used by the 8-bit style (Sweetie 16, public domain by GrafxKid). */
 export const PIXEL = {
 	ink: '#f4f4f4',
 	accent: '#ffcd75',

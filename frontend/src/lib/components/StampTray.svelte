@@ -24,7 +24,7 @@
 		/** How many of each rank the enemy still has, going by the starting roster and what you have seen captured. */
 		left: Partial<Record<PieceKind, number>>;
 		onclear?: () => void;
-		/** The enemy's army colour as the viewer sees it; stamps are drawn like the pieces they guess at. */
+		/** The enemy's army color as the viewer sees it; stamps are drawn like the pieces they guess at. */
 		owner: Player;
 		style: 'minimal' | '2d' | '8bit';
 		variant?: string;

@@ -654,11 +654,11 @@ impl Room {
     }
 
     /// The accounts queue called the room off. Only a match that has not
-    /// opened is cancelled.
+    /// opened is canceled.
     pub fn cancel_queue(&mut self) -> bool {
         match self.queue {
             Some(queue) if queue.state != QueueState::Open => {
-                self.void("match_cancelled", "This match was cancelled");
+                self.void("match_cancelled", "This match was canceled");
                 true
             }
             _ => false,

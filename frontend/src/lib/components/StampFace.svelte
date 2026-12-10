@@ -11,7 +11,7 @@
 		model = null
 	}: {
 		kind: PieceKind;
-		/** The army colour the stamped piece would be drawn in: the enemy's, as the viewer sees it. */
+		/** The army color the stamped piece would be drawn in: the enemy's, as the viewer sees it. */
 		owner: Player;
 		/** The flat style to draw with. */
 		style: 'minimal' | '2d' | '8bit';

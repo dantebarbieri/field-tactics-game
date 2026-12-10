@@ -3,8 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { replayPageHref, saveNotes, stashReplay } from '#lib/replay/replay.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
-	import { paintFor } from '#lib/colours.ts';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { paintFor } from '#lib/colors.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import { combatChart, pieceHints } from '#lib/engine/game.ts';
 	import { opponent, type MoveReport, type PieceKind, type Player, type PlayerView, type Pos } from '#lib/engine/types.ts';
 	import { destinationsFrom, geometryFor, posKey, samePos } from '#lib/geometry.ts';
@@ -468,16 +468,16 @@
 	const result = $derived(view.result ? resultText(view.result, session.viewer, session.names, session.kind) : null);
 	const flatVariant = $derived(style.theme === '3d' ? style.choices['2d'].piece : style.choice.piece);
 	const model = $derived(style.theme === '3d' ? style.choice.piece : null);
-	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode, game));
-	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode, game));
-	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode, game));
+	const ownPaint = $derived(paintFor(seat, session.viewer, colors.mode, game));
+	const enemyPaint = $derived(paintFor(enemy, session.viewer, colors.mode, game));
+	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colors.mode, game));
 	const canStamp = $derived(phase === 'play' && !covered && !spectating && !looking);
 	const stampTarget = $derived(canStamp && info && info.id !== null && !info.mine && info.kind === null ? info.id : null);
 	const taken = $derived(shown.captured[enemy]);
 	const lost = $derived(shown.captured[seat]);
 	const infoHints = $derived(info && info.id !== null && !info.mine && info.kind === null ? (hintMap?.[info.id] ?? null) : null);
 	const stampHints = $derived(stampTarget !== null && hintMap?.[stampTarget] ? new Set(hintMap[stampTarget]) : null);
-	const dotColor = (player: Player) => TEAM[paintFor(player, session.viewer, colours.mode, game)].main;
+	const dotColor = (player: Player) => TEAM[paintFor(player, session.viewer, colors.mode, game)].main;
 	const placedCount = (player: Player) => setup?.placed[player] ?? 0;
 	const title = $derived(game === 'stratego' ? 'Classic Stratego' : 'Field Tactics');
 	const behind = $derived(view.your_flag ? view.your_flag.behind : undefined);
@@ -487,7 +487,7 @@
 </script>
 
 {#snippet strip(player: Player)}
-	{@const paint = paintFor(player, session.viewer, colours.mode, game)}
+	{@const paint = paintFor(player, session.viewer, colors.mode, game)}
 	<div class="strip" class:turn={phase === 'play' && view.turn === player} data-player={player}>
 		<span class="dot" style={`background: ${TEAM[paint].main}`} aria-hidden="true"></span>
 		<span class="name">{session.names[player]}</span>
@@ -683,7 +683,7 @@
 		<svg viewBox="0 0 100 100">
 			<PieceToken
 				kind={flight.kind}
-				owner={paintFor(flight.owner, session.viewer, colours.mode, game)}
+				owner={paintFor(flight.owner, session.viewer, colors.mode, game)}
 				style={style.flat}
 				variant={flatVariant}
 			/>

@@ -9,7 +9,7 @@ import type { ModelSet } from '../sets';
  * Blocky voxel set: everything is a BoxGeometry, flat shaded, like a toy brick
  * or a voxel game. Marks that identify a rank sit on the TOP of the hat, because
  * the fixed 62 degree camera sees tops almost square-on and front faces squashed.
- * Every model stands on a studded team-coloured plate and faces -z.
+ * Every model stands on a studded team-colored plate and faces -z.
  */
 
 const GOLD = 0xf2c94c;

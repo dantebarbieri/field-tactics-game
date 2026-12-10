@@ -1,5 +1,5 @@
 import type { BoardPiece } from '#lib/boardTypes.ts';
-import { colourName } from '#lib/colours.ts';
+import { colorName } from '#lib/colors.ts';
 import type { MoveReport, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
 import { geometryFor } from '#lib/geometry.ts';
 import { pieceName } from '#lib/pieces.ts';
@@ -29,8 +29,8 @@ export function describePiece(
 ): string {
 	if (viewer === owner) return kind ? `your ${pieceName(kind)}` : 'your piece';
 	if (viewer !== null) return kind ? `the enemy ${pieceName(kind)}` : 'an enemy piece';
-	const colour = colourName(owner, null, 'fixed', game).toLowerCase();
-	return kind ? `the ${colour} ${pieceName(kind)}` : `a ${colour} piece`;
+	const color = colorName(owner, null, 'fixed', game).toLowerCase();
+	return kind ? `the ${color} ${pieceName(kind)}` : `a ${color} piece`;
 }
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

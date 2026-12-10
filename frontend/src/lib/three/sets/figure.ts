@@ -62,7 +62,7 @@ function band(radius: number, tube: number, y: number, mat: THREE.Material) {
 	return at(shadowed(new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 6, SEGMENTS).rotateX(Math.PI / 2), mat)), 0, y, 0);
 }
 
-/** The round team-coloured foot every piece stands on; its top is at y = 0.1. */
+/** The round team-colored foot every piece stands on; its top is at y = 0.1. */
 function base(owner: Player) {
 	const team = palette(owner);
 	const g = new THREE.Group();
@@ -343,12 +343,12 @@ function mine(owner: Player): THREE.Group {
 			shell
 		)
 	);
-	const centre = new THREE.Vector3(0, 0.5, 0);
-	g.add(ball(0.27, shell, centre.x, centre.y, centre.z));
+	const center = new THREE.Vector3(0, 0.5, 0);
+	g.add(ball(0.27, shell, center.x, center.y, center.z));
 	g.add(band(0.272, 0.03, 0.5, team.main));
 	for (const direction of spikeDirections()) {
 		const spike = shadowed(new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.18, 6), shell));
-		spike.position.copy(centre).addScaledVector(direction, 0.27 + 0.05);
+		spike.position.copy(center).addScaledVector(direction, 0.27 + 0.05);
 		spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
 		g.add(spike);
 	}

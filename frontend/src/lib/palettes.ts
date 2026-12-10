@@ -1,7 +1,7 @@
 export type BoardStyle = 'minimal' | '2d' | '8bit';
 
 export interface BoardPalette {
-	/** Colour outside and between the cells. */
+	/** Color outside and between the cells. */
 	frame: string;
 	a: string;
 	b: string;
@@ -19,7 +19,7 @@ export interface BoardPalette {
 	grass: string;
 }
 
-/** Board colours, by style and palette id; the ids match `BOARD_PALETTES`. */
+/** Board colors, by style and palette id; the ids match `BOARD_PALETTES`. */
 export const PALETTES: Record<string, BoardPalette> = {
 	'minimal:night': {
 		frame: '#16211b',

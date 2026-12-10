@@ -44,15 +44,15 @@
 	const spriteX = $derived(Math.round((100 - spriteW * px) / 2));
 	const spriteY = $derived(bare ? (kind ? 12 : 14) : kind ? 22 : 17);
 
-	/** The glyph art sits in the upper part of a 100x100 box; this centres it on the token. */
-	const centred = (scale: number) => `translate(50 50) scale(${scale}) translate(-50 -${GLYPH_MID})`;
+	/** The glyph art sits in the upper part of a 100x100 box; this centers it on the token. */
+	const centered = (scale: number) => `translate(50 50) scale(${scale}) translate(-50 -${GLYPH_MID})`;
 </script>
 
 <g class="token" class:selected class:stamped filter={stamped ? 'url(#stamp-tint)' : undefined}>
 	{#if style === 'minimal' && design === 'disc'}
 		<circle cx="50" cy="50" r="44" fill={team.main} stroke={team.dark} stroke-width="2.5" />
 		{#if kind}
-			<g transform={centred(1)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
+			<g transform={centered(1)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
 		{:else}
 			<circle cx="50" cy="50" r="44" fill="url(#stripes-{owner})" />
 			<text x="50" y="64" class="label" fill="#fff" fill-opacity="0.9" font-size="44">?</text>
@@ -60,7 +60,7 @@
 	{:else if style === 'minimal' && design === 'outline'}
 		<rect x="7" y="7" width="86" height="86" rx="16" fill={DARK_TILE} stroke={team.main} stroke-width="3.5" />
 		{#if kind}
-			<g transform={centred(1.12)} style={`color:${team.light};--plate:${DARK_TILE}`}><PieceGlyph {kind} /></g>
+			<g transform={centered(1.12)} style={`color:${team.light};--plate:${DARK_TILE}`}><PieceGlyph {kind} /></g>
 		{:else}
 			<rect x="15" y="15" width="70" height="70" rx="10" fill="none" stroke={team.main} stroke-width="2" stroke-dasharray="6 6" />
 			<text x="50" y="64" class="label" fill={team.light} font-size="44">?</text>
@@ -68,7 +68,7 @@
 	{:else if style === 'minimal'}
 		<rect x="7" y="7" width="86" height="86" rx="16" fill={team.main} />
 		{#if kind}
-			<g transform={centred(1.12)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
+			<g transform={centered(1.12)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
 		{:else}
 			<rect x="7" y="7" width="86" height="86" rx="16" fill="url(#stripes-{owner})" />
 			<text x="50" y="64" class="label" fill="#fff" fill-opacity="0.9" font-size="44">?</text>
@@ -79,7 +79,7 @@
 		<circle cx="50" cy="50" r="44" fill="url(#grad-{owner})" stroke={team.dark} stroke-width="3" />
 		<circle cx="50" cy="50" r="36" fill={CREAM} stroke={team.dark} stroke-width="2.5" />
 		{#if kind}
-			<g transform={centred(0.8)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
+			<g transform={centered(0.8)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
 		{:else}
 			<circle cx="50" cy="50" r="36" fill="url(#stripes-{owner})" />
 			<text x="50" y="66" class="label" fill={team.dark} font-size="46">?</text>
@@ -89,7 +89,7 @@
 		<rect x="6" y="6" width="88" height="88" rx="17" fill={kind ? CREAM : team.main} stroke="#fff" stroke-width="3" />
 		<rect x="6" y="6" width="88" height="88" rx="17" fill="none" stroke={team.main} stroke-width="1.5" />
 		{#if kind}
-			<g transform={centred(1)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
+			<g transform={centered(1)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
 		{:else}
 			<rect x="6" y="6" width="88" height="88" rx="17" fill="url(#stripes-{owner})" />
 			<rect x="13" y="13" width="74" height="74" rx="11" fill="none" stroke={CREAM} stroke-opacity="0.6" stroke-width="2" stroke-dasharray="7 5" />

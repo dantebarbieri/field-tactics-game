@@ -8,7 +8,7 @@ export interface BoardPiece {
 	pos: Pos;
 	/** Leaving the board: fades out where it stands. */
 	fading?: boolean;
-	/** Drawn above its neighbours, so a mover slides over the piece it takes. */
+	/** Drawn above its neighbors, so a mover slides over the piece it takes. */
 	raised?: boolean;
 }
 

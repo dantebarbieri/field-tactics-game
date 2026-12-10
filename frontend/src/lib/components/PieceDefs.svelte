@@ -15,7 +15,7 @@
 			</pattern>
 		{/each}
 		<!--
-			A stamp is a copy of the piece's own art in gold: every colour is mapped by its brightness
+			A stamp is a copy of the piece's own art in gold: every color is mapped by its brightness
 			onto a dark-brown to bright-gold ramp, so the details stay legible on any ground.
 		-->
 		<filter id="stamp-tint" filterUnits="userSpaceOnUse" x="-10" y="-10" width="120" height="120" color-interpolation-filters="sRGB">

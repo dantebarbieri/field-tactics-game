@@ -27,7 +27,7 @@ pub fn columns_of(pos: Pos) -> Vec<u8> {
     }
 }
 
-/// One vertical step along a column line, honouring the river.
+/// One vertical step along a column line, honoring the river.
 pub fn vertical_step(col: u8, row: u8, delta: i8) -> Option<Pos> {
     let next = row as i8 + delta;
     if !(0..ROWS as i8).contains(&next) {
@@ -54,7 +54,7 @@ pub fn row_line(row: u8) -> Vec<Pos> {
     line
 }
 
-/// Orthogonal neighbours, including headquarters links and excluding river
+/// Orthogonal neighbors, including headquarters links and excluding river
 /// crossings away from the bridges.
 pub fn neighbors(pos: Pos) -> Vec<Pos> {
     let mut out = Vec::with_capacity(4);

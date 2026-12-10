@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
-	import { paintFor } from '#lib/colours.ts';
-	import { colours } from '#lib/colours.svelte.ts';
+	import { paintFor } from '#lib/colors.ts';
+	import { colors } from '#lib/colors.svelte.ts';
 	import type { PieceKind, Player, Pos, Variant } from '#lib/engine/types.ts';
 	import { geometryFor, MARGIN, posKey } from '#lib/geometry.ts';
 	import { pieceName } from '#lib/pieces.ts';
@@ -38,12 +38,12 @@
 		game?: Variant;
 		/** How pieces are drawn within the style; see `PIECE_VARIANTS`. */
 		variant?: string;
-		/** Board colours within the style; see `BOARD_PALETTES`. */
+		/** Board colors within the style; see `BOARD_PALETTES`. */
 		palette?: string;
 		perspective?: Player;
 		/**
-		 * Whose army is "mine" for colouring: `null` for a spectator, who sees fixed
-		 * army colours. Defaults to the player the board faces.
+		 * Whose army is "mine" for coloring: `null` for a spectator, who sees fixed
+		 * army colors. Defaults to the player the board faces.
 		 */
 		viewer?: Player | null;
 		pieces: BoardPiece[];
@@ -74,7 +74,7 @@
 	const viewer = $derived(viewerProp === undefined ? perspective : viewerProp);
 	const geometry = $derived(geometryFor(game));
 	const cells = $derived(geometry.allCells());
-	const paint = (owner: Player) => paintFor(owner, viewer, colours.mode, game);
+	const paint = (owner: Player) => paintFor(owner, viewer, colors.mode, game);
 
 	// Pieces are drawn in id order, with the moving piece last so it slides over the one it takes.
 	const ordered = $derived([...pieces].sort((a, b) => Number(a.raised ?? false) - Number(b.raised ?? false) || a.id - b.id));

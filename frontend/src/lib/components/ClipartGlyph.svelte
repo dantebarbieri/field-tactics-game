@@ -14,7 +14,7 @@
 	const INK = '#2b2118';
 </script>
 
-<!-- Original full-colour clipart in a 100x100 box, with the picture in the upper 75%. -->
+<!-- Original full-color clipart in a 100x100 box, with the picture in the upper 75%. -->
 <g class="clip" stroke-linecap="round" stroke-linejoin="round">
 	{#if stars}
 		{@const radius = starRadius(stars.length)}
