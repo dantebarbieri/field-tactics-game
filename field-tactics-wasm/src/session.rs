@@ -7,7 +7,7 @@
 
 use field_tactics_core::{
     AnyGame, AnyRecord, AnyView, Bot, Difficulty, GameError, GameRecord, Outcome, PieceKind,
-    Player, PlayerView, RuleSet, Variant, combat, stratego,
+    Player, PlayerView, RuleSet, Variant, combat, hints, stratego,
 };
 use serde::{Deserialize, Serialize};
 
@@ -377,10 +377,96 @@ pub fn replay_labels(record_json: &str) -> ApiResult<String> {
     json(&parse_record(record_json)?.action_labels())
 }
 
+/// The public report of every move in a record, as a JSON array. Report `i`
+/// belongs to action `i`.
+pub fn replay_history(record_json: &str) -> ApiResult<String> {
+    json(
+        &parse_record(record_json)?
+            .move_reports()
+            .map_err(game_error)?,
+    )
+}
+
+/// The types each piece hidden in `view_json` could still be, worked out from
+/// that view and the reports of every move so far (`history_json`), as a JSON
+/// array of `{id, owner, kinds}`. Uses nothing a viewer cannot already see.
+pub fn piece_hints(view_json: &str, history_json: &str) -> ApiResult<String> {
+    let value: serde_json::Value = parse("view", view_json)?;
+    let variant = match value.get("variant") {
+        None | Some(serde_json::Value::Null) => Variant::FieldTactics,
+        Some(serde_json::Value::String(name)) => parse_variant(name)?,
+        Some(_) => return Err(fail("bad_input", "view: variant must be a string")),
+    };
+    let bad = |e: serde_json::Error| fail("bad_input", format!("view: {e}"));
+    match variant {
+        Variant::FieldTactics => {
+            let view: PlayerView = serde_json::from_value(value).map_err(bad)?;
+            let history: Vec<field_tactics_core::MoveReport> = parse("history", history_json)?;
+            json(&hints::ds_hints(&view, &history))
+        }
+        Variant::Stratego => {
+            let view: stratego::PlayerView = serde_json::from_value(value).map_err(bad)?;
+            let history: Vec<stratego::MoveReport> = parse("history", history_json)?;
+            json(&hints::stratego_hints(&view, &history))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn hints_on_the_reported_game_keep_the_truth_and_hide_nothing_new() {
+        let bundle: Value =
+            serde_json::from_str(include_str!("../../fixtures/user-game-field-tactics.json"))
+                .unwrap();
+        let record = bundle["record"].to_string();
+        let history: Vec<Value> = serde_json::from_str(&replay_history(&record).unwrap()).unwrap();
+        let total = bundle["record"]["actions"].as_array().unwrap().len();
+        assert_eq!(history.len(), total);
+        for report in &history {
+            // A Field Tactics report never names a piece type.
+            let text = report.to_string();
+            assert!(!text.contains("kind"), "{text}");
+        }
+        let truth = value(&replay_view(&record, total).unwrap());
+        let kind_of = |id: &Value| -> Value {
+            let all = truth["pieces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(truth["captured"]["south"].as_array().unwrap())
+                .chain(truth["captured"]["north"].as_array().unwrap());
+            all.clone()
+                .find(|p| &p["id"] == id)
+                .map(|p| p["kind"].clone())
+                .unwrap()
+        };
+        for k in [0, 10, 30, total] {
+            let view = replay_view_as(&record, k, "south").unwrap();
+            let past = serde_json::to_string(&history[..k]).unwrap();
+            let hints: Vec<Value> =
+                serde_json::from_str(&piece_hints(&view, &past).unwrap()).unwrap();
+            // The game is over at the end, and then nothing is hidden.
+            assert_eq!(hints.is_empty(), k == total);
+            for hint in hints {
+                assert_eq!(hint["owner"], "north");
+                let kinds = hint["kinds"].as_array().unwrap();
+                assert!(kinds.contains(&kind_of(&hint["id"])), "ply {k}: {hint}");
+            }
+        }
+        // North's first move flew 0,0 → 4,0 down a column: only an Airplane can.
+        let view = replay_view_as(&record, 2, "south").unwrap();
+        let past = serde_json::to_string(&history[..2]).unwrap();
+        let hints: Vec<Value> = serde_json::from_str(&piece_hints(&view, &past).unwrap()).unwrap();
+        let flyer = hints
+            .iter()
+            .find(|h| h["id"] == history[1]["piece_id"])
+            .unwrap();
+        assert_eq!(flyer["kinds"], serde_json::json!(["airplane"]));
+    }
 
     #[test]
     fn a_replay_is_seen_from_either_seat() {

@@ -1,7 +1,17 @@
 // The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
 // description; the Rust server types are the source of truth.
 
-import type { AnyRuleSet, GameRecord, GameResult, MoveReport, PerPlayer, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
+import type {
+	AnyRuleSet,
+	GameRecord,
+	GameResult,
+	MoveReport,
+	PerPlayer,
+	PieceKind,
+	Player,
+	PlayerView,
+	Variant
+} from '#lib/engine/types.ts';
 
 export type Role = Player | 'spectator';
 export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
@@ -20,6 +30,8 @@ export interface RoomSummary {
 	rematch: PerPlayer<boolean>;
 	games: number;
 	abandon: { player: Player; remaining_ms: number } | null;
+	/** Present and true when the room was created with beginner hints (never rated). */
+	hints?: boolean;
 }
 
 export interface Deadline {
@@ -28,7 +40,16 @@ export interface Deadline {
 }
 
 export type ServerFrame =
-	| { type: 'welcome'; role: Role; room: RoomSummary; view: PlayerView; deadline: Deadline | null; record?: GameRecord; local_ref?: string }
+	| {
+			type: 'welcome';
+			role: Role;
+			room: RoomSummary;
+			view: PlayerView;
+			deadline: Deadline | null;
+			history?: MoveReport[];
+			record?: GameRecord;
+			local_ref?: string;
+	  }
 	| { type: 'room'; room: RoomSummary }
 	| { type: 'view'; game: number; view: PlayerView; report: MoveReport | null; deadline: Deadline | null }
 	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult; local_ref?: string }
@@ -139,7 +160,12 @@ export type CloseAction =
 export function closePolicy(code: number): CloseAction {
 	switch (code) {
 		case 4401:
-			return { retry: false, forget: true, reason: 'invalid', message: 'This seat is no longer yours. The link or saved game is out of date.' };
+			return {
+				retry: false,
+				forget: true,
+				reason: 'invalid',
+				message: 'This seat is no longer yours. The link or saved game is out of date.'
+			};
 		case 4404:
 			return { retry: false, forget: true, reason: 'gone', message: 'This room has closed.' };
 		case 4409:

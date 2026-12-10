@@ -34,6 +34,7 @@
 	let game = $state<Variant>(gameChoice.variant);
 	let lateral = $state<LateralMovement>('one_space');
 	let timer = $state<number | null>(null);
+	let hints = $state(false);
 	let joinText = $state(invited ?? '');
 	let spectate = $state(false);
 	let saved = $state<SavedRoom | null>(loadSaved());
@@ -164,6 +165,7 @@
 				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
 				rules: game === 'field_tactics' ? { lateral_movement: lateral } : undefined,
 				timerSeconds: timer,
+				hints,
 				bearer: await bearer()
 			});
 			enter(entered, entered.seat ?? 'south');
@@ -525,7 +527,17 @@
 					{timer === null ? 'Take as long as you like.' : `${timerLabel(timer)}. If your time runs out, you lose the game.`}
 				</p>
 			</fieldset>
-			<button type="submit" class="start" disabled={busy}>{busy ? 'Working…' : 'Create room'}</button>
+			<fieldset>
+				<legend>Beginner hints</legend>
+				<label class="chip" class:on={hints}>
+					<input type="checkbox" name="hints" bind:checked={hints} />
+					Show what hidden pieces could be
+				</label>
+				<p class="hint">
+					Each hidden enemy piece shows what it could still be, worked out only from what you have seen. Set now for the whole
+					game; games with hints are never rated.
+				</p>
+			</fieldset>			<button type="submit" class="start" disabled={busy}>{busy ? 'Working…' : 'Create room'}</button>
 		</form>
 
 		<form

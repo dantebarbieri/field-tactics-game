@@ -1,7 +1,9 @@
 // What the replay page can load, and the small pure rules around stepping through it.
 // A replay is always a finished game's record; views are rebuilt from it by the engine.
 
-import type { GameRecord, GameResult, Player, PlayerView, Variant } from '#lib/engine/types.ts';
+import type { GameRecord, GameResult, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
+import { PIECES } from '#lib/pieces.ts';
+import type { StampEvent, StampNotes } from '#lib/play/types.ts';
 
 /** `GET /api/replays/{local_ref}`: see docs/PROTOCOL.md. */
 export interface ReplayBundle {
@@ -29,6 +31,10 @@ export interface Loaded {
 	/** The server bundle, kept so it can be exported unchanged. */
 	bundle: ReplayBundle | null;
 	localRef: string | null;
+	/** The stamps the player put on during the game, when this device kept them. Absent from older saves. */
+	notes: StampNotes;
+	/** The seat this device played, when it kept that: the replay opens from that side. */
+	seat: Player | null;
 }
 
 export class ReplayError extends Error {
@@ -38,14 +44,37 @@ export class ReplayError extends Error {
 	}
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function isRecord(value: unknown): value is GameRecord {
 	return isObject(value) && Array.isArray(value.actions) && isObject(value.layouts);
 }
 
 const nameOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+const isEvent = (value: unknown): value is StampEvent =>
+	isObject(value) &&
+	Number.isInteger(value.ply) &&
+	Number.isInteger(value.id) &&
+	(value.kind === null || (typeof value.kind === 'string' && value.kind in PIECES));
+
+/** Reads a saved stamp log, dropping anything malformed rather than refusing the replay. */
+export function parseNotes(value: unknown): StampNotes {
+	const notes: StampNotes = {};
+	if (!isObject(value)) return notes;
+	for (const seat of ['south', 'north'] as const) {
+		const log = value[seat];
+		if (Array.isArray(log)) {
+			const events = log.filter(isEvent).map((event) => ({ ply: event.ply, id: event.id, kind: event.kind as PieceKind | null }));
+			if (events.length) notes[seat] = events;
+		}
+	}
+	return notes;
+}
+
+const seatOf = (value: unknown): Player | null => (value === 'south' || value === 'north' ? value : null);
+
+const hasNotes = (notes: StampNotes | undefined): notes is StampNotes => !!notes && Object.keys(notes).length > 0;
 
 /**
  * Reads pasted or uploaded JSON: a replay bundle, a bare `GameRecord`, or anything that holds one
@@ -70,7 +99,9 @@ export function parseReplay(text: string, localRef: string | null = null): Loade
 			names,
 			labels: bundle.steps.map((step) => String(step.label)),
 			bundle,
-			localRef
+			localRef,
+			notes: parseNotes(value.stamps),
+			seat: seatOf(value.seat)
 		};
 	}
 	const record = isRecord(value) ? value : isObject(value) && isRecord(value.record) ? value.record : null;
@@ -81,7 +112,9 @@ export function parseReplay(text: string, localRef: string | null = null): Loade
 		names: { south: nameOf(given.south), north: nameOf(given.north) },
 		labels: null,
 		bundle: null,
-		localRef
+		localRef,
+		notes: parseNotes(isObject(value) ? value.stamps : undefined),
+		seat: isObject(value) ? seatOf(value.seat) : null
 	};
 }
 
@@ -101,10 +134,14 @@ export function isLocalRef(text: string | null | undefined): text is string {
 export const replayUrl = (localRef: string): string => `/api/replays/${encodeURIComponent(localRef)}`;
 export const replayPageHref = (localRef: string): string => `/replay?ref=${encodeURIComponent(localRef)}`;
 
-/** What the page exports: the server bundle when there is one, else the record and names. */
-export function exportJson(loaded: Loaded): string {
-	if (loaded.bundle) return JSON.stringify(loaded.bundle);
-	return JSON.stringify({ record: loaded.record, names: loaded.names });
+/**
+ * What the page exports: the server bundle when there is one, else the record and names. Your
+ * stamps are private notes, so they go along only when asked for.
+ */
+export function exportJson(loaded: Loaded, withNotes = false): string {
+	const stamps = withNotes && hasNotes(loaded.notes) ? { stamps: loaded.notes } : {};
+	if (loaded.bundle) return JSON.stringify({ ...loaded.bundle, ...stamps });
+	return JSON.stringify({ record: loaded.record, names: loaded.names, ...stamps });
 }
 
 export function exportFileName(loaded: Loaded): string {
@@ -119,10 +156,15 @@ export const LAST_REPLAY_KEY = 'replay:last';
 export function stashReplay(
 	storage: Pick<Storage, 'setItem'>,
 	record: GameRecord,
-	names: Record<Player, string | null>
+	names: Record<Player, string | null>,
+	notes: StampNotes = {},
+	seat: Player | null = null
 ): boolean {
 	try {
-		storage.setItem(LAST_REPLAY_KEY, JSON.stringify({ record, names }));
+		storage.setItem(
+			LAST_REPLAY_KEY,
+			JSON.stringify({ record, names, ...(hasNotes(notes) ? { stamps: notes } : {}), ...(seat ? { seat } : {}) })
+		);
 		return true;
 	} catch {
 		return false;
@@ -135,5 +177,28 @@ export function loadStashed(storage: Pick<Storage, 'getItem'>): Loaded | null {
 		return text ? parseReplay(text) : null;
 	} catch {
 		return null;
+	}
+}
+
+const notesKey = (localRef: string) => `stamps:${localRef}`;
+
+/** Keeps your seat and stamps from an online game on this device, next to the server's replay id. */
+export function saveNotes(storage: Pick<Storage, 'setItem'>, localRef: string, notes: StampNotes, seat: Player | null): void {
+	if (!seat && !hasNotes(notes)) return;
+	try {
+		storage.setItem(notesKey(localRef), JSON.stringify({ stamps: notes, seat }));
+	} catch {
+		// Storage full or blocked: the replay still works, just without stamps.
+	}
+}
+
+/** What this device kept about a server replay: nothing, for a game played elsewhere. */
+export function loadNotes(storage: Pick<Storage, 'getItem'>, localRef: string): { notes: StampNotes; seat: Player | null } {
+	try {
+		const text = storage.getItem(notesKey(localRef));
+		const value: unknown = text ? JSON.parse(text) : null;
+		return isObject(value) ? { notes: parseNotes(value.stamps), seat: seatOf(value.seat) } : { notes: {}, seat: null };
+	} catch {
+		return { notes: {}, seat: null };
 	}
 }

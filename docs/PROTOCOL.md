@@ -64,6 +64,12 @@ export interface RoomSummary {
 	 * rematch.
 	 */
 	bots?: { south: Difficulty | null; north: Difficulty | null };
+	/**
+	 * Present and 	rue when the room was created with beginner hints:
+	 * clients show each hidden piece's possible kinds, worked out from public
+	 * information only. Absent otherwise. Hint rooms are never rated.
+	 */
+	hints?: boolean;
 	/** Spectators with a live socket. */
 	spectators: number;
 	/**
@@ -196,6 +202,12 @@ export interface CreateRoomRequest {
 	 * then full; the bot plays under the same rules and timers as a human.
 	 */
 	bot?: Difficulty;
+	/**
+	 * Turn on beginner hints for every game in the room (see
+	 * RoomSummary.hints). Fixed for the room's lifetime; hint games are
+	 * unrated.
+	 */
+	hints?: boolean;
 	/**
 	 * `true` is always refused (`400 bad_rated`): private rooms and games
 	 * against bots are never rated. Bots have ratings to compare against,
@@ -358,6 +370,12 @@ export type ServerMessage =
 			room: RoomSummary;
 			view: PlayerView; // this connection's own redacted view (`view.variant` = the room's variant)
 			deadline: Deadline | null;
+			/**
+			 * Every move of the current game so far, oldest first, as the same
+			 * public reports iew frames carry (empty in setup). Lets a client
+			 * that reconnects rebuild its move log.
+			 */
+			history: MoveReport[];
 			/** Only when the game is already over: the replayable record. */
 			record?: GameRecord; // has `variant`
 			/** Only when the game is over and the server keeps replays: `GET /api/replays/{local_ref}`. */

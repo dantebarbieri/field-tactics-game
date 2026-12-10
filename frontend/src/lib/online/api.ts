@@ -65,19 +65,25 @@ export interface CreateOptions {
 	variant?: Variant;
 	rules?: Partial<AnyRuleSet>;
 	timerSeconds: number | null;
+	/** Beginner hints for the whole game. Such games are never rated. */
+	hints?: boolean;
 	bearer?: string | null;
 }
 
 export const createRoom = (options: CreateOptions, fetcher?: typeof fetch) =>
 	call<Entered>(
 		'/rooms',
-		post({
-			name: options.name,
-			seat: options.seat,
-			variant: options.variant ?? 'field_tactics',
-			rules: options.rules,
-			timer_seconds: options.timerSeconds
-		}, options.bearer),
+		post(
+			{
+				name: options.name,
+				seat: options.seat,
+				variant: options.variant ?? 'field_tactics',
+				rules: options.rules,
+				timer_seconds: options.timerSeconds,
+				...(options.hints ? { hints: true } : {})
+			},
+			options.bearer
+		),
 		fetcher
 	);
 
@@ -90,8 +96,7 @@ export const spectateRoom = (code: string, name: string, fetcher?: typeof fetch)
 		code
 	}));
 
-export const lookUpRoom = (code: string, fetcher?: typeof fetch) =>
-	call<RoomSummary>(`/rooms/${encodeURIComponent(code)}`, {}, fetcher);
+export const lookUpRoom = (code: string, fetcher?: typeof fetch) => call<RoomSummary>(`/rooms/${encodeURIComponent(code)}`, {}, fetcher);
 
 /** The rooms a signed-in player holds a seat in. */
 export const myRooms = (bearer: string, fetcher?: typeof fetch) =>

@@ -426,6 +426,8 @@ pub struct Room {
     bot_brains: PerPlayer<Option<AnyBot>>,
     /// A bot whose move is being worked out.
     bot_thinking: Option<Player>,
+    /// Beginner hints are on (fixed when the room is made).
+    hints: bool,
 }
 
 impl Room {
@@ -477,6 +479,7 @@ impl Room {
                 north: None,
             },
             bot_thinking: None,
+            hints: false,
         };
         room.last_key = Some(room.summary(now).key());
         room
@@ -496,6 +499,12 @@ impl Room {
                 request_id: None,
             });
         }
+    }
+
+    /// Turns on beginner hints. Only for private rooms, which are never rated.
+    pub fn enable_hints(&mut self) {
+        self.hints = true;
+        self.last_key = None;
     }
 
     pub fn accounts_enabled(&self) -> bool {
@@ -884,6 +893,7 @@ impl Room {
             timer_seconds: self.timer_seconds,
             game_no: self.games,
             matching: self.matching.clone(),
+            hints: self.hints,
         }
     }
 
@@ -985,6 +995,7 @@ impl Room {
         room.seed = row.config.seed;
         room.games = row.config.game_no;
         room.matching = row.config.matching.clone();
+        room.hints = row.config.hints;
         room.persist = Some(Persist {
             store,
             local_ref: row.local_ref.clone(),
@@ -1153,6 +1164,7 @@ impl Room {
                 player,
                 remaining_ms: millis_until(at, now),
             }),
+            hints: self.hints,
             bots: PerPlayer {
                 south: self.bot_of(Player::South),
                 north: self.bot_of(Player::North),
@@ -1847,10 +1859,16 @@ impl Room {
         let summary = self.summary(now);
         let view = view_for(&self.game, who);
         let record = record_if_over(&self.game);
+        let history = self
+            .game
+            .record()
+            .and_then(|record| record.move_reports().ok())
+            .unwrap_or_default();
         let frame: Arc<str> = ServerMessage::Welcome {
             role: who.role(),
             room: &summary,
             view: &view,
+            history: &history,
             deadline: self.deadline(now),
             local_ref: record.as_ref().and(self.local_ref()),
             record: record.as_ref(),
@@ -2025,6 +2043,42 @@ mod tests {
                 .handle(Who::Seat(seat), ClientMessage::Resign, self.t0)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_reconnect_gets_the_move_history_and_the_hint_setting() {
+        let mut f = fixture(None);
+        f.room.enable_hints();
+        f.start_play();
+        for _ in 0..2 {
+            let turn = f.room.game.turn();
+            let (from, to) = f.room.game.view(Some(turn)).legal_cells()[0];
+            let cell = |(row, col): (u8, u8)| RawCell {
+                row: row.into(),
+                col: col.into(),
+            };
+            f.room
+                .handle(
+                    Who::Seat(turn),
+                    ClientMessage::Move {
+                        from: cell(from),
+                        to: cell(to),
+                    },
+                    f.t0,
+                )
+                .unwrap();
+        }
+        let (conn, mut rx) = connection(3, 64);
+        f.room.attach(&f.south_token, conn, f.t0).unwrap();
+        let frames = drain(&mut rx);
+        let welcome = &frames[0];
+        assert_eq!(welcome["type"], "welcome");
+        assert_eq!(welcome["room"]["hints"], true);
+        let history = welcome["history"].as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1], welcome["view"]["last_move"]);
+        assert!(!welcome["history"].to_string().contains("kind"));
+        assert!(f.room.game_config().hints);
     }
 
     #[test]

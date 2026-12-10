@@ -8,6 +8,7 @@ import type {
 	MatchStats,
 	Move,
 	MoveReport,
+	PieceHint,
 	PieceKind,
 	Player,
 	PlayerView,
@@ -37,9 +38,7 @@ export function replayView(record: GameRecord, actions: number): PlayerView {
 
 /** A recorded game after `actions` actions, as `viewer` would have seen it at the time. */
 export function replayViewAs(record: GameRecord, actions: number, viewer: Viewer): PlayerView {
-	return guard(
-		() => JSON.parse(wasm.replay_view_as(JSON.stringify(record), actions, viewer)) as PlayerView
-	);
+	return guard(() => JSON.parse(wasm.replay_view_as(JSON.stringify(record), actions, viewer)) as PlayerView);
 }
 
 /** One label per recorded action, in words. */
@@ -47,13 +46,20 @@ export function replayLabels(record: GameRecord): string[] {
 	return guard(() => JSON.parse(wasm.replay_labels(JSON.stringify(record))) as string[]);
 }
 
-export function simulateMatch(
-	rules: Partial<RuleSet>,
-	a: string,
-	b: string,
-	games: number,
-	seed: number
-): MatchStats {
+/** The public report of every move in a recorded game, oldest first: what each player saw as it was played. */
+export function replayHistory(record: GameRecord): MoveReport[] {
+	return guard(() => JSON.parse(wasm.replay_history(JSON.stringify(record))) as MoveReport[]);
+}
+
+/**
+ * What each hidden piece in `view` could still be, worked out from that view and the public
+ * reports of every move up to it. Uses nothing the view's viewer cannot already see.
+ */
+export function pieceHints(view: PlayerView, history: readonly MoveReport[]): PieceHint[] {
+	return guard(() => JSON.parse(wasm.piece_hints(JSON.stringify(view), JSON.stringify(history))) as PieceHint[]);
+}
+
+export function simulateMatch(rules: Partial<RuleSet>, a: string, b: string, games: number, seed: number): MatchStats {
 	return guard(() => JSON.parse(wasm.simulate(JSON.stringify(rules), a, b, games, seed)) as MatchStats);
 }
 

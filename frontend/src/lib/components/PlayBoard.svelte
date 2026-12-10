@@ -15,6 +15,8 @@
 		pieces,
 		revealed = false,
 		stamps,
+		hints = null,
+		verdicts = null,
 		marks,
 		lastMove = null,
 		snap = false,
@@ -34,6 +36,10 @@
 		pieces: BoardPiece[];
 		revealed?: boolean;
 		stamps: Record<number, PieceKind>;
+		/** Beginner hints by piece id; drawn on the flat board only. */
+		hints?: Record<number, readonly PieceKind[]> | null;
+		/** Replay: how each stamp held up; flat board only. */
+		verdicts?: Record<number, 'right' | 'possible' | 'ruled'> | null;
 		marks: BoardMark[];
 		lastMove?: { from: Pos; to: Pos } | null;
 		snap?: boolean;
@@ -162,6 +168,8 @@
 				{pieces}
 				{revealed}
 				seals={stamps}
+				{hints}
+				{verdicts}
 				{lastMove}
 				{snap}
 				marks={shownMarks}

@@ -56,6 +56,15 @@ pub struct RoomSummary {
     /// Seats the server plays, and how strongly. Absent when there are none.
     #[serde(skip_serializing_if = "no_bots")]
     pub bots: PerPlayer<Option<Difficulty>>,
+    /// The room shows each player the types a hidden piece could still be
+    /// (beginner hints). Chosen when the room is made; such games are never
+    /// rated. Absent when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub hints: bool,
+}
+
+fn is_false(on: &bool) -> bool {
+    !*on
 }
 
 fn no_bots(bots: &PerPlayer<Option<Difficulty>>) -> bool {
@@ -106,6 +115,9 @@ pub enum ServerMessage<'a> {
         role: Role,
         room: &'a RoomSummary,
         view: &'a AnyView,
+        /// The public report of every move of the current game so far, oldest
+        /// first, so a client that (re)connects can show the move log.
+        history: &'a [AnyReport],
         deadline: Option<Deadline>,
         #[serde(skip_serializing_if = "Option::is_none")]
         record: Option<&'a AnyRecord>,
@@ -226,6 +238,10 @@ pub struct CreateRoomRequest {
     /// are never rated. Rated games come only from the accounts queue.
     #[serde(default)]
     pub rated: bool,
+    /// Show beginner hints (the types each hidden piece could still be) to
+    /// both players. Fixed for the room's lifetime; the room is never rated.
+    #[serde(default)]
+    pub hints: bool,
 }
 
 #[derive(Debug, Deserialize)]

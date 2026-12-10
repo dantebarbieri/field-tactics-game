@@ -4,6 +4,7 @@ pub mod board;
 pub mod bot;
 pub mod combat;
 pub mod game;
+pub mod hints;
 pub mod movegen;
 pub mod rng;
 pub mod sim;

@@ -13,7 +13,8 @@
 		owner,
 		style,
 		variant,
-		model = null
+		model = null,
+		possible = null
 	}: {
 		game?: Variant;
 		armed?: PieceKind | null;
@@ -29,6 +30,8 @@
 		variant?: string;
 		/** The 3D model set while the 3D theme is active. */
 		model?: string | null;
+		/** Beginner hints for the piece being looked at: stamps outside this set cannot be right. */
+		possible?: ReadonlySet<PieceKind> | null;
 	} = $props();
 
 	const order = $derived(orderFor(game));
@@ -38,7 +41,8 @@
 	const label = (kind: PieceKind) => {
 		const count = placed[kind] ?? 0;
 		const base = `${PIECES[kind].name} stamp: ${count} placed, ${remaining(kind)} left in the enemy army`;
-		return over(kind) ? `${base}. More stamps than pieces left; that is allowed.` : base;
+		const ruled = possible && !possible.has(kind) ? '. The hints rule this out for the piece you are looking at' : '';
+		return (over(kind) ? `${base}. More stamps than pieces left; that is allowed.` : base) + ruled;
 	};
 </script>
 
@@ -58,6 +62,7 @@
 					class="stamp"
 					class:armed={armed === kind}
 					class:over={over(kind)}
+					class:ruled={possible !== null && !possible.has(kind)}
 					aria-pressed={armed === kind}
 					aria-label={label(kind)}
 					title={`${PIECES[kind].name}: ${placed[kind] ?? 0} placed, ${remaining(kind)} left`}
@@ -81,6 +86,11 @@
 </section>
 
 <style>
+	/* Beginner hints: this rank is impossible for the piece being looked at. */
+	.stamp.ruled {
+		opacity: 0.35;
+	}
+
 	.tray {
 		min-width: 0;
 	}
