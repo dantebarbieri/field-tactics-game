@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'https://github.com/dantebarbieri/game-accounts';
-const REV = '046033f3fc8c4b7a8640135770fc732cda00c2ff';
+const REV = 'deec45230b7fbfb795e65ac9763e92f86c17e8ed';
 const PACKAGES = ['client', 'svelte'];
 
 const vendor = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor');

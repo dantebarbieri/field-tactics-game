@@ -1,4 +1,15 @@
-import type { Difficulty, GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
+import type { Difficulty, GameRecord, Move, MoveReport, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
+
+/** One change to a private stamp: put on (or swapped) when `kind` is set, peeled off when null. */
+export interface StampEvent {
+	/** Moves played when the stamp changed: the stamp is a guess about the position after that many moves. */
+	ply: number;
+	id: number;
+	kind: PieceKind | null;
+}
+
+/** Each seat's own stamp history. Private notes: they stay on the owner's device. */
+export type StampNotes = Partial<Record<Player, StampEvent[]>>;
 
 /** Who is on the other side of the table. */
 export type SessionKind = 'bot' | 'hotseat' | 'online';
@@ -36,6 +47,10 @@ export interface PlaySession {
 	 * be out of date.
 	 */
 	readonly live: boolean;
+	/** The public report of every move of the current game, oldest first. Empty during setup. */
+	readonly history: readonly MoveReport[];
+	/** Beginner hints were turned on when the game was created. They cannot be turned on later. */
+	readonly hints: boolean;
 
 	/** Setup. Each returns `false` (and sets `notice`) when the engine refuses. */
 	place(kind: PieceKind, pos: Pos): boolean;
@@ -59,6 +74,8 @@ export interface PlaySession {
 	stamps(): Record<number, PieceKind>;
 	/** Puts a stamp on a hidden enemy piece, or clears it when `kind` is null. */
 	stamp(pieceId: number, kind: PieceKind | null): void;
+	/** When each stamp was put on or peeled off, for the replay. Never sent anywhere. */
+	stampNotes(): StampNotes;
 
 	dispose(): void;
 }

@@ -64,14 +64,7 @@ export interface Move {
 export type Phase = 'setup' | 'play' | 'over';
 
 export type EndReason =
-	| 'headquarters_entered'
-	| 'no_pieces'
-	| 'no_moves'
-	| 'resigned'
-	| 'timeout'
-	| 'idle_limit'
-	| 'mutual_annihilation'
-	| 'flag_captured';
+	'headquarters_entered' | 'no_pieces' | 'no_moves' | 'resigned' | 'timeout' | 'idle_limit' | 'mutual_annihilation' | 'flag_captured';
 
 export type HqEntry = 'off' | 'top_six_officers' | 'any_movable_piece';
 
@@ -133,6 +126,13 @@ export interface MoveReport {
 	combat: CombatReport | null;
 	/** Stratego only: the ranks this move made public. The pieces go back to being unknown afterwards. */
 	revealed?: RevealedPiece[];
+}
+
+/** The kinds a hidden piece could still be, by the hint engine. One kind means it is worked out. */
+export interface PieceHint {
+	id: number;
+	owner: Player;
+	kinds: PieceKind[];
 }
 
 export interface BoardPiece {
@@ -206,10 +206,7 @@ export interface PlayerView {
 	setup: SetupView | null;
 }
 
-export type Action =
-	| { type: 'move'; player: Player; mv: Move }
-	| { type: 'resign'; player: Player }
-	| { type: 'timeout'; player: Player };
+export type Action = { type: 'move'; player: Player; mv: Move } | { type: 'resign'; player: Player } | { type: 'timeout'; player: Player };
 
 export interface LayoutEntry {
 	id: number;

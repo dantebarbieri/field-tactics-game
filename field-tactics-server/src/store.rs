@@ -172,6 +172,9 @@ pub struct GameConfig {
     /// How the game was matched, when accounts are in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matching: Option<Matching>,
+    /// Beginner hints were on in this room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hints: bool,
 }
 
 /// How an accounts-backed game was made: by sharing a room code (casual) or
@@ -589,6 +592,7 @@ mod tests {
                 timer_seconds: Some(60),
                 game_no: 1,
                 matching: None,
+                hints: false,
             },
             rules_rev: field_tactics_core::RULES_REV,
             engine_build: ENGINE_BUILD.to_string(),

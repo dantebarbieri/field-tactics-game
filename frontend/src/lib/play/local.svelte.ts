@@ -2,7 +2,7 @@
 // The rules core owns the truth; this class only decides whose view to show and when.
 
 import { EngineError, loadEngine } from '#lib/engine/wasm.ts';
-import { LocalGame } from '#lib/engine/game.ts';
+import { LocalGame, replayHistory } from '#lib/engine/game.ts';
 import { EngineWorker } from '#lib/engine/worker-client.ts';
 import { opponent } from '#lib/engine/types.ts';
 import type {
@@ -10,6 +10,7 @@ import type {
 	Difficulty,
 	GameRecord,
 	Move,
+	MoveReport,
 	PieceKind,
 	Player,
 	PlayerView,
@@ -18,7 +19,7 @@ import type {
 } from '#lib/engine/types.ts';
 import { REASONS } from './reasons';
 import { planRearrange, undoSteps, type SetupStep } from './setup';
-import type { PlaySession, SessionKind, SessionNames } from './types';
+import type { PlaySession, SessionKind, SessionNames, StampEvent, StampNotes } from './types';
 
 /** The computer waits at least this long, so its reply is readable rather than instant. */
 const MIN_THINK_MS = 700;
@@ -42,6 +43,8 @@ export interface LocalOptions {
 	humanSeat?: Player;
 	names?: Partial<SessionNames>;
 	seed?: number;
+	/** Beginner hints: show what each hidden piece could still be. Fixed for the game. */
+	hints?: boolean;
 }
 
 export class LocalSession implements PlaySession {
@@ -50,6 +53,7 @@ export class LocalSession implements PlaySession {
 	readonly difficulty: Difficulty | null;
 	/** A game on this page is always current. */
 	readonly live = true;
+	readonly hints: boolean;
 
 	viewer = $state<Player | null>(null);
 	view = $state.raw<PlayerView>(undefined as unknown as PlayerView);
@@ -57,25 +61,23 @@ export class LocalSession implements PlaySession {
 	thinking = $state(false);
 	curtain = $state<Player | null>(null);
 	record = $state.raw<GameRecord | null>(null);
+	history = $state.raw<MoveReport[]>([]);
 
 	private readonly game: LocalGame;
 	private readonly worker: EngineWorker | null;
 	private readonly botSeat: Player | null;
 	private readonly marks = $state<Record<Player, Record<number, PieceKind>>>({ south: {}, north: {} });
+	private readonly notes: Record<Player, StampEvent[]> = { south: [], north: [] };
 	private disposed = false;
 	private botRunning = false;
 
-	private constructor(
-		options: LocalOptions,
-		game: LocalGame,
-		worker: EngineWorker | null,
-		botSeat: Player | null
-	) {
+	private constructor(options: LocalOptions, game: LocalGame, worker: EngineWorker | null, botSeat: Player | null) {
 		this.kind = options.kind;
 		this.game = game;
 		this.worker = worker;
 		this.botSeat = botSeat;
 		this.difficulty = botSeat ? (options.difficulty ?? 'commander') : null;
+		this.hints = options.hints ?? false;
 		const human = options.humanSeat ?? 'south';
 		this.viewer = botSeat ? human : 'south';
 		this.names = {
@@ -113,8 +115,21 @@ export class LocalSession implements PlaySession {
 		const seat = this.curtain ? null : this.viewer;
 		const view = this.game.view(seat ?? 'spectator');
 		this.view = view;
+		this.track(view);
 		if (view.phase === 'over' && !this.record) this.record = this.game.record();
 		if (view.viewer) this.prune(view.viewer, view);
+	}
+
+	/** Keeps the move list in step with the game: one report per move, from the views themselves. */
+	private track(view: PlayerView): void {
+		if (view.phase === 'setup') {
+			if (this.history.length) this.history = [];
+		} else if (view.last_move && view.ply === this.history.length + 1) {
+			this.history = [...this.history, view.last_move];
+		} else if (view.ply !== this.history.length) {
+			const record = this.game.record();
+			this.history = record ? replayHistory(record) : [];
+		}
 	}
 
 	/** A stamp belongs to a piece that is still on the board and still hidden. */
@@ -239,8 +254,16 @@ export class LocalSession implements PlaySession {
 		if (!seat) return;
 		const target = this.view.pieces.find((piece) => piece.id === pieceId);
 		if (!target || target.owner === seat || target.kind !== null) return;
+		if ((this.marks[seat][pieceId] ?? null) === kind) return;
 		if (kind) this.marks[seat][pieceId] = kind;
 		else delete this.marks[seat][pieceId];
+		this.notes[seat].push({ ply: this.view.ply, id: pieceId, kind });
+	}
+
+	stampNotes(): StampNotes {
+		const out: StampNotes = {};
+		for (const seat of ['south', 'north'] as const) if (this.notes[seat].length) out[seat] = [...this.notes[seat]];
+		return out;
 	}
 
 	/** After a setup step or a move: hand the device over, or let the computer reply. */

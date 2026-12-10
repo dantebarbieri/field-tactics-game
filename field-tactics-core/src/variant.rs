@@ -168,6 +168,36 @@ impl AnyRecord {
         })
     }
 
+    /// The public report of every move, in order. Moves are the only actions
+    /// before the last one, so report `i` belongs to action `i`. Reports carry
+    /// no hidden piece types (a Stratego fight names both, as it does live).
+    pub fn move_reports(&self) -> Result<Vec<AnyReport>, GameError> {
+        let mut reports = Vec::new();
+        match self {
+            AnyRecord::Ds(record) => {
+                let mut game = DsGame::from_record_until(record, 0)?;
+                for action in &record.actions {
+                    if let ds::Action::Move { player, mv } = *action {
+                        reports.push(AnyReport::Ds(game.play(player, mv)?));
+                    } else {
+                        game.apply(*action)?;
+                    }
+                }
+            }
+            AnyRecord::Stratego(record) => {
+                let mut game = StGame::from_record_until(record, 0)?;
+                for action in &record.actions {
+                    if let stratego::Action::Move { player, mv } = *action {
+                        reports.push(AnyReport::Stratego(game.play(player, mv)?));
+                    } else {
+                        game.apply(*action)?;
+                    }
+                }
+            }
+        }
+        Ok(reports)
+    }
+
     /// A short human-readable description of each action, in order.
     pub fn action_labels(&self) -> Vec<String> {
         fn label(player: Player, what: String) -> String {

@@ -13,6 +13,7 @@ struct Tally {
     enemy_captures_hidden: usize,
     enemy_pieces_seen: usize,
     placements_seen: usize,
+    history_reports: usize,
 }
 
 fn has_key(value: &Value, key: &str) -> bool {
@@ -106,6 +107,13 @@ fn audit(who: &str, log: &[Value], captured_visible: bool, tokens: &[String], ta
 
         for name in ["last_move", "prior_move"] {
             assert!(!has_key(&view[name], "kind"), "{who}: {name} names a kind");
+        }
+        if let Some(history) = frame.get("history") {
+            assert!(
+                !has_key(history, "kind"),
+                "{who}: history names a kind: {history}"
+            );
+            tally.history_reports += history.as_array().unwrap().len();
         }
         if let Some(report) = frame.get("report") {
             assert!(

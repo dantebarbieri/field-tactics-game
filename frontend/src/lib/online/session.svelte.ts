@@ -8,10 +8,10 @@
 // The one exception is a deploy's brief pause (a `paused` frame): the server refused the action
 // without playing it, so it is held and sent again in order once the pause should be over.
 
-import type { GameRecord, Move, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
+import type { GameRecord, Move, MoveReport, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 import { REASONS } from '#lib/play/reasons.ts';
 import { planRearrange } from '#lib/play/setup.ts';
-import type { PlaySession, SessionNames } from '#lib/play/types.ts';
+import type { PlaySession, SessionNames, StampEvent, StampNotes } from '#lib/play/types.ts';
 import {
 	REASONS as ONLINE_REASONS,
 	backoffMs,
@@ -84,6 +84,8 @@ export class OnlineSession implements PlaySession {
 	attempts = $state(0);
 	notice = $state<string | null>(null);
 	record = $state.raw<GameRecord | null>(null);
+	/** The current game's public move reports: seeded by welcome, one more with each move. */
+	history = $state.raw<MoveReport[]>([]);
 	/** The server's id for the finished game's replay, once it has one. */
 	localRef = $state<string | null>(null);
 	game = $state(0);
@@ -96,6 +98,8 @@ export class OnlineSession implements PlaySession {
 	paused = $state(false);
 
 	private marks = $state<Record<number, PieceKind>>({});
+	/** Stamp changes for this game. Private: kept on this device and never put on the socket. */
+	private notes: StampEvent[] = [];
 	private readonly token: string;
 	private readonly createSocket: (url: string) => SocketLike;
 	private readonly where: { protocol: string; host: string };
@@ -310,6 +314,7 @@ export class OnlineSession implements PlaySession {
 				this.room = frame.room;
 				this.adopt(frame.room.games);
 				this.view = frame.view;
+				this.history = frame.history ?? [];
 				this.hasView = true;
 				this.record = frame.record ?? null;
 				this.localRef = frame.local_ref ?? null;
@@ -326,6 +331,7 @@ export class OnlineSession implements PlaySession {
 				this.unpause();
 				this.adopt(frame.game);
 				this.view = frame.view;
+				this.track(frame.view);
 				this.setClocks(frame.deadline, this.room?.abandon ?? null);
 				this.prune();
 				break;
@@ -333,6 +339,7 @@ export class OnlineSession implements PlaySession {
 				if (frame.game < this.game) break;
 				this.adopt(frame.game);
 				this.view = frame.view;
+				this.track(frame.view);
 				this.record = frame.record;
 				this.localRef = frame.local_ref ?? null;
 				this.clock = null;
@@ -361,10 +368,13 @@ export class OnlineSession implements PlaySession {
 	/** Sends the held actions again once the server should be accepting them. */
 	private scheduleResend(ms: number): void {
 		if (this.resendTimer) clearTimeout(this.resendTimer);
-		this.resendTimer = setTimeout(() => {
-			this.resendTimer = null;
-			this.resend();
-		}, Math.max(0, ms));
+		this.resendTimer = setTimeout(
+			() => {
+				this.resendTimer = null;
+				this.resend();
+			},
+			Math.max(0, ms)
+		);
 	}
 
 	private resend(): void {
@@ -391,6 +401,8 @@ export class OnlineSession implements PlaySession {
 		if (game === this.game) return;
 		this.game = game;
 		this.marks = {};
+		this.notes = [];
+		this.history = [];
 		this.record = null;
 		this.localRef = null;
 	}
@@ -524,8 +536,27 @@ export class OnlineSession implements PlaySession {
 		if (!seat || !this.view) return;
 		const target = this.view.pieces.find((piece) => piece.id === pieceId);
 		if (!target || target.owner === seat || target.kind !== null) return;
+		if ((this.marks[pieceId] ?? null) === kind) return;
 		if (kind) this.marks[pieceId] = kind;
 		else delete this.marks[pieceId];
+		this.notes.push({ ply: this.view.ply, id: pieceId, kind });
+	}
+
+	stampNotes(): StampNotes {
+		return this.viewer && this.notes.length ? { [this.viewer]: [...this.notes] } : {};
+	}
+
+	get hints(): boolean {
+		return this.room?.hints ?? false;
+	}
+
+	/** One more report per move. A gap (a frame missed while it was out of order) waits for the next welcome. */
+	private track(view: PlayerView): void {
+		if (view.phase === 'setup') {
+			if (this.history.length) this.history = [];
+		} else if (view.last_move && view.ply === this.history.length + 1) {
+			this.history = [...this.history, view.last_move];
+		}
 	}
 
 	dispose(): void {

@@ -8,8 +8,10 @@ import {
 	clampStep,
 	exportJson,
 	isLocalRef,
+	loadNotes,
 	loadStashed,
 	parseReplay,
+	saveNotes,
 	ReplayError,
 	stashReplay,
 	stepCount
@@ -72,6 +74,33 @@ describe('loading a replay', () => {
 		const record = finished();
 		expect(stashReplay(storage, record, { south: 'Ann', north: 'Bo' })).toBe(true);
 		expect(loadStashed(storage)).toMatchObject({ record, names: { south: 'Ann', north: 'Bo' } });
+	});
+
+	it('carries private stamps only when asked, and still loads replays without them', () => {
+		const record = finished();
+		const old = parseReplay(JSON.stringify({ record, names: { south: 'Ann', north: 'Bo' } }));
+		expect(old.notes).toEqual({});
+		expect(old.seat).toBeNull();
+
+		const stamps = {
+			south: [
+				{ ply: 0, id: 30, kind: 'flag' },
+				{ ply: 2, id: 30, kind: null },
+				{ ply: 1, id: 'x', kind: 'nope' }
+			]
+		};
+		const mine = parseReplay(JSON.stringify({ record, names: {}, stamps, seat: 'south' }));
+		expect(mine.notes).toEqual({ south: [stamps.south[0], stamps.south[1]] });
+		expect(mine.seat).toBe('south');
+		expect(JSON.parse(exportJson(mine)).stamps).toBeUndefined();
+		expect(JSON.parse(exportJson(mine, true)).stamps).toEqual(mine.notes);
+
+		const store = new Map<string, string>();
+		const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+		const ref = 'cd'.repeat(16);
+		expect(loadNotes(storage, ref)).toEqual({ notes: {}, seat: null });
+		saveNotes(storage, ref, mine.notes, 'south');
+		expect(loadNotes(storage, ref)).toEqual({ notes: mine.notes, seat: 'south' });
 	});
 
 	it('keeps the step within the game and recognises server ids', () => {

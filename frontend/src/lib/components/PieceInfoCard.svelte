@@ -16,7 +16,8 @@
 		variant,
 		model = null,
 		hint,
-		onstamp
+		onstamp,
+		possible = null
 	}: {
 		/** What may be said about the selected cell, or `null` when nothing is selected. */
 		info: CellInfo | null;
@@ -32,6 +33,8 @@
 		hint: string;
 		/** Set when the piece is a hidden enemy: puts, changes or clears the private stamp. */
 		onstamp?: ((kind: PieceKind | null) => void) | null;
+		/** Beginner hints: what this hidden piece could still be, strongest first. */
+		possible?: readonly PieceKind[] | null;
 	} = $props();
 
 	const matchups = $derived(info?.kind ? matchupsFor(chart, info.kind, behind) : null);
@@ -63,6 +66,17 @@
 				{#if info.detail}<p class="detail">{info.detail}</p>{/if}
 			</div>
 		</div>
+
+		{#if possible && possible.length > 0}
+			<div class="could" data-testid="could-be">
+				<span>{possible.length === 1 ? 'Must be' : `Could be (${possible.length})`}</span>
+				<ul>
+					{#each possible as kind (kind)}
+						<li><RankIcon {kind} size={22} title={PIECES[kind].name} /></li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 
 		{#if onstamp}
 			<label class="stamp">
@@ -102,6 +116,30 @@
 </section>
 
 <style>
+	.could {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.3rem 0.5rem;
+		margin-top: 0.55rem;
+		font-size: 0.82rem;
+		color: var(--muted);
+	}
+
+	.could span {
+		font-weight: 650;
+		color: #9be28f;
+	}
+
+	.could ul {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 3px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
 	.card {
 		min-height: 5.5rem;
 		padding: 0.7rem 0.8rem;

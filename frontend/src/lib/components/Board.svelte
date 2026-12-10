@@ -22,6 +22,8 @@
 		pieces,
 		revealed = false,
 		seals = {},
+		hints = null,
+		verdicts = null,
 		lastMove = null,
 		snap = false,
 		armedSeal = null,
@@ -49,6 +51,10 @@
 		revealed?: boolean;
 		/** The viewer's private guesses, by piece id. */
 		seals?: Record<number, PieceKind>;
+		/** Beginner hints: what each hidden piece could still be, by piece id. */
+		hints?: Record<number, readonly PieceKind[]> | null;
+		/** Replay: how each stamp held up. A judged stamp is drawn even on a piece shown face-up. */
+		verdicts?: Record<number, 'right' | 'possible' | 'ruled'> | null;
 		lastMove?: { from: { row: number; col: number }; to: { row: number; col: number } } | null;
 		/** Jump pieces to their cells without animating. */
 		snap?: boolean;
@@ -78,7 +84,13 @@
 	function label(piece: BoardPiece, shown: boolean): string {
 		const side = piece.owner === perspective ? 'Your' : 'Enemy';
 		const stamp = !shown && seals[piece.id] ? `, stamped as ${pieceName(seals[piece.id])} (your guess)` : '';
-		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${geometry.cellName(piece.pos)}${stamp}`;
+		const could = !shown && hints?.[piece.id] ? hintText(hints[piece.id]) : '';
+		return `${side} ${shown && piece.kind ? pieceName(piece.kind) : 'hidden piece'} on ${geometry.cellName(piece.pos)}${stamp}${could}`;
+	}
+
+	function hintText(kinds: readonly PieceKind[]): string {
+		if (kinds.length === 1) return `, must be a ${pieceName(kinds[0])}`;
+		return `, could be ${kinds.map(pieceName).join(', ')}`;
 	}
 
 	function place(piece: BoardPiece, kind?: PieceKind) {
@@ -153,6 +165,7 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<g
 			class="piece"
+			data-piece={piece.id}
 			class:fading={piece.fading}
 			class:sealable
 			style={`transform: translate(${c.x - 50}px, ${c.y - 50}px)`}
@@ -178,10 +191,29 @@
 				{style}
 				{variant}
 			/>
-			{#if !shown && seals[piece.id]}
+			{#if seals[piece.id] && (!shown || verdicts?.[piece.id])}
 				<!-- The viewer's private guess: the same art as a real piece, in gold, sitting on the still-hidden one. -->
 				<g class="stamp" transform="translate(11 11) scale(0.78)">
 					<PieceToken kind={seals[piece.id]} owner={paint(piece.owner)} {style} {variant} stamped />
+				</g>
+				{#if verdicts?.[piece.id]}
+					{@const verdict = verdicts[piece.id]}
+					<g class={`verdict ${verdict}`} aria-hidden="true">
+						<circle cx="20" cy="20" r="15" />
+						<text x="20" y="21" text-anchor="middle" dominant-baseline="central">{verdict === 'right' ? '✓' : verdict === 'ruled' ? '✗' : '?'}</text>
+					</g>
+				{/if}
+			{:else if !shown && hints?.[piece.id]?.length === 1}
+				<!-- Beginner hints: the only rank this piece can be, drawn faintly until it is shown. -->
+				<g class="hinted" transform="translate(14 14) scale(0.72)">
+					<PieceToken kind={hints[piece.id][0]} owner={paint(piece.owner)} {style} {variant} />
+				</g>
+			{/if}
+			{#if hints?.[piece.id] && (!shown || piece.owner !== perspective)}
+				{@const count = hints[piece.id].length}
+				<g class="hint-count" class:sure={count === 1} aria-hidden="true">
+					<circle cx="80" cy="80" r="15" />
+					<text x="80" y="81" text-anchor="middle" dominant-baseline="central">{count}</text>
 				</g>
 			{/if}
 		</g>
@@ -257,6 +289,56 @@
 
 	.mark {
 		pointer-events: none;
+	}
+
+	.hinted {
+		opacity: 0.45;
+		pointer-events: none;
+	}
+
+	.hint-count {
+		pointer-events: none;
+	}
+
+	.hint-count circle {
+		fill: #1a1c2c;
+		stroke: #9be28f;
+		stroke-width: 3;
+	}
+
+	.hint-count text {
+		fill: #e8f5e4;
+		font: 700 17px system-ui, sans-serif;
+	}
+
+	.hint-count.sure circle {
+		fill: #2f6b3a;
+	}
+
+	.verdict {
+		pointer-events: none;
+	}
+
+	.verdict circle {
+		stroke: #1a1c2c;
+		stroke-width: 3;
+	}
+
+	.verdict text {
+		fill: #fff;
+		font: 800 18px system-ui, sans-serif;
+	}
+
+	.verdict.right circle {
+		fill: #2f9e4f;
+	}
+
+	.verdict.possible circle {
+		fill: #c98a1b;
+	}
+
+	.verdict.ruled circle {
+		fill: #c8453c;
 	}
 
 	.hit {

@@ -1,16 +1,17 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { replayPageHref, stashReplay } from '#lib/replay/replay.ts';
+	import { replayPageHref, saveNotes, stashReplay } from '#lib/replay/replay.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
 	import { paintFor } from '#lib/colours.ts';
 	import { colours } from '#lib/colours.svelte.ts';
-	import { combatChart } from '#lib/engine/game.ts';
-	import { opponent, type PieceKind, type Player, type PlayerView, type Pos } from '#lib/engine/types.ts';
-	import { destinationsFrom, geometryFor, samePos } from '#lib/geometry.ts';
+	import { combatChart, pieceHints } from '#lib/engine/game.ts';
+	import { opponent, type MoveReport, type PieceKind, type Player, type PlayerView, type Pos } from '#lib/engine/types.ts';
+	import { destinationsFrom, geometryFor, posKey, samePos } from '#lib/geometry.ts';
 	import { motion } from '#lib/motion.svelte.ts';
 	import { armySize, capturedVisible, PIECES } from '#lib/pieces.ts';
 	import { boardPieces, replayPlan, type ReplayPlan } from '#lib/play/frames.ts';
+	import { moveLog, pastView } from '#lib/play/history.ts';
 	import { enemyLeft, inspectCell, stampCounts, type CellInfo } from '#lib/play/inspect.ts';
 	import { resultText } from '#lib/play/result.ts';
 	import { placeableCells } from '#lib/play/setup.ts';
@@ -20,6 +21,8 @@
 	import CapturedBank from './CapturedBank.svelte';
 	import Curtain from './Curtain.svelte';
 	import MatchupChart from './MatchupChart.svelte';
+	import MoveLog from './MoveLog.svelte';
+	import PieceToken from './PieceToken.svelte';
 	import Modal from './Modal.svelte';
 	import PieceInfoCard from './PieceInfoCard.svelte';
 	import PlayBoard from './PlayBoard.svelte';
@@ -61,10 +64,20 @@
 	function openReplay() {
 		const record = session.record;
 		if (!record) return;
-		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north });
+		const notes = session.stampNotes();
+		const mySeat = session.kind === 'hotseat' ? null : session.viewer;
+		if (replayRef) saveNotes(localStorage, replayRef, notes, mySeat);
+		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north }, notes, mySeat);
 		const href = replayRef ? replayPageHref(replayRef) : kept ? '/replay?from=device' : null;
 		if (href) void goto(href);
 	}
+
+	// The server's replay is public; your seat and stamps stay on this device beside its id.
+	$effect(() => {
+		const ref = replayRef;
+		if (!ref || session.view.phase !== 'over') return;
+		untrack(() => saveNotes(localStorage, ref, session.stampNotes(), session.kind === 'hotseat' ? null : session.viewer));
+	});
 
 	const view = $derived(session.view);
 	const game = $derived(view.variant);
@@ -81,6 +94,37 @@
 	const mine = $derived(setup?.yours ?? null);
 	const ready = $derived(setup?.ready[seat] ?? false);
 	const myTurn = $derived(phase === 'play' && !covered && live && view.turn === session.viewer);
+
+	// Looking back: a past position chosen from the move list, or null for the game as it stands.
+	// It is drawn from this seat's own view and the public reports, and never touches the game.
+	const history = $derived(session.history);
+	const synced = $derived(phase !== 'setup' && history.length === view.ply);
+	let lookAt = $state<number | null>(null);
+	const looking = $derived(synced && !covered && lookAt !== null && lookAt < history.length);
+	const shown = $derived<PlayerView>(looking ? pastView(view, history, lookAt!) : view);
+	const log = $derived(synced ? moveLog(view, history) : []);
+
+	function look(ply: number) {
+		cancelAnimation();
+		selected = null;
+		armedStamp = null;
+		lookAt = ply >= history.length ? null : Math.max(0, ply);
+		const entry = lookAt === null ? null : log[lookAt - 1];
+		narration = lookAt === null ? 'Back to the game as it stands' : entry ? `After move ${entry.ply}: ${entry.text}` : 'The starting position';
+	}
+
+	// Beginner hints, chosen when the game was made: what each hidden piece could still be, from
+	// this seat's view of the position on show and the moves up to it. Nothing else goes in.
+	const hintMap = $derived.by<Record<number, PieceKind[]> | null>(() => {
+		if (!session.hints || spectating || !synced || shown.phase !== 'play') return null;
+		try {
+			const out: Record<number, PieceKind[]> = {};
+			for (const hint of pieceHints(shown, history.slice(0, shown.ply))) out[hint.id] = hint.kinds;
+			return out;
+		} catch {
+			return null;
+		}
+	});
 
 	let armedPool = $state<PieceKind | null>(null);
 	let armedStamp = $state<PieceKind | null>(null);
@@ -117,7 +161,7 @@
 					kind: placed.kind,
 					pos: placed.pos
 				}))
-			: boardPieces(view)
+			: boardPieces(shown)
 	);
 	const pieces = $derived(anim ?? livePieces);
 	const infoView = $derived<PlayerView>(
@@ -126,10 +170,10 @@
 					...view,
 					pieces: livePieces.map((piece) => ({ id: piece.id, owner: piece.owner, kind: piece.kind, pos: piece.pos }))
 				}
-			: view
+			: shown
 	);
 	const lastMove = $derived(
-		phase !== 'setup' && view.last_move ? { from: view.last_move.from, to: view.last_move.to } : null
+		phase !== 'setup' && shown.last_move ? { from: shown.last_move.from, to: shown.last_move.to } : null
 	);
 
 	const infoAt = (pos: Pos): CellInfo => inspectCell(infoView, stamps, pos);
@@ -147,7 +191,7 @@
 
 	const marks = $derived.by<BoardMark[]>(() => {
 		const out: BoardMark[] = [];
-		if (covered) return out;
+		if (covered || looking) return out;
 		if (phase === 'setup' && mine && !ready) {
 			const kind = armedPool ?? (selected ? mine.placements.find((placed) => samePos(placed.pos, selected!))?.kind : null);
 			if (kind) {
@@ -209,10 +253,11 @@
 				// a fresh game in the same room: nothing from the last one carries over
 				narration = '';
 				armedStamp = armedPool = null;
+				lookAt = null;
 				cancelAnimation();
 				return;
 			}
-			if (plan.report.mover !== session.viewer) void run(plan);
+			if (plan.report.mover !== session.viewer && !looking) void run(plan);
 			else narration = plan.text;
 		});
 	});
@@ -237,8 +282,85 @@
 	});
 
 	function replay() {
+		lookAt = null;
 		const plan = replayPlan(view);
 		if (plan) void run(plan);
+	}
+
+	// A piece a fight removes shrinks where it fell, then flies to its capture bank.
+	interface Flight {
+		key: number;
+		id: number;
+		kind: PieceKind | null;
+		owner: Player;
+		at: Pos;
+		delay: number;
+	}
+	let flights = $state<Flight[]>([]);
+	let flightKey = 0;
+	let seenMoves = untrack(() => session.history.length);
+	const landing = $derived(new Set(flights.map((flight) => flight.id)));
+
+	$effect(() => {
+		const moves = session.history.length;
+		untrack(() => {
+			const previous = seenMoves;
+			seenMoves = moves;
+			if (moves !== previous + 1 || covered || looking || motion.reduced) return;
+			const report: MoveReport = session.history[moves - 1];
+			const combat = report.combat;
+			if (!combat) return;
+			const fallen: { id: number; owner: Player }[] = [];
+			if (combat.outcome !== 'attacker_wins') fallen.push({ id: report.piece_id, owner: report.mover });
+			if (combat.outcome !== 'defender_wins') fallen.push(combat.defender);
+			const delay = report.mover === session.viewer ? 0 : 550;
+			const visible = capturedVisible(view.rules);
+			flights = [
+				...flights,
+				...fallen.map(({ id, owner }) => {
+					const banked = view.captured[owner].find((piece) => piece.id === id);
+					const kind = banked && (visible || owner === seat) ? banked.kind : null;
+					return { key: ++flightKey, id, kind, owner, at: report.to, delay };
+				})
+			];
+		});
+	});
+
+	const land = (key: number) => (flights = flights.filter((flight) => flight.key !== key));
+
+	function fly(node: HTMLElement, flight: Flight) {
+		let animation: Animation | null = null;
+		let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+			timer = null;
+			const cell = document.querySelector(`[data-cell="${posKey(flight.at)}"]`);
+			const target = document.querySelector(`[data-bank-piece="${flight.id}"]`);
+			if (!cell || !target || typeof node.animate !== 'function') return land(flight.key);
+			const from = cell.getBoundingClientRect();
+			const to = target.getBoundingClientRect();
+			const size = Math.min(from.width, from.height);
+			node.style.left = `${from.left + (from.width - size) / 2}px`;
+			node.style.top = `${from.top + (from.height - size) / 2}px`;
+			node.style.width = node.style.height = `${size}px`;
+			node.style.opacity = '1';
+			const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+			const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+			const end = Math.max(0.2, to.width / size);
+			animation = node.animate(
+				[
+					{ transform: 'translate(0, 0) scale(1)', offset: 0 },
+					{ transform: 'translate(0, 0) scale(0.6)', offset: 0.3 },
+					{ transform: `translate(${dx}px, ${dy}px) scale(${end})`, offset: 1 }
+				],
+				{ duration: 850, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
+			);
+			animation.onfinish = () => land(flight.key);
+		}, flight.delay);
+		return {
+			destroy() {
+				if (timer) clearTimeout(timer);
+				animation?.cancel();
+			}
+		};
 	}
 
 	function disarm() {
@@ -252,6 +374,7 @@
 		cancelAnimation();
 		inspected = pos;
 		const here = infoAt(pos);
+		if (looking) return;
 		if (phase === 'setup') return tapSetup(pos);
 		if (phase !== 'play') {
 			selected = null;
@@ -348,10 +471,13 @@
 	const ownPaint = $derived(paintFor(seat, session.viewer, colours.mode, game));
 	const enemyPaint = $derived(paintFor(enemy, session.viewer, colours.mode, game));
 	const infoPaint = $derived(paintFor(info?.owner ?? seat, session.viewer, colours.mode, game));
-	const canStamp = $derived(phase === 'play' && !covered && !spectating);
+	const canStamp = $derived(phase === 'play' && !covered && !spectating && !looking);
 	const stampTarget = $derived(canStamp && info && info.id !== null && !info.mine && info.kind === null ? info.id : null);
-	const taken = $derived(view.captured[enemy]);
-	const lost = $derived(view.captured[seat]);
+	const taken = $derived(shown.captured[enemy]);
+	const lost = $derived(shown.captured[seat]);
+	const infoHints = $derived(info && info.id !== null && !info.mine && info.kind === null ? (hintMap?.[info.id] ?? null) : null);
+	const stampHints = $derived(stampTarget !== null && hintMap?.[stampTarget] ? new Set(hintMap[stampTarget]) : null);
+	const dotColor = (player: Player) => TEAM[paintFor(player, session.viewer, colours.mode, game)].main;
 	const placedCount = (player: Player) => setup?.placed[player] ?? 0;
 	const title = $derived(game === 'stratego' ? 'Classic Stratego' : 'Field Tactics');
 	const behind = $derived(view.your_flag ? view.your_flag.behind : undefined);
@@ -397,6 +523,7 @@
 				{pieces}
 				revealed={phase === 'over'}
 				{stamps}
+				hints={hintMap}
 				{marks}
 				{lastMove}
 				{snap}
@@ -427,11 +554,20 @@
 					{model}
 					hint={phase === 'setup' ? 'Tap a piece to read about it.' : 'Tap a piece to read about it and see where it can go.'}
 					onstamp={stampTarget !== null ? (kind) => session.stamp(stampTarget, kind) : null}
+					possible={infoHints}
 				/>
 			</div>
 
-			{#if phase === 'play' && narration}
+			{#if looking}
+				<div class="looking" role="status">
+					<span>Looking back: {lookAt === 0 ? 'the starting position' : `after move ${lookAt} of ${history.length}`}</span>
+					<button type="button" class="primary" onclick={() => look(history.length)}>Back to the game</button>
+				</div>
+			{:else if phase === 'play' && narration}
 				<p class="last"><span>Last move</span> {narration}</p>
+			{/if}
+			{#if session.hints && !spectating && phase !== 'setup'}
+				<p class="small hints-on">Beginner hints are on: the numbers on hidden pieces count what each could still be.</p>
 			{/if}
 
 			{#if phase === 'setup'}
@@ -491,6 +627,7 @@
 							style={style.flat}
 							variant={flatVariant}
 							{model}
+							possible={stampHints}
 						/>
 					</details>
 				{/if}
@@ -509,6 +646,10 @@
 				</div>
 			{/if}
 
+			{#if phase !== 'setup' && synced}
+				<MoveLog entries={log} at={shown.ply} onpick={look} color={dotColor} />
+			{/if}
+
 			<div class="banks">
 				<CapturedBank
 					{game}
@@ -519,6 +660,7 @@
 					showKinds={capturedVisible(view.rules)}
 					style={style.flat}
 					variant={flatVariant}
+					hidden={landing}
 				/>
 				<CapturedBank
 					{game}
@@ -529,11 +671,25 @@
 					showKinds={capturedVisible(view.rules)}
 					style={style.flat}
 					variant={flatVariant}
+					hidden={landing}
 				/>
 			</div>
 		</aside>
 	</div>
 </div>
+
+{#each flights as flight (flight.key)}
+	<div class="flight" use:fly={flight} aria-hidden="true">
+		<svg viewBox="0 0 100 100">
+			<PieceToken
+				kind={flight.kind}
+				owner={paintFor(flight.owner, session.viewer, colours.mode, game)}
+				style={style.flat}
+				variant={flatVariant}
+			/>
+		</svg>
+	</div>
+{/each}
 
 {#if session.curtain}
 	<Curtain next={session.curtain} name={session.names[session.curtain]} ondone={() => session.dismissCurtain()} />
@@ -800,6 +956,41 @@
 		display: grid;
 		gap: 0.7rem;
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.looking {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.4rem 0.6rem;
+		padding: 0.45rem 0.6rem;
+		border: 1px solid var(--accent);
+		border-radius: 10px;
+		background: var(--panel);
+		font-size: 0.9rem;
+	}
+
+	.hints-on {
+		color: #9be28f;
+	}
+
+	.flight {
+		position: fixed;
+		left: 0;
+		top: 0;
+		width: 40px;
+		height: 40px;
+		opacity: 0;
+		pointer-events: none;
+		z-index: 50;
+		will-change: transform;
+	}
+
+	.flight svg {
+		display: block;
+		width: 100%;
+		height: 100%;
 	}
 
 	.confirm {

@@ -30,6 +30,7 @@
 	let game = $state<Variant>(gameChoice.variant);
 	let difficulty = $state<Difficulty>('commander');
 	let lateral = $state<LateralMovement>('one_space');
+	let hints = $state(false);
 	let session = $state.raw<LocalSession | null>(null);
 	let starting = $state(false);
 	let failure = $state<string | null>(null);
@@ -45,6 +46,7 @@
 				kind: mode,
 				variant: game,
 				difficulty,
+				hints,
 				// Lateral movement is a Field Tactics option; classic Stratego has no rule options.
 				rules: game === 'field_tactics' ? { lateral_movement: lateral } : {}
 			});
@@ -138,6 +140,17 @@
 				<p class="note">Classic Stratego has no rule options. This follows Hasbro’s 1999 rules.</p>
 			{/if}
 
+			<fieldset>
+				<legend>Beginner hints</legend>
+				<label class="chip" class:on={hints}>
+					<input type="checkbox" name="hints" bind:checked={hints} />
+					Show what hidden pieces could be
+				</label>
+				<p class="hint">
+					Each hidden enemy piece shows what it could still be, worked out only from what you have seen. Set now for the whole
+					game.
+				</p>
+			</fieldset>
 			{#if failure}<p class="error" role="alert">{failure}</p>{/if}
 			<button type="submit" class="start" disabled={starting}>{starting ? 'Starting…' : 'Start game'}</button>
 		</form>

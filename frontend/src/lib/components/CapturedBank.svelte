@@ -13,7 +13,8 @@
 		pieces,
 		showKinds,
 		style,
-		variant
+		variant,
+		hidden = null
 	}: {
 		game?: Variant;
 		title: string;
@@ -26,6 +27,8 @@
 		showKinds: boolean;
 		style: 'minimal' | '2d' | '8bit';
 		variant?: string;
+		/** Pieces still flying in from the board: their slot is kept but not drawn yet. */
+		hidden?: ReadonlySet<number> | null;
 	} = $props();
 
 	const sorted = $derived([...pieces].sort((a, b) => a.id - b.id));
@@ -37,7 +40,7 @@
 	<h3>{title} <span>{pieces.length}</span></h3>
 	<ul>
 		{#each sorted as piece (piece.id)}
-			<li title={nameOf(piece)}>
+			<li title={nameOf(piece)} data-bank-piece={piece.id} class:landing={hidden?.has(piece.id)}>
 				<svg viewBox="0 0 100 100" role="img" aria-label={nameOf(piece)}>
 					<PieceToken kind={showKinds ? piece.kind : null} owner={paint} {style} {variant} />
 				</svg>
@@ -82,6 +85,10 @@
 	li {
 		width: 38px;
 		height: 38px;
+	}
+
+	li.landing {
+		visibility: hidden;
 	}
 
 	li.none {

@@ -65,6 +65,19 @@ pub fn replay_labels(record_json: &str) -> Result<String, JsError> {
     session::replay_labels(record_json).map_err(js)
 }
 
+/// The public report of every move in a record, as a JSON array.
+#[wasm_bindgen]
+pub fn replay_history(record_json: &str) -> Result<String, JsError> {
+    session::replay_history(record_json).map_err(js)
+}
+
+/// The types each hidden piece of a view could still be, from that view and
+/// the move history: a JSON array of `{id, owner, kinds}`.
+#[wasm_bindgen]
+pub fn piece_hints(view_json: &str, history_json: &str) -> Result<String, JsError> {
+    session::piece_hints(view_json, history_json).map_err(js)
+}
+
 /// One game: setup, play and the record. `player` is `"south"` or `"north"`.
 #[wasm_bindgen]
 pub struct WasmGame {

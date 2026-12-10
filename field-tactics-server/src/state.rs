@@ -756,6 +756,9 @@ impl AppState {
         if let Some(accounts) = self.accounts() {
             room.enable_accounts(accounts.penalty_gate());
         }
+        if req.hints {
+            room.enable_hints();
+        }
 
         if let Some(bot) = &bot {
             room.seat_bot(seat.opponent(), bot, now);
