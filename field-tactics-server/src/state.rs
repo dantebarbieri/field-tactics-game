@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use field_tactics_core::stratego::RuleSet as StrategoRules;
 use field_tactics_core::{AnyRules, Player, RuleSet, Variant};
 use rand::Rng;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
@@ -45,6 +46,18 @@ pub const UNRECOVERABLE_MESSAGE: &str = "This game couldn't be restored";
 /// The frame sent to every socket when the server stops for an update.
 pub const UPDATING_MESSAGE: &str = "Server updating, back in about a minute";
 
+/// The longest one quiesce may last before it releases itself.
+pub const MAX_QUIESCE: Duration = Duration::from_secs(120);
+
+/// Where the quiesce barrier stands, as the admin listener reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct QuiesceStatus {
+    pub paused: bool,
+    /// Until it releases itself, when paused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u64>,
+}
+
 pub struct AppState {
     pub config: Arc<Config>,
     rooms: RwLock<HashMap<String, RoomHandle>>,
@@ -54,6 +67,9 @@ pub struct AppState {
     connections: AtomicUsize,
     next_conn_id: AtomicU64,
     shutting_down: AtomicBool,
+    /// When the current quiesce releases itself. Memory only: a new process
+    /// always starts unpaused.
+    quiesce: Mutex<Option<Instant>>,
 }
 
 /// Counts one live WebSocket; releases the slot when dropped.
@@ -96,6 +112,7 @@ impl AppState {
             connections: AtomicUsize::new(0),
             next_conn_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+            quiesce: Mutex::new(None),
         };
         state.restore()?;
         Ok(Arc::new(state))
@@ -149,6 +166,71 @@ impl AppState {
         self.store.is_some()
     }
 
+    /// When the current quiesce ends, if one is in force. One whose time is
+    /// up is released here, so it never outlives its TTL.
+    fn quiesce_until(&self, now: Instant) -> Option<Instant> {
+        let mut until = self.quiesce.lock().unwrap_or_else(PoisonError::into_inner);
+        if until.is_some_and(|at| now >= at) {
+            *until = None;
+            tracing::warn!("quiesce ran out; released");
+        }
+        *until
+    }
+
+    /// Lines a room up with the quiesce; called under the room's lock before
+    /// anything else touches it.
+    fn sync_pause(&self, room: &mut Room, now: Instant) {
+        room.sync_pause(self.quiesce_until(now), now);
+    }
+
+    pub fn quiesce_status(&self) -> QuiesceStatus {
+        let now = Instant::now();
+        let until = self.quiesce_until(now);
+        QuiesceStatus {
+            paused: until.is_some(),
+            remaining_ms: until.map(|at| {
+                u64::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
+            }),
+        }
+    }
+
+    /// The quiesce barrier (deploys take it before snapshotting the store).
+    /// From now until [`AppState::release`] or `ttl` (at most
+    /// [`MAX_QUIESCE`]), nothing is written: room creation, joins and every
+    /// game action are refused, and every timer stands still.
+    ///
+    /// Blocks until whatever was being written has finished: taking the
+    /// registry's write lock waits out a room being created, and locking each
+    /// room waits out an action being committed. Rooms check the barrier under
+    /// their own lock, so nothing commits once this returns.
+    pub fn quiesce(&self, ttl: Duration) -> QuiesceStatus {
+        let ttl = ttl.clamp(Duration::from_secs(1), MAX_QUIESCE);
+        *self.quiesce.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + ttl);
+        let snapshot: Vec<RoomHandle> = self.write_rooms().values().cloned().collect();
+        for handle in &snapshot {
+            self.sync_pause(&mut lock(handle), Instant::now());
+        }
+        tracing::info!(ttl_secs = ttl.as_secs(), rooms = snapshot.len(), "quiesced");
+        self.quiesce_status()
+    }
+
+    /// Lifts the quiesce. Every room gets the paused time back on its timers.
+    pub fn release(&self) -> QuiesceStatus {
+        let was = self
+            .quiesce
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let snapshot: Vec<RoomHandle> = self.read_rooms().values().cloned().collect();
+        for handle in &snapshot {
+            self.sync_pause(&mut lock(handle), Instant::now());
+        }
+        if was.is_some() {
+            tracing::info!("released");
+        }
+        self.quiesce_status()
+    }
+
     /// The replay bundle (JSON) of a finished game, if there is one.
     pub fn replay(&self, local_ref: &str) -> Result<Option<Vec<u8>>, StoreError> {
         match &self.store {
@@ -176,6 +258,14 @@ impl AppState {
     pub fn room_local_ref(&self, code: &str) -> Option<String> {
         let handle = self.find_room(code).ok()?;
         lock(&handle).local_ref().map(str::to_string)
+    }
+
+    /// Runs `f` while holding the room's lock, as a request would.
+    #[doc(hidden)]
+    pub fn with_room<T>(&self, code: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
+        let handle = self.find_room(code).ok()?;
+        let mut room = lock(&handle);
+        Some(f(&mut room))
     }
 
     /// Starts the background task that ticks deadlines and expires rooms. It
@@ -297,6 +387,9 @@ impl AppState {
 
         let now = Instant::now();
         let mut rooms = self.write_rooms();
+        if self.quiesce_until(now).is_some() {
+            return Err(updating());
+        }
         if rooms.len() >= self.config.max_rooms {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -338,8 +431,9 @@ impl AppState {
 
     pub fn join_room(&self, code: &str, name: &str) -> Result<JoinResponse, ApiError> {
         let handle = self.find_room(code)?;
-        let now = Instant::now();
         let mut room = lock(&handle);
+        self.sync_pause(&mut room, Instant::now());
+        let now = Instant::now();
         let (seat, token) = room.join(name, now).map_err(refusal)?;
         tracing::info!(room = %room.code(), seat = ?seat, "player joined");
         Ok(JoinResponse {
@@ -383,22 +477,26 @@ impl AppState {
             }
         })?;
         let mut room = lock(&handle);
+        self.sync_pause(&mut room, Instant::now());
         room.attach(token, conn, Instant::now())
             .ok_or(AttachFailure::BadToken)
     }
 
     pub fn detach(&self, code: &str, who: Who, conn_id: u64) {
         if let Ok(handle) = self.find_room(code) {
-            lock(&handle).detach(who, conn_id, Instant::now());
+            let mut room = lock(&handle);
+            self.sync_pause(&mut room, Instant::now());
+            room.detach(who, conn_id, Instant::now());
         }
     }
 
     pub fn handle(&self, code: &str, who: Who, msg: ClientMessage) -> Result<(), RoomError> {
-        let handle = self.find_room(code).map_err(|e| RoomError {
-            code: e.code.to_string(),
-            message: e.message,
-        })?;
-        lock(&handle).handle(who, msg, Instant::now())
+        let handle = self
+            .find_room(code)
+            .map_err(|e| RoomError::new(e.code, e.message))?;
+        let mut room = lock(&handle);
+        self.sync_pause(&mut room, Instant::now());
+        room.handle(who, msg, Instant::now())
     }
 
     /// One janitor pass: run deadlines, then drop rooms that expired.
@@ -409,7 +507,10 @@ impl AppState {
             .map(|(code, room)| (code.clone(), room.clone()))
             .collect();
         for (code, handle) in snapshot {
-            if lock(&handle).tick(now) {
+            let mut room = lock(&handle);
+            self.sync_pause(&mut room, now);
+            if room.tick(now) {
+                drop(room);
                 let mut rooms = self.write_rooms();
                 if rooms.get(&code).is_some_and(|r| Arc::ptr_eq(r, &handle)) {
                     rooms.remove(&code);
@@ -488,6 +589,14 @@ fn room_not_found() -> ApiError {
     )
 }
 
+fn updating() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "updating",
+        "the server is updating; try again in a moment",
+    )
+}
+
 fn refusal(refusal: Refusal) -> ApiError {
     match refusal {
         Refusal::RoomFull => ApiError::new(
@@ -501,5 +610,6 @@ fn refusal(refusal: Refusal) -> ApiError {
             "this room has as many spectators as it allows",
         ),
         Refusal::Gone => room_not_found(),
+        Refusal::Paused => updating(),
     }
 }

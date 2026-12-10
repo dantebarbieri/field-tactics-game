@@ -146,6 +146,7 @@ expected to be set; the limits have working defaults.
 | `FIELD_TACTICS_ABANDON_SECS`       | `300`   | A seat left empty this long during play forfeits the game.   |
 | `FIELD_TACTICS_PING_INTERVAL_SECS` | `20`    | How often the server pings each socket.                      |
 | `FIELD_TACTICS_IDLE_TIMEOUT_SECS`  | `60`    | A socket silent for this long is dropped.                    |
+| `FIELD_TACTICS_ADMIN_PORT`         | `9090`  | Admin listener on `127.0.0.1` inside the container (quiesce). `0` disables it. |
 | `STATE_DIR`                        | unset   | Directory for `game.db` (game log and replays). Unset = memory only, as before. In the image use `/var/lib/field-tactics` with a volume. |
 
 Build argument `ENGINE_BUILD` (default `dev`; e.g. the short commit SHA) is
@@ -200,6 +201,18 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   that fails to replay is marked unrecoverable and its players see "This game
   couldn't be restored" (logged at error level with the reason). Updating only
   the frontend does not interrupt games.
+- **Quiesce before a deploy.** The backend serves a small admin API on
+  `127.0.0.1:9090` inside the container only (never published). The image
+  ships a `game-admin` CLI for it:
+  `docker exec <backend> game-admin quiesce --ttl 60` pauses the server. It
+  returns once every in-flight write has committed; from then on room creation
+  answers 503 `updating`, every action is refused unplayed with a `paused`
+  frame (clients show "Updating…" and resend), and all turn, abandon and
+  expiry clocks stop. `game-admin release` resumes and credits the paused time
+  back to every clock; `game-admin status` shows the state. A quiesce always
+  releases itself after its TTL (default 60 s, at most 120 s), so a failed
+  deploy cannot leave the site paused. The pause is in memory only: a restart
+  clears it. Exit codes: 0 success, 1 the server refused, 2 not reachable.
 - **Persistence setup.** Mount a named volume at `/var/lib/field-tactics` and
   set `STATE_DIR=/var/lib/field-tactics` on the backend. The image's directory
   is owned by `nonroot` (uid 65532), so a new named volume is writable; a bind

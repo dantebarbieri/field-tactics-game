@@ -33,6 +33,8 @@ export type ServerFrame =
 	| { type: 'view'; game: number; view: PlayerView; report: MoveReport | null; deadline: Deadline | null }
 	| { type: 'game_over'; game: number; view: PlayerView; record: GameRecord; result: GameResult; local_ref?: string }
 	| { type: 'error'; code: string; message: string }
+	/** A deploy is holding writes for a moment. `action` is the refused frame, to send again. */
+	| { type: 'paused'; retry_after_ms: number; action?: ClientFrame }
 	| { type: 'pong' };
 
 export type SetupFrame =
@@ -150,6 +152,8 @@ export const REASONS: Record<string, string> = {
 	not_a_player: 'Spectators can watch but not play.',
 	rate_limited: 'Slow down a little.',
 	server_updating: 'The server is updating. The game will be back in about a minute.',
+	updating: 'Updating… try again in a moment.',
+	paused: 'Updating…',
 	storage_failed: 'The server could not save that, so it was not played. Try again.',
 	game_unrecoverable: "This game couldn't be restored after a server update.",
 	bad_message: 'The server could not understand that.',

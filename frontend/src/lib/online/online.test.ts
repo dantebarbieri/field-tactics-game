@@ -352,6 +352,50 @@ describe('OnlineSession', () => {
 		session.dispose();
 	});
 
+	it('holds actions through a server pause and resends them in order', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome('south', { deadline: { player: 'south', remaining_ms: 30_000 } }));
+		const move = { type: 'move', from: { row: 4, col: 1 }, to: { row: 3, col: 1 } };
+		await session.move({ from: { row: 4, col: 1 }, to: { row: 3, col: 1 } });
+		socket().push({ type: 'paused', retry_after_ms: 1000, action: move });
+		expect(session.paused).toBe(true);
+		expect(session.notice).toBe('Updating…');
+		expect(session.clock).toBeNull();
+		expect(await session.resign()).toBe(true);
+		expect(socket().frames()).toEqual([move]);
+
+		// Still paused when the retry fires: both go again and come back refused.
+		vi.advanceTimersByTime(1000);
+		expect(socket().frames()).toEqual([move, move, { type: 'resign' }]);
+		socket().push({ type: 'paused', retry_after_ms: 1000, action: move });
+		socket().push({ type: 'paused', retry_after_ms: 1000, action: { type: 'resign' } });
+
+		// The resume broadcast sends them at once, and only once.
+		socket().push({ type: 'view', game: 1, view: view({ phase: 'play' }), report: null, deadline: { player: 'south', remaining_ms: 12_000 } });
+		expect(session.paused).toBe(false);
+		expect(session.notice).toBeNull();
+		expect(session.clock).toEqual({ player: 'south', endsAt: 12_000 });
+		vi.advanceTimersByTime(5000);
+		expect(socket().frames()).toEqual([move, move, { type: 'resign' }, move, { type: 'resign' }]);
+		session.dispose();
+	});
+
+	it('drops held actions when the connection is lost', async () => {
+		const { session, socket } = start();
+		socket().open();
+		socket().push(welcome());
+		socket().push({ type: 'paused', retry_after_ms: 500 });
+		await session.resign();
+		socket().drop();
+		expect(session.paused).toBe(false);
+		vi.advanceTimersByTime(2000);
+		socket().open();
+		socket().push(welcome());
+		expect(socket().frames()).toEqual([]);
+		session.dispose();
+	});
+
 	it('keeps stamps on hidden enemy pieces and drops them with the piece or the game', () => {
 		const { session, socket } = start();
 		socket().open();

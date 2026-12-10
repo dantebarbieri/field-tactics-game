@@ -322,6 +322,8 @@ export type ServerMessage =
 			local_ref?: string;
 	  }
 	| { type: 'error'; code: string; message: string }
+	/** The server is briefly paused for an update; ction (if any) was refused unplayed. */
+	| { type: 'paused'; retry_after_ms: number; action?: ClientMessage }
 	| { type: 'pong' };
 ```
 
@@ -406,6 +408,19 @@ disconnected, the room-empty clock (`room_empty_secs`) starts again, and the
 player on turn gets a full turn clock. A game whose log no longer replays is not
 guessed at: its room answers `410` / `error game_unrecoverable` (close `4410`).
 Rooms whose game had already ended are not brought back (their replay is kept).
+
+**Update pause.** Just before a deploy the operator may pause the server for
+up to 120 s (see DEPLOYMENT.md). While paused, POST /api/rooms, join and
+spectate answer 503 updating, and every WebSocket action is refused before
+anything is written with { type: 'paused', retry_after_ms, action }, where
+ction echoes the refused message. Every connection also gets one paused
+frame (without ction) when the pause starts. Show "Updating…", hold the
+refused action and any new ones, and send them again in order after
+etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
+Turn, abandon and room-expiry clocks stop for the pause and resume with the
+time they had left: when it ends every connection gets a fresh oom and
+iew with new deadline/bandon values, and the client sends what it
+held at once. Spectating and reconnecting still work during a pause.
 
 **Heartbeat.** The server sends WebSocket ping frames every
 `ping_interval_secs`; browsers answer them automatically. A peer that sends
@@ -514,6 +529,8 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `server_updating` | WS, fatal | The server is restarting and will restore the game (close `1012`). |
 | `game_unrecoverable` | WS, fatal | The game was stored but could not be restored after a restart (close `4410`). |
 | `storage_failed` | WS | The action could not be written to the game log; it was not played. Try again. |
+| `paused` (frame type) | WS | Not an `error`: the server is paused for an update and did not play the echoed `action`. Resend it after `retry_after_ms`. |
+| `updating` | REST 503 | Room creation or join during an update pause. Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |

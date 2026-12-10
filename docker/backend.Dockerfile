@@ -26,7 +26,7 @@ RUN mkdir -p field-tactics-wasm/src && : > field-tactics-wasm/src/lib.rs
 RUN --mount=type=cache,id=field-tactics-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=field-tactics-server-target,target=/app/target,sharing=locked \
     cargo build --release --locked --package field-tactics-server \
-    && cp target/release/field-tactics-server /usr/local/bin/field-tactics-server \
+    && cp target/release/field-tactics-server target/release/game-admin /usr/local/bin/ \
     && mkdir -p /state
 
 # A static busybox is the only extra program in the runtime image; it provides
@@ -38,6 +38,10 @@ FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
 COPY --from=tools /bin/busybox /busybox
 COPY --from=build /usr/local/bin/field-tactics-server /usr/local/bin/field-tactics-server
+# Deploys quiesce the server around a snapshot with
+# `docker exec <service> game-admin quiesce|release`; it talks to the admin
+# listener on 127.0.0.1:9090, which is never published.
+COPY --from=build /usr/local/bin/game-admin /usr/local/bin/game-admin
 # An empty directory the server may write to. Mount a volume here and set
 # STATE_DIR=/var/lib/field-tactics to keep games across restarts; a new named
 # volume takes this directory's owner (nonroot, uid 65532).
