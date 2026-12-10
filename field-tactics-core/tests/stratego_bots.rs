@@ -25,10 +25,6 @@ fn play(seed: u64, south: Difficulty, north: Difficulty) -> Game {
     let mut guard = 0;
     while game.phase() == Phase::Play {
         let mover = if game.turn() == Player::South { 0 } else { 1 };
-        // Both bots watch every view, so each sees the other's reveals.
-        let other = 1 - mover;
-        let spectate = game.view(Some(bots[other].player()));
-        bots[other].choose_move(&spectate);
         let report = bots[mover].take_turn(&mut game).unwrap();
         assert_eq!(report.mover, bots[mover].player());
         guard += 1;

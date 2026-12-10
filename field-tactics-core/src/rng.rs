@@ -32,6 +32,21 @@ impl Rng {
             items.swap(i, self.below(i + 1));
         }
     }
+
+    /// A fresh generator for one bot decision, seeded from the game seed, the
+    /// number of moves played so far and the seat. Bots never carry a
+    /// generator from one decision to the next, so a bot rebuilt after a
+    /// restart picks exactly the moves the original would have, and the
+    /// game's own generator is never touched by a strategy.
+    pub fn for_decision(seed: u64, ply: u32, seat: usize) -> Rng {
+        const STRATEGY: u64 = 0x5354_5241_5445_4759; // "STRATEGY"
+        let mut mix = Rng::new(seed ^ STRATEGY);
+        let a = mix.next_u64();
+        let mut mix = Rng::new(a ^ u64::from(ply));
+        let b = mix.next_u64();
+        let mut mix = Rng::new(b ^ seat as u64);
+        Rng::new(mix.next_u64())
+    }
 }
 
 #[cfg(test)]

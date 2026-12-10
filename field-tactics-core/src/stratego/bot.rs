@@ -7,7 +7,7 @@
 //! reuses the four difficulty names of the Field Tactics bots, and shares none
 //! of that mode's evaluator.
 
-use super::game::MoveReport;
+use super::game::{GameRecord, MoveReport};
 use super::view::PlayerView;
 use super::{Game, Kind, Move, Pos, SLOTS, resolve};
 use crate::bot::Difficulty;
@@ -354,12 +354,14 @@ fn moved_far(mv: Move) -> bool {
     mv.from.row().abs_diff(mv.to.row()) + mv.from.col().abs_diff(mv.to.col()) > 1
 }
 
+/// Like the Field Tactics bot, a decision is a pure function of the seed, the
+/// ply, the seat and the views shown at its own turns (see `crate::bot::Bot`).
 #[derive(Debug, Clone)]
 pub struct Bot {
     difficulty: Difficulty,
     me: Player,
+    seed: u64,
     memory: Memory,
-    rng: Rng,
 }
 
 impl Bot {
@@ -367,9 +369,29 @@ impl Bot {
         Bot {
             difficulty,
             me,
+            seed,
             memory: Memory::new(),
-            rng: Rng::new(seed ^ 0x057A_7E60 ^ ((me.index() as u64) << 32)),
         }
+    }
+
+    /// The bot as it would be after the first `actions` actions of `record`,
+    /// its memory rebuilt from the views it would have decided on.
+    pub fn resume(
+        difficulty: Difficulty,
+        me: Player,
+        seed: u64,
+        record: &GameRecord,
+        actions: usize,
+    ) -> Result<Bot, GameError> {
+        let mut bot = Bot::new(difficulty, me, seed);
+        let mut game = Game::from_layouts(record.rules, record.first, record.layouts.clone())?;
+        for action in record.actions.iter().take(actions) {
+            if game.phase() == Phase::Play && game.turn() == me {
+                bot.memory.observe(&game.view(Some(me)), me);
+            }
+            game.apply(*action)?;
+        }
+        Ok(bot)
     }
 
     pub fn difficulty(&self) -> Difficulty {
@@ -389,17 +411,19 @@ impl Bot {
         game.setup_ready(self.me)
     }
 
-    /// The move this bot would make from `view`, or `None` when it is not its turn.
-    /// Call it with every view of the game, so it sees each reveal.
+    /// The move this bot would make from `view`, or `None` when it is not its
+    /// turn. Each view on its turn shows the last two plies, so it sees every
+    /// reveal without watching the other side's turns.
     pub fn choose_move(&mut self, view: &PlayerView) -> Option<Move> {
-        self.memory.observe(view, self.me);
         if view.viewer != Some(self.me) || view.legal_moves.is_empty() {
             return None;
         }
+        self.memory.observe(view, self.me);
+        let mut rng = Rng::for_decision(self.seed, view.ply, self.me.index());
         let tier = tier(self.difficulty);
         let moves = &view.legal_moves;
-        if tier.blunder_per_mille > 0 && self.rng.below(1000) < tier.blunder_per_mille {
-            return Some(self.random_move(moves));
+        if tier.blunder_per_mille > 0 && rng.below(1000) < tier.blunder_per_mille {
+            return Some(self.random_move(moves, &mut rng));
         }
         let mut grid = [None; SLOTS];
         for board_piece in &view.pieces {
@@ -419,7 +443,7 @@ impl Bot {
         let mut best = moves[0];
         let mut best_score = f32::NEG_INFINITY;
         for &mv in moves {
-            let jitter = (self.rng.below(2001) as f32 / 1000.0 - 1.0) * tier.noise;
+            let jitter = (rng.below(2001) as f32 / 1000.0 - 1.0) * tier.noise;
             let score = context.score(mv) + jitter;
             if score > best_score {
                 best_score = score;
@@ -436,18 +460,18 @@ impl Bot {
         game.play(self.me, mv)
     }
 
-    fn random_move(&mut self, moves: &[Move]) -> Move {
+    fn random_move(&self, moves: &[Move], rng: &mut Rng) -> Move {
         let forward = self.me.forward() as i16;
-        if self.rng.below(2) == 0 {
+        if rng.below(2) == 0 {
             let ahead: Vec<Move> = moves
                 .iter()
                 .copied()
                 .filter(|mv| (mv.to.row() as i16 - mv.from.row() as i16).signum() == forward)
                 .collect();
             if !ahead.is_empty() {
-                return ahead[self.rng.below(ahead.len())];
+                return ahead[rng.below(ahead.len())];
             }
         }
-        moves[self.rng.below(moves.len())]
+        moves[rng.below(moves.len())]
     }
 }
