@@ -35,6 +35,11 @@ export interface Loaded {
 	notes: StampNotes;
 	/** The seat this device played, when it kept that: the replay opens from that side. */
 	seat: Player | null;
+	/**
+	 * The bundle's rules differ from this engine's: show its stored per-step views instead of
+	 * rebuilding them.
+	 */
+	frozen: boolean;
 }
 
 export class ReplayError extends Error {
@@ -43,6 +48,22 @@ export class ReplayError extends Error {
 		this.name = 'ReplayError';
 	}
 }
+
+/** The bundle layout and rules revision this build can play (`REPLAY_FORMAT`, core `RULES_REV`). */
+export const REPLAY_FORMAT = 1;
+export const RULES_REV = 2;
+
+export const UNSUPPORTED_MESSAGE = "This replay was recorded by an older version and can't be played here.";
+
+/** A replay this build cannot show; `text` is the original JSON, still offered for download. */
+export class ReplayUnsupported extends ReplayError {
+	constructor(readonly text: string) {
+		super(UNSUPPORTED_MESSAGE);
+		this.name = 'ReplayUnsupported';
+	}
+}
+
+const isView = (value: unknown): boolean => isObject(value) && Array.isArray(value.pieces) && typeof value.phase === 'string';
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -88,8 +109,12 @@ export function parseReplay(text: string, localRef: string | null = null): Loade
 		throw new ReplayError('That is not JSON.');
 	}
 	if (isObject(value) && Array.isArray(value.steps) && isRecord(value.record)) {
-		if (value.replay_format !== 1) throw new ReplayError('That replay was made by a newer version of the site.');
+		if (value.replay_format !== REPLAY_FORMAT) throw new ReplayUnsupported(text);
 		const bundle = value as unknown as ReplayBundle;
+		const frozen = value.rules_rev !== RULES_REV;
+		if (frozen && (bundle.steps.length !== stepCount(bundle.record) || !bundle.steps.every((step) => isView(step?.view_after)))) {
+			throw new ReplayUnsupported(text);
+		}
 		const names: Record<Player, string | null> = { south: null, north: null };
 		for (const seat of bundle.header?.seats ?? []) {
 			if (seat.seat === 'south' || seat.seat === 'north') names[seat.seat] = nameOf(seat.display_name);
@@ -101,7 +126,8 @@ export function parseReplay(text: string, localRef: string | null = null): Loade
 			bundle,
 			localRef,
 			notes: parseNotes(value.stamps),
-			seat: seatOf(value.seat)
+			seat: seatOf(value.seat),
+			frozen
 		};
 	}
 	const record = isRecord(value) ? value : isObject(value) && isRecord(value.record) ? value.record : null;
@@ -114,7 +140,8 @@ export function parseReplay(text: string, localRef: string | null = null): Loade
 		bundle: null,
 		localRef,
 		notes: parseNotes(isObject(value) ? value.stamps : undefined),
-		seat: isObject(value) ? seatOf(value.seat) : null
+		seat: isObject(value) ? seatOf(value.seat) : null,
+		frozen: false
 	};
 }
 
@@ -132,7 +159,13 @@ export function isLocalRef(text: string | null | undefined): text is string {
 }
 
 export const replayUrl = (localRef: string): string => `/api/replays/${encodeURIComponent(localRef)}`;
-export const replayPageHref = (localRef: string): string => `/replay?ref=${encodeURIComponent(localRef)}`;
+export const replayPageHref = (localRef: string): string => `/replay/${encodeURIComponent(localRef)}`;
+
+/** A bundle's stored view of one step, for replays this engine cannot rebuild. */
+export function storedView(loaded: Loaded, step: number): PlayerView | null {
+	const view = loaded.bundle?.steps[step]?.view_after;
+	return view && isView(view) ? view : null;
+}
 
 /**
  * What the page exports: the server bundle when there is one, else the record and names. Your

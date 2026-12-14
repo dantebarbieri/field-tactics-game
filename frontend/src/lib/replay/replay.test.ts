@@ -13,8 +13,13 @@ import {
 	parseReplay,
 	saveNotes,
 	ReplayError,
+	ReplayUnsupported,
+	replayPageHref,
+	RULES_REV,
 	stashReplay,
-	stepCount
+	stepCount,
+	storedView,
+	UNSUPPORTED_MESSAGE
 } from './replay';
 
 beforeAll(async () => {
@@ -64,7 +69,42 @@ describe('loading a replay', () => {
 	it('refuses things that are not replays', () => {
 		expect(() => parseReplay('not json')).toThrow(ReplayError);
 		expect(() => parseReplay('{"hello": 1}')).toThrow(ReplayError);
-		expect(() => parseReplay(JSON.stringify({ replay_format: 2, steps: [], record: finished() }))).toThrow(/newer/);
+		expect(() => parseReplay(JSON.stringify({ replay_format: 2, steps: [], record: finished() }))).toThrow(ReplayUnsupported);
+	});
+
+	it('offers an unsupported bundle for download and plays another rules revision from its stored views', () => {
+		const record = finished();
+		const text = JSON.stringify({ replay_format: 99, steps: [], record });
+		try {
+			parseReplay(text);
+			expect.unreachable();
+		} catch (error) {
+			expect(error).toBeInstanceOf(ReplayUnsupported);
+			expect((error as ReplayUnsupported).text).toBe(text);
+			expect((error as Error).message).toBe(UNSUPPORTED_MESSAGE);
+		}
+		const steps = Array.from({ length: stepCount(record) }, (_, idx) => ({
+			idx,
+			actor_seat: null,
+			label: idx ? `Step ${idx}` : 'Start',
+			view_after: replayViewAs(record, idx, 'all')
+		}));
+		const bundle = { replay_format: 1, rules_rev: RULES_REV + 1, record, steps, header: { seats: [] } };
+		const old = parseReplay(JSON.stringify(bundle));
+		expect(old.frozen).toBe(true);
+		expect(storedView(old, 1)).toEqual(steps[1].view_after);
+		expect(old.labels).toEqual(steps.map((step) => step.label));
+		const current = parseReplay(JSON.stringify({ ...bundle, rules_rev: RULES_REV }));
+		expect(current.frozen).toBe(false);
+		// Another rules revision without usable stored views cannot be shown.
+		const broken = { ...bundle, steps: steps.map((step) => ({ ...step, view_after: {} })) };
+		expect(() => parseReplay(JSON.stringify(broken))).toThrow(ReplayUnsupported);
+	});
+
+	it('matches the engine rules revision and links replays by id', () => {
+		const core = readFileSync(fileURLToPath(new URL('../../../../field-tactics-core/src/lib.rs', import.meta.url)), 'utf8');
+		expect(core).toContain(`pub const RULES_REV: u32 = ${RULES_REV};`);
+		expect(replayPageHref('ab'.repeat(16))).toBe(`/replay/${'ab'.repeat(16)}`);
 	});
 
 	it('keeps a finished game on this device for the replay page', () => {

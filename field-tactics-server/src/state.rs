@@ -556,11 +556,37 @@ impl AppState {
     }
 
     /// The replay bundle (JSON) of a finished game, if there is one.
-    pub fn replay(&self, local_ref: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        match &self.store {
-            Some(store) if store::is_local_ref(local_ref) => store.replay(local_ref),
-            _ => Ok(None),
+    /// The replay of a finished game and whether it is restricted to its
+    /// players. A game where any human seat held an account is shown only to
+    /// those accounts (`viewer`); anything else is `None`, as if unknown.
+    pub fn replay(
+        &self,
+        local_ref: &str,
+        viewer: Option<uuid::Uuid>,
+    ) -> Result<Option<(Vec<u8>, bool)>, StoreError> {
+        let Some(store) = self
+            .store
+            .as_ref()
+            .filter(|_| store::is_local_ref(local_ref))
+        else {
+            return Ok(None);
+        };
+        let Some(bundle) = store.replay(local_ref)? else {
+            return Ok(None);
+        };
+        let seats = store.game_seats(local_ref)?.unwrap_or_default();
+        let accounts: Vec<uuid::Uuid> = [seats.south, seats.north]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.bot.is_none())
+            .filter_map(|s| s.account_id)
+            .collect();
+        if accounts.is_empty() {
+            return Ok(Some((bundle, false)));
         }
+        Ok(viewer
+            .filter(|v| accounts.contains(v))
+            .map(|_| (bundle, true)))
     }
 
     fn is_lost(&self, code: &str) -> bool {
@@ -765,7 +791,7 @@ impl AppState {
         }
         let token = match player {
             Some(player) => {
-                room.seat_creator_account(seat, player.id, &player.name, now);
+                room.seat_creator_account(seat, player.id, &player.name, player.guest, now);
                 None
             }
             None => Some(room.seat_creator(seat, &req.name, now)),
@@ -815,7 +841,7 @@ impl AppState {
         let now = Instant::now();
         let (seat, token) = match player {
             Some(player) => (
-                room.join_account(player.id, &player.name, now)
+                room.join_account(player.id, &player.name, player.guest, now)
                     .map_err(refusal)?,
                 None,
             ),
