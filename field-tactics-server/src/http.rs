@@ -234,17 +234,30 @@ async fn get_room(
 }
 
 /// A finished game's replay bundle. Live, unknown and abandoned games all
-/// answer 404 so a replay never leaks a game in progress.
+/// answer 404 so a replay never leaks a game in progress. A game with an
+/// account seat needs a game token of one of its players (else 404 too).
 async fn get_replay(
     State(state): State<Shared>,
     Path(local_ref): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref)).await;
+    let viewer = state
+        .accounts()
+        .and_then(|accounts| accounts.player(&headers).ok())
+        .map(|player| player.id);
+    let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref, viewer)).await;
     match lookup {
-        Ok(Ok(Some(bundle))) => Ok((
+        Ok(Ok(Some((bundle, restricted)))) => Ok((
             [
                 (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (
+                    header::CACHE_CONTROL,
+                    if restricted {
+                        "private, no-store"
+                    } else {
+                        "public, max-age=31536000, immutable"
+                    },
+                ),
             ],
             bundle,
         )

@@ -65,6 +65,13 @@ CREATE TABLE IF NOT EXISTS accounts_ledger (
     parked       BIGINT NOT NULL DEFAULT 0,
     deliverable  BIGINT NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS accounts_history_outbox (
+    local_ref    TEXT PRIMARY KEY,
+    body         TEXT NOT NULL,
+    attempts     BIGINT NOT NULL DEFAULT 0,
+    next_attempt BIGINT NOT NULL DEFAULT 0,
+    parked       BIGINT NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS accounts_cache (cache_key TEXT PRIMARY KEY, body TEXT NOT NULL);
 ";
 
@@ -158,6 +165,9 @@ pub struct StoredSeat {
     /// Set for a seat the server plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<field_tactics_core::Difficulty>,
+    /// The account is a guest (not a saved account).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest: bool,
 }
 
 /// Everything needed to rebuild a game before its first action.
@@ -398,10 +408,21 @@ impl Store {
     /// Stores the replay of a game whose last action is already logged, and
     /// marks it finished.
     pub fn finish(&self, local_ref: &str, bundle: &[u8]) -> StoreResult<()> {
+        self.finish_with(local_ref, bundle, &LedgerOps::default())
+    }
+
+    /// [`Store::finish`], staging `ledger` in the same transaction.
+    pub fn finish_with(
+        &self,
+        local_ref: &str,
+        bundle: &[u8],
+        ledger: &LedgerOps,
+    ) -> StoreResult<()> {
         let compressed = compress(bundle)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         insert_replay(&tx, local_ref, &compressed, now_secs())?;
+        ledger::stage(&tx, local_ref, ledger)?;
         tx.commit()?;
         Ok(())
     }
@@ -433,6 +454,41 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         ledger::entry(&tx, local_ref)
+    }
+
+    /// The staged history report of a game, while it awaits delivery.
+    pub fn history_report(
+        &self,
+        local_ref: &str,
+    ) -> StoreResult<Option<game_accounts::protocol::HistoryReport>> {
+        let Some(id) = ledger::match_ref(local_ref) else {
+            return Ok(None);
+        };
+        let body: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT body FROM accounts_history_outbox WHERE local_ref = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(body.map(|b| serde_json::from_str(&b)).transpose()?)
+    }
+
+    /// The stored seats of a game.
+    pub fn game_seats(
+        &self,
+        local_ref: &str,
+    ) -> StoreResult<Option<PerPlayer<Option<StoredSeat>>>> {
+        let seats: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT seats FROM game_rooms WHERE local_ref = ?1",
+                [local_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(seats.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
     /// The stored status of a game: `active`, `finished`, `unrecoverable`
@@ -582,6 +638,7 @@ mod tests {
                     token_hash: "aa".into(),
                     account_id: None,
                     bot: None,
+                    guest: false,
                 }),
                 north: None,
             },

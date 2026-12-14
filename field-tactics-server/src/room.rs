@@ -39,8 +39,9 @@ use crate::store::{
 use crate::{bots, ledger, replay, store, util};
 use field_tactics_core::{EndReason, Variant};
 use game_accounts::protocol::{
-    AbandonReason, MatchResult, MatchSource, OpenMatch, Opened, OutcomeKind, Placement, Seat,
-    SeatOutcome, Terminal, TimeControl,
+    AbandonReason, HISTORY_SCHEMA, HistoryBot, HistoryEnd, HistoryReport, HistorySeat,
+    HistorySeatKind, MatchResult, MatchSource, OpenMatch, Opened, OutcomeKind, Placement,
+    ReplayRef, Seat, SeatEnd, SeatOutcome, SeatResult, Terminal, TimeControl,
 };
 use uuid::Uuid;
 
@@ -170,6 +171,8 @@ struct Member {
     /// Set for a seat the server plays itself. A bot is always present: it
     /// never runs an abandon clock and needs no connection.
     bot: Option<Difficulty>,
+    /// The account is a guest, not a saved (full) account.
+    guest: bool,
 }
 
 /// A bot to seat: its difficulty and, when accounts know it, its account
@@ -275,6 +278,32 @@ pub fn casual_pool(variant: Variant) -> String {
 /// The rated pool of a variant: `stratego:1v1`, `fieldtactics:1v1`.
 pub fn rated_pool(variant: Variant) -> String {
     format!("{}:1v1", variant_name(variant))
+}
+
+/// A seat's history result, place and end. `None` is an abandoned game. A
+/// mutual annihilation is a draw that counts as a loss for both: both are
+/// `Loss`, sharing first place. A resignation or a timeout (turn timer or
+/// abandonment) is the loser's `Forfeit` and the winner's `OpponentForfeit`.
+pub fn history_outcome(
+    result: Option<field_tactics_core::GameResult>,
+    player: Player,
+) -> (SeatResult, Option<u16>, SeatEnd) {
+    let Some(r) = result else {
+        return (SeatResult::None, None, SeatEnd::Abandoned);
+    };
+    let (res, place) = match r.winner {
+        Some(w) if w == player => (SeatResult::Win, 1),
+        Some(_) => (SeatResult::Loss, 2),
+        None if r.reason == EndReason::MutualAnnihilation => (SeatResult::Loss, 1),
+        None => (SeatResult::Draw, 1),
+    };
+    let forfeit = matches!(r.reason, EndReason::Resigned | EndReason::Timeout);
+    let end = match (forfeit, res) {
+        (true, SeatResult::Loss) => SeatEnd::Forfeit,
+        (true, _) => SeatEnd::OpponentForfeit,
+        _ => SeatEnd::Completed,
+    };
+    (res, Some(place), end)
 }
 
 fn seat_number(player: Player) -> u16 {
@@ -428,6 +457,8 @@ pub struct Room {
     bot_thinking: Option<Player>,
     /// Beginner hints are on (fixed when the room is made).
     hints: bool,
+    /// A human seat has taken an action in the current game.
+    human_acted: bool,
 }
 
 impl Room {
@@ -480,6 +511,7 @@ impl Room {
             },
             bot_thinking: None,
             hints: false,
+            human_acted: false,
         };
         room.last_key = Some(room.summary(now).key());
         room
@@ -566,9 +598,16 @@ impl Room {
 
     /// Closes the room for good and marks its game closed in the store.
     fn void(&mut self, code: &str, message: &str) {
+        let ops = LedgerOps {
+            history: self.history_report(None),
+            ..LedgerOps::default()
+        };
         if let Some(persist) = &self.persist
             && self.game.phase() != Phase::Over
-            && let Err(error) = persist.store.set_status(&persist.local_ref, Status::Closed)
+            && let Err(error) =
+                persist
+                    .store
+                    .set_status_with(&persist.local_ref, Status::Closed, &ops)
         {
             tracing::error!(room = %self.code, %error, "could not close the stored game");
         }
@@ -594,7 +633,7 @@ impl Room {
         });
         for (player, seat) in Player::BOTH.into_iter().zip(seats) {
             let member = match seat {
-                QueueSeat::Human(account) => self.account_member(account, "Player", now),
+                QueueSeat::Human(account) => self.account_member(account, "Player", false, now),
                 QueueSeat::Bot(bot) => self.bot_member(&bot, now),
             };
             self.seats[player] = Some(member);
@@ -787,7 +826,132 @@ impl Room {
                 moves: u64::from(self.game.ply()),
                 extra: serde_json::json!({ "reason": result.reason }),
             })),
+            history: None,
         }
+    }
+
+    /// The history report of the current game: once it is over (`bundle` is
+    /// its replay, if one was written) or, when it is not, as abandoned.
+    /// `None` unless the game started and a seat holds a full account.
+    fn history_report(&self, bundle: Option<&[u8]>) -> Option<HistoryReport> {
+        let persist = self.persist.as_ref()?;
+        ledger::match_ref(&persist.local_ref)?;
+        let full = |m: &Member| m.account.is_some() && m.bot.is_none() && !m.guest;
+        if !Player::BOTH
+            .iter()
+            .any(|p| self.seats[*p].as_ref().is_some_and(full))
+        {
+            return None;
+        }
+        let over = self.game.phase() == Phase::Over;
+        if !over && !(self.game.phase() == Phase::Play || self.human_acted) {
+            return None;
+        }
+        let result = if over { self.game.result() } else { None };
+        if over && result.is_none() {
+            return None;
+        }
+        let end = if result.is_some() {
+            HistoryEnd::Completed
+        } else {
+            HistoryEnd::Abandoned
+        };
+        let at = unix_now();
+        let plies = self.game.ply();
+        let variant = variant_name(self.game.variant());
+        let reason = result
+            .map(|r| serde_json::to_value(r.reason).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null);
+        let mut seats = Vec::with_capacity(2);
+        for player in Player::BOTH {
+            let member = self.seats[player].as_ref()?;
+            let (kind, account_id, bot) = match member.bot {
+                Some(difficulty) => (
+                    HistorySeatKind::Bot,
+                    member.account,
+                    Some(HistoryBot {
+                        strategy: bots::strategy_id(self.game.variant(), difficulty),
+                        version: Some(bots::STRATEGY_VERSION.to_string()),
+                        difficulty: Some(bots::difficulty_name(difficulty).to_string()),
+                    }),
+                ),
+                None => match member.account {
+                    Some(id) if member.guest => (HistorySeatKind::Guest, Some(id), None),
+                    Some(id) => (HistorySeatKind::Full, Some(id), None),
+                    None => (HistorySeatKind::Anonymous, None, None),
+                },
+            };
+            let (result_of, place, seat_end) = history_outcome(result, player);
+            seats.push(HistorySeat {
+                seat: seat_number(player),
+                account_id,
+                kind,
+                display_name: member.bot.is_none().then(|| member.name.clone()),
+                bot,
+                result: result_of,
+                place,
+                end: seat_end,
+                score: None,
+                scores: [("plies".to_string(), f64::from(plies))].into(),
+                side: Some(format!("{player:?}")),
+                facets: Default::default(),
+            });
+        }
+        let rated = self.reported && self.open_match().is_some_and(|o| o.rated);
+        let pool = self
+            .matching
+            .as_ref()
+            .map_or_else(|| casual_pool(self.game.variant()), |m| m.pool.clone());
+        let source = if self
+            .matching
+            .as_ref()
+            .is_some_and(|m| m.request_id.is_some())
+        {
+            "queue"
+        } else {
+            "room"
+        };
+        let turn_secs = self.timer_seconds.unwrap_or(0);
+        let mut facets = serde_json::Map::new();
+        facets.insert("variant".into(), variant.into());
+        if !reason.is_null() {
+            facets.insert("end_reason".into(), reason.clone());
+        }
+        facets.insert("turn_secs".into(), turn_secs.into());
+        facets.insert("source".into(), source.into());
+        let replay = bundle.map_or_else(ReplayRef::unavailable, |bytes| {
+            ReplayRef::for_bundle(&game_accounts::store::ReplayBundle {
+                replay_format: store::REPLAY_FORMAT,
+                rules_rev: field_tactics_core::RULES_REV,
+                engine_build: store::ENGINE_BUILD.to_string(),
+                bundle: String::from_utf8_lossy(bytes).into_owned(),
+                finished_at: at,
+            })
+        });
+        Some(HistoryReport {
+            schema: HISTORY_SCHEMA,
+            started_at: Some(self.game_started),
+            ended_at: at,
+            duration_secs: u64::try_from(at.saturating_sub(self.game_started)).unwrap_or(0),
+            moves: u64::from(plies),
+            end,
+            rated,
+            pool,
+            variant: variant.to_string(),
+            rules_version: field_tactics_core::RULES_REV.to_string(),
+            engine_build: store::ENGINE_BUILD.to_string(),
+            score_order: None,
+            seats,
+            metadata: serde_json::json!({
+                "variant": variant,
+                "end_reason": reason,
+                "rules": self.game.rules(),
+                "turn_secs": turn_secs,
+                "plies": plies,
+            }),
+            facets,
+            replay,
+        })
     }
 
     pub fn code(&self) -> &str {
@@ -909,6 +1073,7 @@ impl Room {
                 token_hash: m.token_hash.clone(),
                 account_id: m.account,
                 bot: m.bot,
+                guest: m.guest,
             })
         };
         let row = GameRow {
@@ -1013,9 +1178,16 @@ impl Room {
                     account: seat.account_id,
                     auth: None,
                     bot: seat.bot,
+                    guest: seat.guest,
                 }
             });
         }
+        room.human_acted = actions.iter().any(|a| {
+            a.op != GameOp::Timeout
+                && room.seats[a.actor]
+                    .as_ref()
+                    .is_some_and(|m| m.bot.is_none())
+        });
         // Nobody can be connected yet; the room waits the usual empty-room
         // time for them before it closes.
         room.ever_connected = true;
@@ -1058,11 +1230,16 @@ impl Room {
     /// with (it was already over when restored).
     fn write_replay_now(&self) {
         let Some(persist) = &self.persist else { return };
-        let result = match self.replay_bundle() {
-            Some(bundle) => persist.store.finish(&persist.local_ref, &bundle),
+        let bundle = self.replay_bundle();
+        let ops = LedgerOps {
+            history: self.history_report(bundle.as_deref()),
+            ..LedgerOps::default()
+        };
+        let result = match bundle {
+            Some(bundle) => persist.store.finish_with(&persist.local_ref, &bundle, &ops),
             None => persist
                 .store
-                .set_status(&persist.local_ref, Status::Finished),
+                .set_status_with(&persist.local_ref, Status::Finished, &ops),
         };
         if let Err(error) = result {
             tracing::error!(room = %self.code, %error, "could not store the replay");
@@ -1088,11 +1265,18 @@ impl Room {
         let previous = std::mem::replace(&mut self.game, next);
         let ended = before != Phase::Over && self.game.phase() == Phase::Over;
         let bundle = if ended { self.replay_bundle() } else { None };
-        let ops = if ended && self.reported {
+        let human =
+            op != GameOp::Timeout && self.seats[seat].as_ref().is_some_and(|m| m.bot.is_none());
+        let was_acted = self.human_acted;
+        self.human_acted |= human;
+        let mut ops = if ended && self.reported {
             self.ending_ops()
         } else {
             LedgerOps::default()
         };
+        if ended {
+            ops.history = self.history_report(bundle.as_deref());
+        }
         let persist = self.persist.as_mut().expect("checked above");
         let logged = LoggedAction {
             idx: persist.next_idx,
@@ -1109,13 +1293,17 @@ impl Room {
         {
             // The game must not get stuck on accounts bookkeeping.
             tracing::error!(room = %self.code, %error, "could not stage the result; it is unreported");
-            saved = persist
-                .store
-                .append(&persist.local_ref, &logged, bundle.as_deref());
+            saved = persist.store.append_with(
+                &persist.local_ref,
+                &logged,
+                bundle.as_deref(),
+                &ops.history_only(),
+            );
         }
         if let Err(error) = saved {
             tracing::error!(room = %self.code, %error, "could not log an action");
             self.game = previous;
+            self.human_acted = was_acted;
             return Err(RoomError::new(
                 "storage_failed",
                 "the server could not save that action; try again",
@@ -1200,6 +1388,7 @@ impl Room {
             account: None,
             auth: None,
             bot: None,
+            guest: false,
         };
         (member, token)
     }
@@ -1220,6 +1409,7 @@ impl Room {
             account: bot.account.as_ref().map(|(id, _)| *id),
             auth: None,
             bot: Some(bot.difficulty),
+            guest: false,
         }
     }
 
@@ -1235,7 +1425,7 @@ impl Room {
 
     /// A seat held by an account. It has no bearer token: the player signs
     /// in on the socket instead.
-    fn account_member(&mut self, account: Uuid, name: &str, now: Instant) -> Member {
+    fn account_member(&mut self, account: Uuid, name: &str, guest: bool, now: Instant) -> Member {
         Member {
             id: self.next_id(),
             token_hash: String::new(),
@@ -1245,12 +1435,20 @@ impl Room {
             account: Some(account),
             auth: None,
             bot: None,
+            guest,
         }
     }
 
     /// Seats the signed-in creator. Used once, right after `new`.
-    pub fn seat_creator_account(&mut self, seat: Player, account: Uuid, name: &str, now: Instant) {
-        let member = self.account_member(account, name, now);
+    pub fn seat_creator_account(
+        &mut self,
+        seat: Player,
+        account: Uuid,
+        name: &str,
+        guest: bool,
+        now: Instant,
+    ) {
+        let member = self.account_member(account, name, guest, now);
         self.seats[seat] = Some(member);
         self.save_game();
         self.finish_op(now, None);
@@ -1262,6 +1460,7 @@ impl Room {
         &mut self,
         account: Uuid,
         name: &str,
+        guest: bool,
         now: Instant,
     ) -> Result<Player, Refusal> {
         if self.closed {
@@ -1283,7 +1482,7 @@ impl Room {
         } else {
             return Err(Refusal::RoomFull);
         };
-        let member = self.account_member(account, name, now);
+        let member = self.account_member(account, name, guest, now);
         self.seats[seat] = Some(member);
         self.save_game();
         self.last_activity = now;
@@ -1389,6 +1588,7 @@ impl Room {
         let max = self.cfg.max_name_chars;
         if let Some(member) = self.seats[seat].as_mut() {
             member.auth = Some(player.clone());
+            member.guest = player.guest;
             if waiting {
                 member.name = util::sanitize_name(&player.name, max, "Player");
             }
@@ -1521,6 +1721,7 @@ impl Room {
             self.reported = false;
             self.forfeit_kind = OutcomeKind::Timeout;
             self.game_started = unix_now();
+            self.human_acted = false;
             self.save_game();
             self.rematch = PerPlayer::default();
             self.turn_deadline = None;
@@ -1637,7 +1838,7 @@ impl Room {
             .is_some_and(|t| age(t) >= self.cfg.room_empty);
         if unclaimed || idle || empty {
             tracing::info!(room = %self.code, unclaimed, idle, empty, "room expired");
-            let ops = if self.reported && self.game.phase() != Phase::Over {
+            let mut ops = if self.reported && self.game.phase() != Phase::Over {
                 LedgerOps {
                     terminal: Some(Terminal::Abandon {
                         reason: AbandonReason::NoContest,
@@ -1647,6 +1848,9 @@ impl Room {
             } else {
                 LedgerOps::default()
             };
+            if self.game.phase() != Phase::Over {
+                ops.history = self.history_report(None);
+            }
             if self.game.phase() != Phase::Over
                 && let Some(persist) = &self.persist
                 && let Err(error) =
@@ -2677,6 +2881,47 @@ mod tests {
             let mut rebuilt = bot_room(rules, 42, t0);
             let prefix = bot_moves(&mut rebuilt, true, 60, t0);
             assert_eq!(prefix[..], moves[..prefix.len()], "{rules:?}");
+        }
+    }
+
+    #[test]
+    fn history_outcomes_cover_wins_draws_and_forfeits() {
+        use field_tactics_core::GameResult;
+        let r = |winner, reason| Some(GameResult { winner, reason });
+        let flag = r(Some(Player::South), EndReason::FlagCaptured);
+        assert_eq!(
+            history_outcome(flag, Player::South),
+            (SeatResult::Win, Some(1), SeatEnd::Completed)
+        );
+        assert_eq!(
+            history_outcome(flag, Player::North),
+            (SeatResult::Loss, Some(2), SeatEnd::Completed)
+        );
+        let resign = r(Some(Player::North), EndReason::Resigned);
+        assert_eq!(history_outcome(resign, Player::South).2, SeatEnd::Forfeit);
+        assert_eq!(
+            history_outcome(resign, Player::North),
+            (SeatResult::Win, Some(1), SeatEnd::OpponentForfeit)
+        );
+        let timeout = r(Some(Player::South), EndReason::Timeout);
+        assert_eq!(history_outcome(timeout, Player::North).2, SeatEnd::Forfeit);
+        let draw = r(None, EndReason::IdleLimit);
+        for p in Player::BOTH {
+            assert_eq!(
+                history_outcome(draw, p),
+                (SeatResult::Draw, Some(1), SeatEnd::Completed)
+            );
+        }
+        let both = r(None, EndReason::MutualAnnihilation);
+        for p in Player::BOTH {
+            assert_eq!(
+                history_outcome(both, p),
+                (SeatResult::Loss, Some(1), SeatEnd::Completed)
+            );
+            assert_eq!(
+                history_outcome(None, p),
+                (SeatResult::None, None, SeatEnd::Abandoned)
+            );
         }
     }
 

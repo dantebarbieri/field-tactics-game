@@ -281,7 +281,20 @@ Only on a server that keeps games (`STATE_DIR` set). `local_ref` is the
 is over). `200` with the replay bundle (JSON, immutable, cacheable) for a
 finished game; `404 replay_not_found` for a game still in progress, an abandoned
 or unknown one, and on a server without storage, so a replay never shows a game
-being played. The bundle:
+being played. When any human seat held an account (full or guest), the request
+needs `Authorization: Bearer <game token>` of one of those accounts; anyone else
+gets the same `404`. Games with only anonymous seats stay readable by id. The
+page `/replay/{local_ref}` (and the older `/replay?ref=`) shows it; accounts
+history links there.
+
+Finished games with a full-account seat are also reported to accounts history
+(`PUT /internal/v1/history/{local_ref}`, staged in the same transaction as the
+final action; see the game-accounts `docs/history.md`). A mutual annihilation
+is reported as `loss` for both seats (sharing place 1); a resignation or
+timeout is the loser's `forfeit` and the winner's `opponent_forfeit`; a room
+that expires mid-game is `abandoned` with no replay.
+
+The bundle:
 
 ```ts
 interface ReplayBundle {
