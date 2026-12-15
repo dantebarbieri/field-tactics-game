@@ -24,7 +24,8 @@ zstd = "0.14.5"
 sha2 = "0.11.3"
 game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "b476350b289518011e54afa4ba3f8cf28a8cd1a7" }
 game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "b476350b289518011e54afa4ba3f8cf28a8cd1a7" }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

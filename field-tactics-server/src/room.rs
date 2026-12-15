@@ -306,6 +306,132 @@ pub fn history_outcome(
     (res, Some(place), end)
 }
 
+/// One seat as a history report sees it.
+#[derive(Debug, Clone)]
+pub struct HistorySeatInput {
+    /// The seat's account; for a bot, the bot's account.
+    pub account: Option<Uuid>,
+    pub name: String,
+    pub bot: Option<Difficulty>,
+    pub guest: bool,
+}
+
+/// Everything a history report is built from, so games played on the
+/// server and games played in a browser are reported the same way.
+pub struct HistoryInput<'a> {
+    pub seats: PerPlayer<HistorySeatInput>,
+    pub variant: Variant,
+    pub rules: AnyRules,
+    /// `None` is an abandoned game.
+    pub result: Option<field_tactics_core::GameResult>,
+    pub plies: u32,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub rated: bool,
+    pub pool: String,
+    pub source: &'a str,
+    pub turn_secs: u32,
+    /// The `mode` facet (`local` for a browser-played game).
+    pub mode: Option<&'a str>,
+    /// The replay bundle, when one was written.
+    pub bundle: Option<&'a [u8]>,
+}
+
+/// The history report of a game.
+pub fn build_history_report(input: HistoryInput<'_>) -> HistoryReport {
+    let end = if input.result.is_some() {
+        HistoryEnd::Completed
+    } else {
+        HistoryEnd::Abandoned
+    };
+    let at = input.ended_at;
+    let plies = input.plies;
+    let variant = variant_name(input.variant);
+    let reason = input
+        .result
+        .map(|r| serde_json::to_value(r.reason).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    let mut seats = Vec::with_capacity(2);
+    for player in Player::BOTH {
+        let member = &input.seats[player];
+        let (kind, account_id, bot) = match member.bot {
+            Some(difficulty) => (
+                HistorySeatKind::Bot,
+                member.account,
+                Some(HistoryBot {
+                    strategy: bots::strategy_id(input.variant, difficulty),
+                    version: Some(bots::STRATEGY_VERSION.to_string()),
+                    difficulty: Some(bots::difficulty_name(difficulty).to_string()),
+                }),
+            ),
+            None => match member.account {
+                Some(id) if member.guest => (HistorySeatKind::Guest, Some(id), None),
+                Some(id) => (HistorySeatKind::Full, Some(id), None),
+                None => (HistorySeatKind::Anonymous, None, None),
+            },
+        };
+        let (result_of, place, seat_end) = history_outcome(input.result, player);
+        seats.push(HistorySeat {
+            seat: seat_number(player),
+            account_id,
+            kind,
+            display_name: member.bot.is_none().then(|| member.name.clone()),
+            bot,
+            result: result_of,
+            place,
+            end: seat_end,
+            score: None,
+            scores: [("plies".to_string(), f64::from(plies))].into(),
+            side: Some(format!("{player:?}")),
+            facets: Default::default(),
+        });
+    }
+    let turn_secs = input.turn_secs;
+    let mut facets = serde_json::Map::new();
+    facets.insert("variant".into(), variant.into());
+    if !reason.is_null() {
+        facets.insert("end_reason".into(), reason.clone());
+    }
+    facets.insert("turn_secs".into(), turn_secs.into());
+    facets.insert("source".into(), input.source.into());
+    if let Some(mode) = input.mode {
+        facets.insert("mode".into(), mode.into());
+    }
+    let replay = input.bundle.map_or_else(ReplayRef::unavailable, |bytes| {
+        ReplayRef::for_bundle(&game_accounts::store::ReplayBundle {
+            replay_format: store::REPLAY_FORMAT,
+            rules_rev: field_tactics_core::RULES_REV,
+            engine_build: store::ENGINE_BUILD.to_string(),
+            bundle: String::from_utf8_lossy(bytes).into_owned(),
+            finished_at: at,
+        })
+    });
+    HistoryReport {
+        schema: HISTORY_SCHEMA,
+        started_at: Some(input.started_at),
+        ended_at: at,
+        duration_secs: u64::try_from(at.saturating_sub(input.started_at)).unwrap_or(0),
+        moves: u64::from(plies),
+        end,
+        rated: input.rated,
+        pool: input.pool,
+        variant: variant.to_string(),
+        rules_version: field_tactics_core::RULES_REV.to_string(),
+        engine_build: store::ENGINE_BUILD.to_string(),
+        score_order: None,
+        seats,
+        metadata: serde_json::json!({
+            "variant": variant,
+            "end_reason": reason,
+            "rules": input.rules,
+            "turn_secs": turn_secs,
+            "plies": plies,
+        }),
+        facets,
+        replay,
+    }
+}
+
 fn seat_number(player: Player) -> u16 {
     match player {
         Player::South => 0,
@@ -851,50 +977,14 @@ impl Room {
         if over && result.is_none() {
             return None;
         }
-        let end = if result.is_some() {
-            HistoryEnd::Completed
-        } else {
-            HistoryEnd::Abandoned
-        };
-        let at = unix_now();
-        let plies = self.game.ply();
-        let variant = variant_name(self.game.variant());
-        let reason = result
-            .map(|r| serde_json::to_value(r.reason).unwrap_or(Value::Null))
-            .unwrap_or(Value::Null);
-        let mut seats = Vec::with_capacity(2);
+        let mut seats = PerPlayer::<Option<HistorySeatInput>>::default();
         for player in Player::BOTH {
             let member = self.seats[player].as_ref()?;
-            let (kind, account_id, bot) = match member.bot {
-                Some(difficulty) => (
-                    HistorySeatKind::Bot,
-                    member.account,
-                    Some(HistoryBot {
-                        strategy: bots::strategy_id(self.game.variant(), difficulty),
-                        version: Some(bots::STRATEGY_VERSION.to_string()),
-                        difficulty: Some(bots::difficulty_name(difficulty).to_string()),
-                    }),
-                ),
-                None => match member.account {
-                    Some(id) if member.guest => (HistorySeatKind::Guest, Some(id), None),
-                    Some(id) => (HistorySeatKind::Full, Some(id), None),
-                    None => (HistorySeatKind::Anonymous, None, None),
-                },
-            };
-            let (result_of, place, seat_end) = history_outcome(result, player);
-            seats.push(HistorySeat {
-                seat: seat_number(player),
-                account_id,
-                kind,
-                display_name: member.bot.is_none().then(|| member.name.clone()),
-                bot,
-                result: result_of,
-                place,
-                end: seat_end,
-                score: None,
-                scores: [("plies".to_string(), f64::from(plies))].into(),
-                side: Some(format!("{player:?}")),
-                facets: Default::default(),
+            seats[player] = Some(HistorySeatInput {
+                account: member.account,
+                name: member.name.clone(),
+                bot: member.bot,
+                guest: member.guest,
             });
         }
         let rated = self.reported && self.open_match().is_some_and(|o| o.rated);
@@ -911,47 +1001,25 @@ impl Room {
         } else {
             "room"
         };
-        let turn_secs = self.timer_seconds.unwrap_or(0);
-        let mut facets = serde_json::Map::new();
-        facets.insert("variant".into(), variant.into());
-        if !reason.is_null() {
-            facets.insert("end_reason".into(), reason.clone());
-        }
-        facets.insert("turn_secs".into(), turn_secs.into());
-        facets.insert("source".into(), source.into());
-        let replay = bundle.map_or_else(ReplayRef::unavailable, |bytes| {
-            ReplayRef::for_bundle(&game_accounts::store::ReplayBundle {
-                replay_format: store::REPLAY_FORMAT,
-                rules_rev: field_tactics_core::RULES_REV,
-                engine_build: store::ENGINE_BUILD.to_string(),
-                bundle: String::from_utf8_lossy(bytes).into_owned(),
-                finished_at: at,
-            })
-        });
-        Some(HistoryReport {
-            schema: HISTORY_SCHEMA,
-            started_at: Some(self.game_started),
+        let at = unix_now();
+        Some(build_history_report(HistoryInput {
+            seats: PerPlayer {
+                south: seats.south?,
+                north: seats.north?,
+            },
+            variant: self.game.variant(),
+            rules: self.game.rules(),
+            result,
+            plies: self.game.ply(),
+            started_at: self.game_started,
             ended_at: at,
-            duration_secs: u64::try_from(at.saturating_sub(self.game_started)).unwrap_or(0),
-            moves: u64::from(plies),
-            end,
             rated,
             pool,
-            variant: variant.to_string(),
-            rules_version: field_tactics_core::RULES_REV.to_string(),
-            engine_build: store::ENGINE_BUILD.to_string(),
-            score_order: None,
-            seats,
-            metadata: serde_json::json!({
-                "variant": variant,
-                "end_reason": reason,
-                "rules": self.game.rules(),
-                "turn_secs": turn_secs,
-                "plies": plies,
-            }),
-            facets,
-            replay,
-        })
+            source,
+            turn_secs: self.timer_seconds.unwrap_or(0),
+            mode: None,
+            bundle,
+        }))
     }
 
     pub fn code(&self) -> &str {

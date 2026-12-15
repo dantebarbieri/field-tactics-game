@@ -261,3 +261,192 @@ async fn an_expired_room_reports_an_abandoned_game() {
         .await;
     assert_eq!(status, 404);
 }
+
+// Browser-played games (`POST /api/history/local`).
+
+const LOCAL: &str = "/api/history/local";
+
+/// A Stratego game played out with the core engine, as a browser would.
+/// `resign` makes the south (human) seat resign at once; otherwise the game
+/// is played with random legal moves until it ends.
+fn local_game(seed: u64, resign: bool) -> Value {
+    use field_tactics_core::{AnyGame, Phase, Player, stratego::RuleSet};
+    let mut game = AnyGame::new_stratego(RuleSet::default(), seed);
+    for player in Player::BOTH {
+        game.setup_random_fill(player).unwrap();
+        game.setup_ready(player).unwrap();
+    }
+    let mut rng = common::Rng::new(seed);
+    if resign {
+        game.resign(Player::South).unwrap();
+    }
+    while game.phase() == Phase::Play {
+        let turn = game.turn();
+        let legal = game.view(Some(turn)).legal_cells();
+        let (from, to) = legal[rng.below(legal.len())];
+        game.play_cells(turn, from, to).unwrap();
+    }
+    serde_json::to_value(game.record().unwrap()).unwrap()
+}
+
+fn submission(client_game_id: &str, game: Value) -> Value {
+    json!({
+        "schema": 1,
+        "client_game_id": client_game_id,
+        "rules_rev": field_tactics_core::RULES_REV,
+        "engine_build": "test",
+        "started_at": "2020-01-01T00:00:00Z",
+        "ended_at": "2020-01-01T00:10:00Z",
+        "human_seat": 0,
+        "record": { "difficulty": "commander", "game": game },
+    })
+}
+
+async fn local_server(dir: &Path, fake: Arc<FakeAccounts>) -> TestServer {
+    fake.set_bots(vec![BotProfile {
+        strategy: "stratego-commander".into(),
+        strategy_version: field_tactics_server::bots::STRATEGY_VERSION.into(),
+        account_id: Uuid::from_u128(0xB0),
+        name: "Bot-b0".into(),
+    }]);
+    start(dir, fake, fast_config()).await
+}
+
+#[tokio::test]
+async fn a_local_game_is_verified_stored_and_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = local_server(dir.path(), fake.clone()).await;
+    let ann = full(&fake, "Ann");
+    let body = submission("game-1", local_game(3, false));
+    let (status, stored) = server.post_as(LOCAL, &body, &ann.token).await;
+    assert_eq!(status, 200, "{stored}");
+    assert_eq!(stored["status"], "stored");
+    let local_ref = stored["local_ref"].as_str().unwrap().to_string();
+    assert_eq!(stored["replay_url"], format!("/replay/{local_ref}"));
+    let expected = Uuid::new_v5(
+        &field_tactics_server::local::NAMESPACE,
+        format!("stratego:{}:game-1", ann.id).as_bytes(),
+    );
+    assert_eq!(local_ref, expected.simple().to_string());
+
+    let report = history_of(&fake, &local_ref).await;
+    assert_eq!(report.end, HistoryEnd::Completed);
+    assert!(!report.rated);
+    assert_eq!(report.pool, "stratego:casual");
+    assert_eq!(report.facets["mode"], "local");
+    assert!(report.replay.available);
+    // The claimed times are years before receipt, so the end is kept, and
+    // the start is believed (it is before the end, within a week).
+    assert_eq!(report.duration_secs, 600);
+    let human = &report.seats[0];
+    assert_eq!(human.kind, HistorySeatKind::Full);
+    assert_eq!(human.account_id, Some(ann.id));
+    let bot = &report.seats[1];
+    assert_eq!(bot.kind, HistorySeatKind::Bot);
+    assert_eq!(bot.account_id, Some(Uuid::from_u128(0xB0)));
+    let profile = bot.bot.as_ref().unwrap();
+    assert_eq!(profile.strategy, "stratego-commander");
+    assert_eq!(profile.difficulty.as_deref(), Some("commander"));
+
+    // Resending is a duplicate; a different body for the same id conflicts.
+    let (status, again) = server.post_as(LOCAL, &body, &ann.token).await;
+    assert_eq!((status, again["status"].as_str()), (200, Some("duplicate")));
+    assert_eq!(again["local_ref"], local_ref.as_str());
+    let other = submission("game-1", local_game(4, true));
+    assert_eq!(server.post_as(LOCAL, &other, &ann.token).await.0, 409);
+
+    // The replay is for the submitter only.
+    let path = format!("/api/replays/{local_ref}");
+    let (status, bundle) = server.get_as(&path, &ann.token).await;
+    assert_eq!(status, 200);
+    assert_eq!(bundle["game"], "stratego");
+    assert_eq!(server.get(&path).await.0, 404);
+    let bob = full(&fake, "Bob");
+    assert_eq!(server.get_as(&path, &bob.token).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_local_resignation_is_the_humans_forfeit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = local_server(dir.path(), fake.clone()).await;
+    let ann = full(&fake, "Ann");
+    let body = submission("resigned", local_game(5, true));
+    let (status, stored) = server.post_as(LOCAL, &body, &ann.token).await;
+    assert_eq!(status, 200, "{stored}");
+    let report = history_of(&fake, stored["local_ref"].as_str().unwrap()).await;
+    assert_eq!(report.seats[0].result, SeatResult::Loss);
+    assert_eq!(report.seats[0].end, SeatEnd::Forfeit);
+    assert_eq!(report.seats[1].result, SeatResult::Win);
+    assert_eq!(report.seats[1].end, SeatEnd::OpponentForfeit);
+}
+
+#[tokio::test]
+async fn local_games_need_a_full_account_and_a_verified_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = local_server(dir.path(), fake.clone()).await;
+    let body = submission("g", local_game(6, true));
+    assert_eq!(server.post(LOCAL, &body).await.0, 401);
+    assert_eq!(server.post_as(LOCAL, &body, "nonsense").await.0, 401);
+    let gus = guest(&fake, "Gus");
+    let (status, ignored) = server.post_as(LOCAL, &body, &gus.token).await;
+    assert_eq!((status, ignored["status"].as_str()), (200, Some("ignored")));
+
+    let ann = full(&fake, "Ann");
+    // Unfinished: the resignation is dropped.
+    let mut unfinished = local_game(6, true);
+    unfinished["actions"] = json!([]);
+    let (status, error) = server
+        .post_as(LOCAL, &submission("u", unfinished), &ann.token)
+        .await;
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (422, Some("invalid_record"))
+    );
+    // Illegal: an extra move slipped in before the first real one.
+    let mut illegal = local_game(7, false);
+    illegal["actions"].as_array_mut().unwrap().insert(
+        0,
+        json!({ "type": "move", "player": "north", "mv": { "from": { "row": 4, "col": 2 }, "to": { "row": 4, "col": 3 } } }),
+    );
+    let (status, error) = server
+        .post_as(LOCAL, &submission("i", illegal), &ann.token)
+        .await;
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (422, Some("invalid_record"))
+    );
+    // The computer resigning is not something a browser game does.
+    let mut bot_resigns = local_game(8, true);
+    bot_resigns["actions"] = json!([{ "type": "resign", "player": "north" }]);
+    let (status, _) = server
+        .post_as(LOCAL, &submission("b", bot_resigns), &ann.token)
+        .await;
+    assert_eq!(status, 422);
+    let mut old_rules = submission("r", local_game(9, true));
+    old_rules["rules_rev"] = json!(field_tactics_core::RULES_REV + 1);
+    let (status, error) = server.post_as(LOCAL, &old_rules, &ann.token).await;
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (422, Some("unsupported_rules"))
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fake.history_count(), 0);
+}
+
+#[tokio::test]
+async fn local_submissions_are_rate_limited_per_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = local_server(dir.path(), fake.clone()).await;
+    let ann = full(&fake, "Ann");
+    let junk = json!({});
+    for _ in 0..field_tactics_server::local::RATE_PER_HOUR {
+        assert_eq!(server.post_as(LOCAL, &junk, &ann.token).await.0, 422);
+    }
+    assert_eq!(server.post_as(LOCAL, &junk, &ann.token).await.0, 429);
+    let bob = full(&fake, "Bob");
+    assert_eq!(server.post_as(LOCAL, &junk, &bob.token).await.0, 422);
+}

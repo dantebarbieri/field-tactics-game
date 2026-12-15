@@ -72,6 +72,14 @@ CREATE TABLE IF NOT EXISTS accounts_history_outbox (
     next_attempt BIGINT NOT NULL DEFAULT 0,
     parked       BIGINT NOT NULL DEFAULT 0
 );
+-- Browser-played games submitted for history (`POST /api/history/local`):
+-- the SHA-256 of the submitted body, so a resend is recognized.
+CREATE TABLE IF NOT EXISTS local_submissions (
+    local_ref   TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    received_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS accounts_cache (cache_key TEXT PRIMARY KEY, body TEXT NOT NULL);
 ";
 
@@ -284,6 +292,22 @@ pub fn new_local_ref() -> String {
 /// True for strings shaped like a reference from [`new_local_ref`].
 pub fn is_local_ref(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A verified browser-played game, ready to store.
+pub struct LocalGame<'a> {
+    pub row: &'a GameRow,
+    pub actions: &'a [LoggedAction],
+    pub bundle: &'a [u8],
+    pub account: uuid::Uuid,
+    pub body_sha256: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalStored {
+    Stored,
+    Duplicate,
+    Conflict,
 }
 
 pub struct Store {
@@ -585,6 +609,99 @@ impl Store {
             )
             .optional()?;
         bundle.map(|b| Ok(zstd::decode_all(&b[..])?)).transpose()
+    }
+
+    /// Whether a browser-played game was already submitted: `None` when it
+    /// was not, else whether `body_sha256` matches the stored body.
+    pub fn local_submission(
+        &self,
+        local_ref: &str,
+        body_sha256: &str,
+    ) -> StoreResult<Option<bool>> {
+        let stored: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT body_sha256 FROM local_submissions WHERE local_ref = ?1",
+                [local_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(stored.map(|s| s == body_sha256))
+    }
+
+    /// Stores a verified browser-played game as a finished game (room,
+    /// actions and replay) and stages its history report, all in one
+    /// transaction. A resubmission is answered from what is stored.
+    pub fn store_local_game(
+        &self,
+        local: &LocalGame<'_>,
+        history: &game_accounts::protocol::HistoryReport,
+    ) -> StoreResult<LocalStored> {
+        let row = local.row;
+        let seats = serde_json::to_string(&row.seats)?;
+        let config = serde_json::to_string(&row.config)?;
+        let compressed = compress(local.bundle)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT body_sha256 FROM local_submissions WHERE local_ref = ?1",
+                [&row.local_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(stored) = stored {
+            return Ok(if stored == local.body_sha256 {
+                LocalStored::Duplicate
+            } else {
+                LocalStored::Conflict
+            });
+        }
+        let now = now_secs();
+        tx.execute(
+            "INSERT INTO game_rooms
+                (local_ref, room_code, seats, config, rules_rev, engine_build, status, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)",
+            params![
+                row.local_ref,
+                row.room_code,
+                seats,
+                config,
+                row.rules_rev,
+                row.engine_build,
+                now
+            ],
+        )?;
+        for action in local.actions {
+            tx.execute(
+                "INSERT INTO game_actions (local_ref, idx, actor_seat, action, state_hash, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    row.local_ref,
+                    action.idx,
+                    seat_name(action.actor),
+                    serde_json::to_string(&action.op)?,
+                    hash_hex(action.state_hash),
+                    now
+                ],
+            )?;
+        }
+        insert_replay(&tx, &row.local_ref, &compressed, now)?;
+        tx.execute(
+            "INSERT INTO local_submissions (local_ref, account_id, body_sha256, received_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                row.local_ref,
+                local.account.to_string(),
+                local.body_sha256,
+                now
+            ],
+        )?;
+        let id = ledger::match_ref(&row.local_ref)
+            .ok_or_else(|| StoreError::new("local_ref is not a match ref"))?;
+        ledger::stage_history(&tx, id, history)?;
+        tx.commit()?;
+        Ok(LocalStored::Stored)
     }
 
     /// Raw SQL access for tests that need to damage the log on purpose.

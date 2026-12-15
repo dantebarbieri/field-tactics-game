@@ -80,6 +80,8 @@ pub struct AppState {
     /// Rooms the accounts queue asked for, by request, so a redelivered
     /// request gets the same room.
     queue_requests: Mutex<HashMap<Uuid, String>>,
+    /// Browser-played game submissions per account.
+    local_rate: crate::local::RateLimit,
 }
 
 /// Counts one live WebSocket; releases the slot when dropped.
@@ -125,6 +127,7 @@ impl AppState {
             quiesce: Arc::new(Mutex::new(None)),
             accounts: OnceLock::new(),
             queue_requests: Mutex::new(HashMap::new()),
+            local_rate: crate::local::RateLimit::default(),
         };
         state.restore()?;
         Ok(Arc::new(state))
@@ -172,6 +175,14 @@ impl AppState {
             tracing::info!(resumed, finished, failed, "stored games restored");
         }
         Ok(())
+    }
+
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        self.store.as_ref()
+    }
+
+    pub fn local_rate_limit(&self) -> &crate::local::RateLimit {
+        &self.local_rate
     }
 
     pub fn has_store(&self) -> bool {
