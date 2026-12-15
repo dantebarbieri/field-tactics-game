@@ -318,9 +318,13 @@ pub fn router(state: Shared, config: &Config) -> Router {
         .route("/api/me/rooms", get(my_rooms))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CompressionLayer::new());
+    let local = Router::new()
+        .route("/api/history/local", post(crate::local::handler))
+        .layer(DefaultBodyLimit::max(crate::local::MAX_BODY_BYTES));
     let socket = Router::new().route("/api/rooms/{code}/ws", get(ws::upgrade));
 
     let mut router = rest
+        .merge(local)
         .merge(socket)
         .fallback(not_found)
         .layer(SetResponseHeaderLayer::overriding(

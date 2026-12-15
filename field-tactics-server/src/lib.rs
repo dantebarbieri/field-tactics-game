@@ -10,6 +10,7 @@ pub mod calibrate;
 pub mod config;
 pub mod http;
 pub mod ledger;
+pub mod local;
 pub mod protocol;
 pub mod replay;
 pub mod room;

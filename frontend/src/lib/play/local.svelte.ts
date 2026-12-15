@@ -54,6 +54,11 @@ export class LocalSession implements PlaySession {
 	/** A game on this page is always current. */
 	readonly live = true;
 	readonly hints: boolean;
+	/** Identifies this game when it is sent to the player's history. */
+	readonly clientGameId: string = crypto.randomUUID();
+	readonly startedAt = new Date();
+	/** The seat the person at the screen plays. */
+	readonly humanSeat: Player;
 
 	viewer = $state<Player | null>(null);
 	view = $state.raw<PlayerView>(undefined as unknown as PlayerView);
@@ -79,6 +84,7 @@ export class LocalSession implements PlaySession {
 		this.difficulty = botSeat ? (options.difficulty ?? 'commander') : null;
 		this.hints = options.hints ?? false;
 		const human = options.humanSeat ?? 'south';
+		this.humanSeat = human;
 		this.viewer = botSeat ? human : 'south';
 		this.names = {
 			south: options.names?.south ?? (botSeat ? (botSeat === 'south' ? 'Computer' : 'You') : 'Player 1'),

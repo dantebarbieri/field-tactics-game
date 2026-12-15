@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import GamePicker from '#lib/components/GamePicker.svelte';
 	import GameScreen from '#lib/components/GameScreen.svelte';
 	import type { Difficulty, LateralMovement, Variant } from '#lib/engine/types.ts';
 	import { gameChoice } from '#lib/game.svelte.ts';
 	import { LocalSession, reasonFor, type LocalOptions } from '#lib/play/local.svelte.ts';
+	import { localHistory } from '#lib/play/localHistory.svelte.ts';
+	import { accountStore } from '#lib/online/account.svelte.ts';
 
 	type Mode = LocalOptions['kind'];
 
@@ -66,6 +68,28 @@
 	}
 
 	onDestroy(() => session?.dispose());
+
+	onMount(() => {
+		void accountStore.load().then(() => localHistory.start());
+	});
+
+	// A finished game against the computer goes to the player's history in the background.
+	$effect(() => {
+		const current = session;
+		if (!current || current.kind !== 'bot' || !current.record) return;
+		const account = accountStore.account;
+		if (account?.kind !== 'full') return;
+		localHistory.record({
+			kind: current.kind,
+			clientGameId: current.clientGameId,
+			startedAt: current.startedAt,
+			humanSeat: current.humanSeat,
+			difficulty: current.difficulty,
+			record: current.record
+		});
+	});
+
+	const saved = $derived(session ? localHistory.saved[session.clientGameId] : undefined);
 </script>
 
 <svelte:head>
@@ -74,6 +98,9 @@
 
 {#if session}
 	<GameScreen {session} onexit={leave} onrematch={() => void start()} />
+	{#if saved && session.view.phase === 'over'}
+		<a class="saved" href={saved.replay_url}>Saved to your history</a>
+	{/if}
 {:else}
 	<main class="new">
 		<a class="back" href="/">← Menu</a>
@@ -158,6 +185,18 @@
 {/if}
 
 <style>
+	.saved {
+		position: fixed;
+		right: 1rem;
+		bottom: 1rem;
+		z-index: 20;
+		padding: 0.35rem 0.7rem;
+		border-radius: 999px;
+		background: color-mix(in srgb, currentColor 8%, transparent);
+		font-size: 0.85rem;
+		opacity: 0.85;
+	}
+
 	.new {
 		max-width: 34rem;
 		margin: 0 auto;
