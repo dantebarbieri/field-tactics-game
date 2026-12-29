@@ -193,6 +193,10 @@ pub struct GameConfig {
     /// Beginner hints were on in this room.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hints: bool,
+    /// The party link that leads to this room. A join secret like the room
+    /// code, so it is left out of replays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party: Option<uuid::Uuid>,
 }
 
 /// How an accounts-backed game was made: by sharing a room code (casual) or
@@ -767,6 +771,7 @@ mod tests {
                 game_no: 1,
                 matching: None,
                 hints: false,
+                party: None,
             },
             rules_rev: field_tactics_core::RULES_REV,
             engine_build: ENGINE_BUILD.to_string(),

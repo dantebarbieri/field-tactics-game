@@ -254,6 +254,296 @@ async fn casual_game_is_opened_and_reported() {
 }
 
 #[tokio::test]
+async fn a_party_link_seats_accounts_and_gives_a_seat_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let link = format!("/api/party/{}", Uuid::new_v4());
+    let ann = sign_in(&fake, "Ann");
+    let bob = sign_in(&fake, "Bob");
+    let mut opened = Vec::new();
+    for who in [&ann, &bob, &ann] {
+        let (status, body) = server
+            .post_as(&link, &json!({ "player_name": "P" }), &who.token)
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("token").is_none());
+        opened.push(body);
+    }
+    assert_eq!(opened[0]["created"], true);
+    assert_eq!(opened[1]["room_code"], opened[0]["room_code"]);
+    assert_ne!(opened[1]["seat"], opened[0]["seat"]);
+    assert_eq!(opened[2]["seat"], opened[0]["seat"]);
+    assert_eq!(opened[2]["created"], false);
+}
+
+fn party_link() -> String {
+    format!("/api/party/{}", Uuid::new_v4())
+}
+
+fn text<'a>(body: &'a Value, key: &str) -> &'a str {
+    body[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key}: {body}"))
+}
+
+#[tokio::test]
+async fn a_party_seats_players_without_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _fake) = start(dir.path()).await;
+    let link = party_link();
+    let (status, mom) = server
+        .post(&link, &json!({ "player_name": "  Mo\u{7}m \n Smith " }))
+        .await;
+    assert_eq!(status, 200, "{mom}");
+    assert_eq!(mom["room"]["names"][text(&mom, "seat")], "Mom Smith");
+    let (status, dad) = server
+        .post(&link, &json!({ "player_name": "D".repeat(100) }))
+        .await;
+    assert_eq!(status, 200, "{dad}");
+    assert_eq!(
+        dad["room"]["names"][text(&dad, "seat")],
+        "D".repeat(24).as_str()
+    );
+    let code = text(&mom, "room_code");
+    let mut first = server.connect_raw(code, text(&mom, "token")).await;
+    let mut second = server.connect_raw(code, text(&dad, "token")).await;
+    assert_eq!(first.until("welcome").await["role"], mom["seat"]);
+    assert_eq!(second.until("welcome").await["role"], dad["seat"]);
+    start_game(&mut first, &mut second).await;
+
+    let watcher = server.spectate(code, "Sis").await;
+    let mut watching = server.connect(&watcher).await;
+    assert_eq!(watching.until("welcome").await["role"], "spectator");
+}
+
+/// Only a missing header means anonymous.
+#[tokio::test]
+async fn a_party_refuses_a_bad_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let now = unix_now();
+    let expired = fake.issuer.issue(&AccessClaims {
+        iss: ISSUER.into(),
+        sub: Uuid::new_v4(),
+        sid: Uuid::new_v4(),
+        aud: "stratego".into(),
+        kind: AccountKind::Full,
+        name: "Old".into(),
+        flag: None,
+        iat: now - 7200,
+        exp: now - 3600,
+        kv: 1,
+    });
+    let link = party_link();
+    for token in ["garbage", "", expired.as_str()] {
+        let (status, body) = server
+            .post_as(&link, &json!({ "player_name": "Old" }), token)
+            .await;
+        assert_eq!(
+            (status, &body["code"]),
+            (401, &json!("sign_in_required")),
+            "{token:?}"
+        );
+    }
+    assert_eq!(server.state.room_count(), 0);
+}
+
+#[tokio::test]
+async fn only_party_links_seat_players_without_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let ann = sign_in(&fake, "Ann");
+    let party = Uuid::new_v4();
+    let link = format!("/api/party/{party}");
+    let (_, mom) = server.post(&link, &json!({ "player_name": "Mom" })).await;
+
+    // Naming a party in an ordinary request changes nothing.
+    let body = json!({ "name": "Mom", "party": party });
+    let (status, _) = server.post("/api/rooms", &body).await;
+    assert_eq!(status, 401);
+    let (_, room) = server.post_as("/api/rooms", &body, &ann.token).await;
+    let (_, again) = server
+        .post_as(&link, &json!({ "variant": "stratego" }), &ann.token)
+        .await;
+    assert_eq!(again["room_code"], mom["room_code"]);
+
+    // Joining by code needs an account in every room, a party's included.
+    for code in [text(&room, "code"), text(&mom, "room_code")] {
+        let (status, refused) = server
+            .post(&format!("/api/rooms/{code}/join"), &json!({ "name": "x" }))
+            .await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (401, &json!("sign_in_required"))
+        );
+    }
+
+    // An anonymous token opens nothing in another room, and no token at all
+    // means signing in.
+    let mut socket = server
+        .connect_raw(text(&room, "code"), text(&mom, "token"))
+        .await;
+    assert_eq!(socket.expect_close().await, 4401);
+    let mut socket = server
+        .connect_signed_in(text(&room, "code"), text(&mom, "token"))
+        .await;
+    assert_eq!(socket.expect_close().await, 4401);
+}
+
+/// A room the accounts queue made takes no anonymous player by any route.
+#[tokio::test]
+async fn a_matched_room_takes_no_anonymous_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let (ann, bob) = (sign_in(&fake, "Ann"), sign_in(&fake, "Bob"));
+    let (_, mom) = server
+        .post(&party_link(), &json!({ "player_name": "Mom" }))
+        .await;
+    let seat = |seat, who: &Signed| Seat {
+        seat,
+        account_id: who.id,
+        bot: false,
+    };
+    let event = AccountsEvent::CreateRoom {
+        request_id: Uuid::new_v4(),
+        seats: vec![seat(0, &ann), seat(1, &bob)],
+        pool: "stratego:1v1".into(),
+        rules_version: field_tactics_core::RULES_REV.to_string(),
+        variant: "stratego".into(),
+        rated: true,
+        time_control: TimeControl::Realtime { turn_secs: 60 },
+        start: RoomStart::OnJoin,
+        join_deadline: Some(unix_now() + 60),
+    };
+    publish_until(&fake, event, || !server.state.rooms_for(ann.id).is_empty()).await;
+    let code = server.state.rooms_for(ann.id)[0].room.code.clone();
+    let (status, _) = server
+        .post(&format!("/api/rooms/{code}/join"), &json!({ "name": "x" }))
+        .await;
+    assert_eq!(status, 401);
+    let mut socket = server.connect_raw(&code, text(&mom, "token")).await;
+    assert_eq!(socket.expect_close().await, 4401);
+
+    let mut south = server.connect_signed_in(&code, &ann.token).await;
+    let mut north = server.connect_signed_in(&code, &bob.token).await;
+    south.until("welcome").await;
+    north.until("welcome").await;
+    assert!(opened_match(&fake, &code).await.open.rated);
+}
+
+#[tokio::test]
+async fn a_party_seat_belongs_to_whoever_took_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let (ann, bob) = (sign_in(&fake, "Ann"), sign_in(&fake, "Bob"));
+    let link = party_link();
+    let (_, made) = server.post_as(&link, &json!({}), &ann.token).await;
+    let (_, mom) = server.post(&link, &json!({ "player_name": "Mom" })).await;
+    let code = text(&made, "room_code");
+
+    // Mom's token gives her own seat, never Ann's.
+    assert_ne!(mom["seat"], made["seat"]);
+    let mut socket = server.connect_raw(code, text(&mom, "token")).await;
+    assert_eq!(socket.until("welcome").await["role"], mom["seat"]);
+    // Nobody else gets either seat: not by name, not as another account.
+    let (status, _) = server.post(&link, &json!({ "player_name": "Ann" })).await;
+    assert_eq!(status, 409);
+    let (status, _) = server.post_as(&link, &json!({}), &bob.token).await;
+    assert_eq!(status, 409);
+    let mut other = server.connect_signed_in(code, &bob.token).await;
+    assert_eq!(other.expect_close().await, 4401);
+    // Ann's id is no secret, and it is no key either.
+    let mut other = server.connect_raw(code, &ann.id.to_string()).await;
+    assert_eq!(other.expect_close().await, 4401);
+
+    // Ann signing out disconnects Ann and leaves Mom alone.
+    let mut first = server.connect_signed_in(code, &ann.token).await;
+    assert_eq!(first.until("welcome").await["role"], made["seat"]);
+    fake.publish(AccountsEvent::Revoked {
+        sid: ann.sid,
+        until: unix_now() + 600,
+    });
+    assert_eq!(first.expect_close().await, 4401);
+    socket.drain(Duration::from_millis(200)).await;
+    assert_eq!(socket.closed, None);
+}
+
+#[tokio::test]
+async fn an_anonymous_party_seat_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let link = party_link();
+    let (_, mom) = server.post(&link, &json!({ "player_name": "Mom" })).await;
+    server.state.begin_shutdown();
+    server.state.accounts().unwrap().shutdown().await;
+    drop(server);
+
+    let server = start_with(dir.path(), fake).await;
+    let code = text(&mom, "room_code");
+    let mut socket = server.connect_raw(code, text(&mom, "token")).await;
+    let welcome = socket.until("welcome").await;
+    assert_eq!(welcome["role"], mom["seat"]);
+    assert_eq!(welcome["room"]["names"][text(&mom, "seat")], "Mom");
+    let (status, dad) = server.post(&link, &json!({ "player_name": "Dad" })).await;
+    assert_eq!(status, 200, "{dad}");
+    assert_eq!(dad["room_code"], mom["room_code"]);
+    assert_eq!(dad["created"], false);
+}
+
+/// Even with a stored room that claims to be rated, and after a rematch.
+#[tokio::test]
+async fn a_party_game_is_never_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let (ann, bob) = (sign_in(&fake, "Ann"), sign_in(&fake, "Bob"));
+    let link = party_link();
+    let (_, made) = server
+        .post_as(&link, &json!({ "rated": true }), &ann.token)
+        .await;
+    let code = text(&made, "room_code");
+    server.state.begin_shutdown();
+    server.state.accounts().unwrap().shutdown().await;
+    drop(server);
+    let changed = field_tactics_server::store::Store::open(dir.path())
+        .unwrap()
+        .execute_for_tests(
+            "UPDATE game_rooms SET config = replace(config, '\"rated\":false', '\"rated\":true')
+             WHERE config LIKE '%\"rated\":false%'",
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    let server = start_with(dir.path(), fake.clone()).await;
+    let (status, joined) = server.post_as(&link, &json!({}), &bob.token).await;
+    assert_eq!(status, 200, "{joined}");
+    let mut first = server.connect_signed_in(code, &ann.token).await;
+    let mut second = server.connect_signed_in(code, &bob.token).await;
+    first.until("welcome").await;
+    second.until("welcome").await;
+    assert!(!opened_match(&fake, code).await.open.rated);
+    start_game(&mut first, &mut second).await;
+    first.send(json!({ "type": "resign" })).await;
+    for client in [&mut first, &mut second] {
+        client.until("game_over").await;
+        client.send(json!({ "type": "rematch" })).await;
+    }
+    first.view_where("game 2", |f| f["game"] == 2).await;
+    let opened = || {
+        fake.calls()
+            .iter()
+            .filter(|(method, path, _)| {
+                method == "PUT" && path.starts_with("/internal/v1/matches/")
+            })
+            .filter_map(|(_, path, _)| path.rsplit('/').next()?.parse::<Uuid>().ok())
+            .filter_map(|id| fake.match_state(id))
+            .map(|m| (m.open.local_ref, m.open.rated))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    eventually("both matches", || opened().len() == 2).await;
+    assert!(opened().values().all(|rated| !rated));
+}
+
+#[tokio::test]
 async fn socket_without_hello_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;

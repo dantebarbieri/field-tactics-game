@@ -19,11 +19,11 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::config::Config;
 use crate::protocol::{
-    CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, NameRequest, RoomSummary,
-    SpectateResponse,
+    CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, NameRequest, PartyRequest,
+    PartyResponse, RoomSummary, SpectateResponse,
 };
 use crate::state::AppState;
-use crate::util::CODE_LEN;
+use crate::util::{self, CODE_LEN};
 use crate::ws;
 
 /// REST request bodies are tiny; anything bigger is refused.
@@ -35,6 +35,8 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// The room a refused party link leads to, so the page can offer to watch.
+    pub room_code: Option<String>,
 }
 
 impl ApiError {
@@ -43,6 +45,7 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            room_code: None,
         }
     }
 
@@ -53,7 +56,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "code": self.code, "message": self.message });
+        let mut body = json!({ "code": self.code, "message": self.message });
+        if let Some(room_code) = self.room_code {
+            body["room_code"] = room_code.into();
+        }
         (self.status, Json(body)).into_response()
     }
 }
@@ -194,6 +200,27 @@ async fn join_room(
     )?))
 }
 
+/// Opens a party link: the first caller gets a new room, everyone after that
+/// joins it. Party rooms are the only ones that seat players without an
+/// account while accounts are on. Only a missing header means that; one that
+/// does not check out is refused.
+async fn open_party(
+    State(state): State<Shared>,
+    Path(party): Path<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<PartyResponse>, ApiError> {
+    let player = if headers.contains_key(header::AUTHORIZATION) {
+        signed_in(&state, &headers)?
+    } else {
+        None
+    };
+    let party = util::parse_party_id(&party)
+        .ok_or_else(|| ApiError::bad_request("bad_party", "that is not a party id"))?;
+    let request: PartyRequest = parse_body(body)?;
+    Ok(Json(state.open_party(party, request, player.as_ref())?))
+}
+
 #[derive(Debug, Serialize)]
 struct MyRooms {
     rooms: Vec<MyRoom>,
@@ -314,6 +341,7 @@ pub fn router(state: Shared, config: &Config) -> Router {
         .route("/api/rooms/{code}", get(get_room))
         .route("/api/rooms/{code}/join", post(join_room))
         .route("/api/rooms/{code}/spectate", post(spectate_room))
+        .route("/api/party/{party_id}", post(open_party))
         .route("/api/replays/{local_ref}", get(get_replay))
         .route("/api/me/rooms", get(my_rooms))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

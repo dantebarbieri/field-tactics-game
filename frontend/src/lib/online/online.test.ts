@@ -251,6 +251,40 @@ describe('OnlineSession', () => {
 		expect(FakeSocket.all).toHaveLength(1);
 	});
 
+	it('finds out on return that the room closed while the page was away', async () => {
+		const forget = vi.fn();
+		const { session, socket } = start('south', forget);
+		socket().open();
+		socket().push(welcome());
+		session.offline();
+		await vi.advanceTimersByTimeAsync(11 * 60_000);
+		expect(session.connection).toBe('reconnecting');
+		expect(forget).not.toHaveBeenCalled();
+		socket().drop(1006);
+		session.nudge();
+		socket().open();
+		socket().drop(4404);
+		expect(session.connection).toBe('closed');
+		expect(forget).toHaveBeenCalledExactlyOnceWith('gone');
+	});
+
+	it('dials again when a connection attempt hangs on return', async () => {
+		const session = new OnlineSession({
+			code: 'K7QXD',
+			token: 'tok',
+			role: 'south',
+			persistent: true,
+			createSocket: (url) => new FakeSocket(url),
+			location: { protocol: 'https:', host: 'example.test' },
+			now: () => clockNow,
+			random: () => 0.5
+		});
+		session.nudge();
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(FakeSocket.all).toHaveLength(2);
+		session.dispose();
+	});
+
 	it('does not forget a seat that another tab took over', () => {
 		const forget = vi.fn();
 		const { session, socket } = start('south', forget);
@@ -691,6 +725,40 @@ describe('signed-in play', () => {
 		expect(session.connection).toBe('closed');
 		expect(session.closed?.message).toMatch(/sign in/i);
 		session.dispose();
+	});
+
+	it('gives a party seat a few tries when the account is slow to wake up', async () => {
+		const forget = vi.fn();
+		let ready = false;
+		const session = new OnlineSession({
+			code: 'K7QXD',
+			token: '',
+			role: 'south',
+			signIn: async () => {
+				if (!ready) throw new Error('session changed');
+				return 'jwt';
+			},
+			persistent: true,
+			onForget: forget,
+			createSocket: (url) => new FakeSocket(url),
+			location: { protocol: 'https:', host: 'example.test' },
+			now: () => clockNow,
+			random: () => 0.5
+		});
+		const last = () => FakeSocket.all[FakeSocket.all.length - 1];
+		last().open();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(session.connection).toBe('connecting');
+		expect(FakeSocket.all).toHaveLength(2);
+		ready = true;
+		last().open();
+		await vi.advanceTimersByTimeAsync(0);
+		last().push(welcome());
+		expect(session.live).toBe(true);
+		// A refusal after signing in is the server's answer, not a slow start.
+		last().drop(4401);
+		expect(session.connection).toBe('closed');
+		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');
 	});
 
 	it('never sends a Hello for a seat with a room token', async () => {

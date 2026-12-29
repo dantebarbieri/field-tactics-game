@@ -22,8 +22,9 @@
 		type Role,
 		type ServerMeta
 	} from '#lib/online/protocol.ts';
+	import { comeback } from '#lib/online/party.ts';
 	import { presence, rematchOffer, remaining, shortTimer } from '#lib/online/room.ts';
-	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
+	import { forgetRoom, loadName, loadSaved, saveEntered, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
 	import { OnlineSession } from '#lib/online/session.svelte.ts';
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
@@ -56,6 +57,8 @@
 	let copyFailed = $state(false);
 	let tick = $state(typeof performance === 'undefined' ? 0 : performance.now());
 	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
+	/** A party lobby that closed while the page was hidden; dealt with once someone is looking. */
+	let lost: (() => void) | null = null;
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const maxName = $derived(meta?.limits.max_name_chars ?? 24);
@@ -70,7 +73,10 @@
 	const inviting = $derived(!!session && !spectating && !session.opponentJoined && !gameOver);
 	const connection = $derived(session?.connection ?? 'connecting');
 	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
-	const link = $derived(session ? inviteLink(location.origin, session.code) : '');
+	/** A party's own link needs no account, so it is the one to pass on. */
+	const link = $derived(
+		session ? (saved?.party ? `${location.origin}/party/${saved.party}` : inviteLink(location.origin, session.code)) : ''
+	);
 	const roomGame = $derived(gameInfo(room?.variant ?? 'field_tactics'));
 	const absent = $derived.by(() => {
 		const away = session?.abandon;
@@ -125,17 +131,34 @@
 			token: entry.token,
 			role: entry.role,
 			signIn: entry.account ? signIn : undefined,
-			onForget: () => {
+			persistent: !!entry.party,
+			onForget: (reason) => {
+				if (backToParty(reason)) return;
 				forgetRoom();
 				saved = null;
 			}
 		});
 	}
 
+	/** Sends a player whose party lobby is gone through the link again. False when there is no such thing to do. */
+	function backToParty(reason: 'gone' | 'invalid'): boolean {
+		const seat = saved;
+		const how = comeback(seat, reason);
+		if (!seat || !how) return false;
+		lost = () => {
+			lost = null;
+			forgetRoom();
+			void goto(`/party/${seat.party}${seat.game ? `?game=${seat.game}` : ''}`, {
+				replaceState: true,
+				state: { back: { name: seat.name, how, account: reason === 'invalid' && seat.account === true } }
+			});
+		};
+		if (document.visibilityState === 'visible') lost();
+		return true;
+	}
+
 	function enter(entered: Entered, role: Role) {
-		const entry: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name: accountName ?? name.trim() };
-		if (!entered.token && role !== 'spectator') entry.account = true;
-		saveRoom(entry);
+		const entry = saveEntered(entered, role, accountName ?? name.trim());
 		if (!accountName) saveName(entry.name);
 		saved = entry;
 		openSession(entry);
@@ -254,6 +277,7 @@
 	}
 
 	function leaveRoom() {
+		lost = null;
 		forgetRoom();
 		saved = null;
 		backToLobby();
@@ -295,8 +319,22 @@
 	}
 
 	function wake() {
-		if (typeof document !== 'undefined' && document.visibilityState === 'visible') session?.nudge();
+		if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+			if (lost) lost();
+			else session?.nudge();
+		}
 	}
+
+	// Remembers whether a party seat is still waiting for its game, for when the room closes.
+	$effect(() => {
+		if (!session?.hasView) return;
+		const waiting = session.view.phase === 'setup';
+		untrack(() => {
+			if (!saved?.party || saved.code !== session?.code || (saved.waiting === waiting && !saved.rejoined)) return;
+			saved = { ...saved, waiting, rejoined: undefined };
+			saveRoom(saved);
+		});
+	});
 
 	// Signing in or out in the header changes which games are this player's.
 	$effect(() => {
@@ -316,10 +354,14 @@
 			() => (engine = 'failed')
 		);
 		void loadMeta();
-		if (saved && (!invited || invited === saved.code)) void resume();
+		// A party room's own page connects at once: the socket keeps trying while a phone wakes up, and
+		// it says so when the room is gone.
+		if (saved?.party && invited === saved.code) openSession(saved);
+		else if (saved && (!invited || invited === saved.code)) void resume();
 	});
 
 	onDestroy(() => {
+		lost = null;
 		session?.dispose();
 		if (copiedTimer) clearTimeout(copiedTimer);
 	});

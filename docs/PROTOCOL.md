@@ -156,7 +156,8 @@ A server started with `ACCOUNTS_INTERNAL_URL` signs players in with the shared
 `danteb` accounts; `GET /api/meta` then carries `accounts.public_url`. Without
 it nothing below applies and play is anonymous exactly as described elsewhere.
 
-- `POST /api/rooms` and `POST /api/rooms/{code}/join` need
+- Except through a [party link](#post-apipartyparty_id---open-a-party-link), a
+  seat needs an account: `POST /api/rooms` and `POST /api/rooms/{code}/join` need
   `Authorization: Bearer <game access token>` (from the accounts client's
   `getToken("game")`). Missing or invalid: `401 sign_in_required`; the server
   has not yet loaded the accounts keys: `503 accounts_unavailable`. The seat
@@ -252,6 +253,47 @@ export interface JoinResponse {
 
 `200`. Errors: `404 room_not_found`, `409 room_full` (both seats are taken: the
 client may offer to spectate instead), `400 bad_request`.
+
+### `POST /api/party/{party_id}` - open a party link
+
+A party link is `/party/{party_id}` on the site, with a random UUID as the id.
+The first caller gets a new room; everyone after that joins the same one.
+
+```ts
+export interface PartyRequest {
+	player_name: string;
+	/** Which game to play. Used only when this call creates the room; absent = 'field_tactics'. */
+	variant?: Variant;
+}
+export interface PartyResponse extends JoinResponse {
+	room_code: string;
+	created: boolean; // this call made the room
+}
+```
+
+`200`. A new room has the defaults of `POST /api/rooms`: random seat, default
+rules, no timer, no hints. Party games are never rated. Lookup and
+creation are atomic. The link leads to the room for as long as the room lives,
+across restarts too; after that the same link makes a new room. A player who
+disconnects in the lobby keeps the seat for as long as the room lives, which is
+at least `room_empty_secs`: a party room is exempt from `room_unclaimed_secs`.
+The site sends a player whose waiting room has closed through the link again.
+
+No account is needed, even on a server with accounts on; party rooms are the
+only ones where that is so. Without an `Authorization` header the seat is
+anonymous: it takes `player_name` (cleaned like any name), and the response has
+a `token` for the WebSocket (`?token=`), good for that seat in that room only.
+With a valid header the seat belongs to the account, as in any other room, and
+an account that already sits there gets its seat back. A header that does not
+check out is `401 sign_in_required`, never an anonymous seat; a client may send
+the request again without it. Joining the same room by its code
+(`/api/rooms/{code}/join`) still needs an account. In accounts history an
+anonymous seat is reported as `anonymous`; a game with one is not opened as a
+match with accounts.
+
+Errors: `400 bad_party` (not a hyphenated UUID), and those of creating and
+joining. When the party's room exists but refuses the caller (`409 room_full`),
+the error also carries its `room_code`, so the client can offer to watch.
 
 ### `POST /api/rooms/{code}/spectate` - watch
 
@@ -631,6 +673,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `accounts_unavailable` | REST 503 | Accounts on, but the server cannot verify tokens yet. Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
+| `bad_party` | REST 400 | The party id is not a hyphenated UUID. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
 | `room_not_found`, `replay_not_found` | REST 404 | |
 | `game_unrecoverable` | REST 410 | The stored game could not be restored. |

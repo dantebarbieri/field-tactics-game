@@ -205,6 +205,7 @@ export const REASONS: Record<string, string> = {
 	room_not_found: 'There is no room with that code.',
 	room_full: 'Both seats in that room are taken.',
 	spectators_full: 'That room has as many spectators as it allows.',
+	bad_party: 'That party link is not valid.',
 	bad_name: 'That name cannot be used.',
 	bad_timer: 'That turn timer is not offered.',
 	bad_rules: 'Those rules are not allowed.',

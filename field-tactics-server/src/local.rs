@@ -297,6 +297,7 @@ pub fn submit(
             request_id: None,
         }),
         hints: false,
+        party: None,
     };
     let row = GameRow {
         local_ref: reference.clone(),

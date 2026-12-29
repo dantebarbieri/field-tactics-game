@@ -1,6 +1,7 @@
 //! Small helpers: room codes, tokens, name cleaning.
 
 use rand::Rng;
+use uuid::Uuid;
 
 /// No `I`, `L`, `O`, `0` or `1`: easy to read out loud and to type from a screen.
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -18,6 +19,15 @@ pub fn normalize_code(input: &str) -> Option<String> {
     let code = input.trim().to_ascii_uppercase();
     let valid = code.len() == CODE_LEN && code.bytes().all(|b| CODE_ALPHABET.contains(&b));
     valid.then_some(code)
+}
+
+/// A party id from a link: a hyphenated UUID. `None` for anything else.
+pub fn parse_party_id(input: &str) -> Option<Uuid> {
+    let party = Uuid::try_parse(input).ok()?;
+    // The parser also takes the braced, URN and unhyphenated forms.
+    input
+        .eq_ignore_ascii_case(&party.to_string())
+        .then_some(party)
 }
 
 /// 192 random bits as 48 hex characters.
@@ -126,6 +136,17 @@ mod tests {
         assert_eq!(normalize_code("K7QXI"), None);
         assert_eq!(normalize_code(""), None);
         assert_eq!(normalize_code("K7QX\u{e9}"), None);
+    }
+
+    #[test]
+    fn party_ids_are_hyphenated_uuids() {
+        let id = "3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90";
+        assert_eq!(parse_party_id(id).unwrap().to_string(), id);
+        assert_eq!(parse_party_id(&id.to_uppercase()), parse_party_id(id));
+        assert_eq!(parse_party_id(&id.replace('-', "")), None);
+        assert_eq!(parse_party_id(&format!("{{{id}}}")), None);
+        assert_eq!(parse_party_id("K7QXD"), None);
+        assert_eq!(parse_party_id(""), None);
     }
 
     #[test]
