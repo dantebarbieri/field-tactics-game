@@ -176,6 +176,41 @@ async fn a_casual_game_with_a_guest_is_reported_and_its_replay_is_for_its_player
 }
 
 #[tokio::test]
+async fn an_anonymous_party_seat_is_reported_as_anonymous() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = start(dir.path(), fake.clone(), fast_config()).await;
+    let ann = full(&fake, "Ann");
+    let link = format!("/api/party/{}", Uuid::new_v4());
+    let (status, made) = server.post_as(&link, &json!({}), &ann.token).await;
+    assert_eq!(status, 200, "{made}");
+    let (status, mom) = server.post(&link, &json!({ "player_name": "Mom" })).await;
+    assert_eq!(status, 200, "{mom}");
+    let code = made["room_code"].as_str().unwrap();
+    let mut first = server.connect_signed_in(code, &ann.token).await;
+    let mut second = server
+        .connect_raw(code, mom["token"].as_str().unwrap())
+        .await;
+    first.until("welcome").await;
+    second.until("welcome").await;
+    start_game(&mut first, &mut second).await;
+    let local_ref = server.state.room_local_ref(code).unwrap();
+    second.send(json!({ "type": "resign" })).await;
+    first.until("game_over").await;
+
+    let report = history_of(&fake, &local_ref).await;
+    assert!(!report.rated);
+    let seat = report
+        .seats
+        .iter()
+        .find(|s| s.kind == HistorySeatKind::Anonymous)
+        .expect("an anonymous seat");
+    assert_eq!(seat.account_id, None);
+    assert_eq!(seat.display_name.as_deref(), Some("Mom"));
+    assert!(report.seats.iter().any(|s| s.account_id == Some(ann.id)));
+}
+
+#[tokio::test]
 async fn guest_only_games_are_not_reported() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());

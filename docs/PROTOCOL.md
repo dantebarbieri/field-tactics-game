@@ -156,7 +156,8 @@ A server started with `ACCOUNTS_INTERNAL_URL` signs players in with the shared
 `danteb` accounts; `GET /api/meta` then carries `accounts.public_url`. Without
 it nothing below applies and play is anonymous exactly as described elsewhere.
 
-- `POST /api/rooms` and `POST /api/rooms/{code}/join` need
+- Except through a [party link](#post-apipartyparty_id---open-a-party-link), a
+  seat needs an account: `POST /api/rooms` and `POST /api/rooms/{code}/join` need
   `Authorization: Bearer <game access token>` (from the accounts client's
   `getToken("game")`). Missing or invalid: `401 sign_in_required`; the server
   has not yet loaded the accounts keys: `503 accounts_unavailable`. The seat
@@ -271,10 +272,21 @@ export interface PartyResponse extends JoinResponse {
 ```
 
 `200`. A new room has the defaults of `POST /api/rooms`: random seat, default
-rules, no timer, no hints, unrated. Sign-in works as for creating and joining,
-and an account that already sits in the room gets its seat back. Lookup and
+rules, no timer, no hints. Party games are never rated. Lookup and
 creation are atomic. The link leads to the room for as long as the room lives,
 across restarts too; after that the same link makes a new room.
+
+No account is needed, even on a server with accounts on; party rooms are the
+only ones where that is so. Without an `Authorization` header the seat is
+anonymous: it takes `player_name` (cleaned like any name), and the response has
+a `token` for the WebSocket (`?token=`), good for that seat in that room only.
+With a valid header the seat belongs to the account, as in any other room, and
+an account that already sits there gets its seat back. A header that does not
+check out is `401 sign_in_required`, never an anonymous seat; a client may send
+the request again without it. Joining the same room by its code
+(`/api/rooms/{code}/join`) still needs an account. In accounts history an
+anonymous seat is reported as `anonymous`; a game with one is not opened as a
+match with accounts.
 
 Errors: `400 bad_party` (not a hyphenated UUID), and those of creating and
 joining. When the party's room exists but refuses the caller (`409 room_full`),

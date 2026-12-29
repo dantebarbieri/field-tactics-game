@@ -1,7 +1,7 @@
 // What a party link (`/party/{id}`) needs besides the ordinary online calls, kept apart from the
 // markup so it can be tested.
 
-import { ApiError, lookUpRoom } from './api';
+import { ApiError, lookUpRoom, openParty } from './api';
 import { forgetRoom, loadSaved } from './saved';
 
 /** The `#name=Mom` a party link may carry. It comes from whoever sent the link: plain text only. */
@@ -24,6 +24,16 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 		const timer = setTimeout(() => resolve(null), ms);
 		promise.then(resolve, () => resolve(null)).finally(() => clearTimeout(timer));
 	});
+}
+
+/** Opens the party. No account is needed, so a sign-in the server turns down is dropped, once. */
+export async function takeSeat(party: string, options: Parameters<typeof openParty>[1], fetcher?: typeof fetch) {
+	try {
+		return await openParty(party, options, fetcher);
+	} catch (error) {
+		if (!options.bearer || !(error instanceof ApiError) || error.code !== 'sign_in_required') throw error;
+		return openParty(party, { ...options, bearer: null }, fetcher);
+	}
 }
 
 /** The code of the party's room when this device already has a seat in it and the room still stands. */

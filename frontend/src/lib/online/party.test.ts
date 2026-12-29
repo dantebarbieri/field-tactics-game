@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, openParty } from './api';
-import { heldSeat, nameFromHash, pickName, within } from './party';
+import { heldSeat, nameFromHash, pickName, takeSeat, within } from './party';
 import { loadSaved, saveEntered, type SavedRoom } from './saved';
 
 const PARTY = '3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90';
@@ -42,6 +42,20 @@ describe('opening a party', () => {
 		expect(url).toBe(`/api/party/${PARTY}`);
 		expect(JSON.parse(init!.body as string)).toEqual({ player_name: 'Mom', variant: 'stratego' });
 		expect((init!.headers as Record<string, string>).authorization).toBe('Bearer jwt');
+	});
+
+	it('drops a sign-in the server turns down, once', async () => {
+		const sent: (string | undefined)[] = [];
+		const refuse = (code: string) =>
+			(async (_url: string, init?: RequestInit) => {
+				sent.push((init?.headers as Record<string, string>).authorization);
+				return new Response(JSON.stringify({ code, message: 'x' }), { status: 401 });
+			}) as unknown as typeof fetch;
+		await expect(takeSeat(PARTY, { name: 'Mom', bearer: 'old' }, refuse('sign_in_required'))).rejects.toThrow();
+		expect(sent).toEqual(['Bearer old', undefined]);
+		await expect(takeSeat(PARTY, { name: 'Mom' }, refuse('sign_in_required'))).rejects.toThrow();
+		await expect(takeSeat(PARTY, { name: 'Mom', bearer: 'jwt' }, refuse('room_full'))).rejects.toThrow();
+		expect(sent).toHaveLength(4);
 	});
 
 	it('says which room is full so it can be watched', async () => {

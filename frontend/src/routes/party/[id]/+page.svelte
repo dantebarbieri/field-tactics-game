@@ -4,8 +4,8 @@
 	import { onMount } from 'svelte';
 	import { ALL_GAMES_URL, isVariant } from '#lib/games.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
-	import { ApiError, fetchMeta, openParty, spectateRoom } from '#lib/online/api.ts';
-	import { heldSeat, nameFromHash, pickName, within } from '#lib/online/party.ts';
+	import { ApiError, fetchMeta, spectateRoom } from '#lib/online/api.ts';
+	import { heldSeat, nameFromHash, pickName, takeSeat, within } from '#lib/online/party.ts';
 	import type { Entered, Role } from '#lib/online/protocol.ts';
 	import { loadName, saveEntered, saveName } from '#lib/online/saved.ts';
 
@@ -16,7 +16,7 @@
 	const variant = isVariant(asked) ? asked : undefined;
 	const offered = nameFromHash(location.hash);
 
-	let phase = $state<'opening' | 'name' | 'connect' | 'failed'>('opening');
+	let phase = $state<'opening' | 'name' | 'failed'>('opening');
 	let typed = $state('');
 	let maxName = $state(24);
 	let failure = $state<string | null>(null);
@@ -41,7 +41,6 @@
 		phase = 'opening';
 		failure = null;
 		watchable = null;
-		let bearer: string | null = null;
 		try {
 			const held = await heldSeat(party);
 			if (held) return await toRoom(held);
@@ -50,7 +49,7 @@
 			maxName = meta.limits.max_name_chars;
 			void accountStore.load(meta);
 			const client = accountStore.client;
-			if (client) bearer = await within(client.getToken('game'), ACCOUNT_WAIT_MS);
+			const bearer = client && (await within(client.getToken('game'), ACCOUNT_WAIT_MS));
 
 			const name = pickName([accountStore.name, typed, offered, loadName()], maxName);
 			if (!name) {
@@ -58,13 +57,9 @@
 				return;
 			}
 			playingAs = name;
-			const entered = await openParty(party, { name, variant, bearer });
+			const entered = await takeSeat(party, { name, variant, bearer });
 			await enter(entered, entered.seat ?? 'south');
 		} catch (error) {
-			if (error instanceof ApiError && error.code === 'sign_in_required' && !bearer && accountStore.client) {
-				phase = 'connect';
-				return;
-			}
 			if (error instanceof ApiError && error.code === 'room_full') watchable = error.roomCode;
 			fail(error);
 		}
@@ -80,23 +75,6 @@
 			fail(error);
 		}
 	}
-
-	/** Must run straight from the click, or the browser blocks the window. */
-	function connect() {
-		failure = null;
-		if (!accountStore.client?.openPopup()) failure = accountStore.client?.getState().error ?? null;
-	}
-
-	// The account may turn up late, or through the connect window: carry on as soon as it does.
-	$effect(() => {
-		if (phase !== 'connect' || !accountStore.account) return;
-		let current = true;
-		accountStore.client?.getToken('game').then(
-			() => current && void open(),
-			() => undefined
-		);
-		return () => (current = false);
-	});
 
 	onMount(() => void open());
 </script>
@@ -122,13 +100,6 @@
 			</label>
 			<button type="submit" class="start">Join</button>
 		</form>
-	{:else if phase === 'connect'}
-		<p class="hint">This game needs to know who is playing. Connect to take your seat; you can play as a guest.</p>
-		{#if failure}<p class="error" role="alert">{failure}</p>{/if}
-		<div class="row">
-			<button type="button" class="start" onclick={connect}>Connect</button>
-			<a class="plain" href={ALL_GAMES_URL}>All games</a>
-		</div>
 	{:else}
 		<p class="error" role="alert">{failure}</p>
 		<div class="row">

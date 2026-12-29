@@ -913,7 +913,8 @@ impl Room {
             },
             // A game with a bot seat is always casual: bots have ratings for
             // comparison only, so a human never gains or loses points to one.
-            rated: matching.rated && !bots,
+            // So is every party game, whoever sits in it.
+            rated: matching.rated && !bots && self.party.is_none(),
             variant: variant_name(self.game.variant()).to_string(),
             config: serde_json::json!({
                 "rules": self.game.rules(),

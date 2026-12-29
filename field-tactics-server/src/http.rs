@@ -201,14 +201,20 @@ async fn join_room(
 }
 
 /// Opens a party link: the first caller gets a new room, everyone after that
-/// joins it.
+/// joins it. Party rooms are the only ones that seat players without an
+/// account while accounts are on. Only a missing header means that; one that
+/// does not check out is refused.
 async fn open_party(
     State(state): State<Shared>,
     Path(party): Path<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PartyResponse>, ApiError> {
-    let player = signed_in(&state, &headers)?;
+    let player = if headers.contains_key(header::AUTHORIZATION) {
+        signed_in(&state, &headers)?
+    } else {
+        None
+    };
     let party = util::parse_party_id(&party)
         .ok_or_else(|| ApiError::bad_request("bad_party", "that is not a party id"))?;
     let request: PartyRequest = parse_body(body)?;

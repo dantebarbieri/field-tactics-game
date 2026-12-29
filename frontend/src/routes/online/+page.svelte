@@ -70,7 +70,10 @@
 	const inviting = $derived(!!session && !spectating && !session.opponentJoined && !gameOver);
 	const connection = $derived(session?.connection ?? 'connecting');
 	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
-	const link = $derived(session ? inviteLink(location.origin, session.code) : '');
+	/** A party's own link needs no account, so it is the one to pass on. */
+	const link = $derived(
+		session ? (saved?.party ? `${location.origin}/party/${saved.party}` : inviteLink(location.origin, session.code)) : ''
+	);
 	const roomGame = $derived(gameInfo(room?.variant ?? 'field_tactics'));
 	const absent = $derived.by(() => {
 		const away = session?.abandon;
