@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, openParty } from './api';
-import { heldSeat, nameFromHash, pickName, takeSeat, within } from './party';
+import { comeback, heldSeat, nameFromHash, pickName, takeSeat, within } from './party';
 import { loadSaved, saveEntered, type SavedRoom } from './saved';
 
 const PARTY = '3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90';
@@ -77,8 +77,8 @@ describe('coming back to a party', () => {
 			setItem: (key: string, value: string) => void data.set(key, value),
 			removeItem: (key: string) => void data.delete(key)
 		};
-		saveEntered({ code: 'K7QXD', token: 'tok', room: {} as never }, 'south', 'Mom', PARTY, store);
-		expect(loadSaved(store)).toEqual(seat);
+		saveEntered({ code: 'K7QXD', token: 'tok', room: {} as never }, 'south', 'Mom', { party: PARTY, game: 'stratego', waiting: true }, store);
+		expect(loadSaved(store)).toEqual({ ...seat, game: 'stratego', waiting: true });
 	});
 
 	it('returns to the seat it holds in a live room', async () => {
@@ -104,5 +104,27 @@ describe('coming back to a party', () => {
 		};
 		await expect(heldSeat(PARTY, seat, offline, forget)).rejects.toThrow('offline');
 		expect(forget).toHaveBeenCalledOnce();
+	});
+});
+
+describe('a lobby seat that is gone', () => {
+	const seat: SavedRoom = { code: 'K7QXD', token: 'tok', role: 'south', name: 'Mom', party: PARTY, waiting: true };
+
+	it('goes back through the link once', () => {
+		expect(comeback(seat, 'gone')).toBe('join');
+		expect(comeback(seat, 'invalid')).toBe('join');
+		expect(comeback({ ...seat, rejoined: true }, 'gone')).toBe('ask');
+	});
+
+	it('leaves ordinary rooms, started games and spectators alone', () => {
+		expect(comeback(null, 'gone')).toBeNull();
+		expect(comeback({ ...seat, party: undefined }, 'gone')).toBeNull();
+		expect(comeback({ ...seat, waiting: undefined }, 'gone')).toBeNull();
+		expect(comeback({ ...seat, role: 'spectator' }, 'gone')).toBeNull();
+	});
+
+	it('asks before replacing a seat an account may still hold', () => {
+		expect(comeback({ ...seat, account: true }, 'invalid')).toBe('ask');
+		expect(comeback({ ...seat, account: true }, 'gone')).toBe('join');
 	});
 });

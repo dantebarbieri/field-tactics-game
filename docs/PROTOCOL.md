@@ -274,7 +274,10 @@ export interface PartyResponse extends JoinResponse {
 `200`. A new room has the defaults of `POST /api/rooms`: random seat, default
 rules, no timer, no hints. Party games are never rated. Lookup and
 creation are atomic. The link leads to the room for as long as the room lives,
-across restarts too; after that the same link makes a new room.
+across restarts too; after that the same link makes a new room. A player who
+disconnects in the lobby keeps the seat for as long as the room lives, which is
+at least `room_empty_secs`: a party room is exempt from `room_unclaimed_secs`.
+The site sends a player whose waiting room has closed through the link again.
 
 No account is needed, even on a server with accounts on; party rooms are the
 only ones where that is so. Without an `Authorization` header the seat is

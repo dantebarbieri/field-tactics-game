@@ -2,7 +2,7 @@
 // markup so it can be tested.
 
 import { ApiError, lookUpRoom, openParty } from './api';
-import { forgetRoom, loadSaved } from './saved';
+import { forgetRoom, loadSaved, type SavedRoom } from './saved';
 
 /** The `#name=Mom` a party link may carry. It comes from whoever sent the link: plain text only. */
 export function nameFromHash(hash: string): string {
@@ -34,6 +34,17 @@ export async function takeSeat(party: string, options: Parameters<typeof openPar
 		if (!options.bearer || !(error instanceof ApiError) || error.code !== 'sign_in_required') throw error;
 		return openParty(party, { ...options, bearer: null }, fetcher);
 	}
+}
+
+/**
+ * What to do when the server no longer has a seat: `join` the party again, `ask` the player on the
+ * party page, or null to leave things be (an ordinary room, or a game that had begun). It joins only
+ * once until a seat connects again. An account's seat may still be there, held for an account this
+ * page cannot reach, so joining without asking could take the friend's.
+ */
+export function comeback(seat: SavedRoom | null, reason: 'gone' | 'invalid'): 'join' | 'ask' | null {
+	if (!seat?.party || seat.role === 'spectator' || !seat.waiting) return null;
+	return seat.rejoined || (reason === 'invalid' && seat.account) ? 'ask' : 'join';
 }
 
 /** The code of the party's room when this device already has a seat in it and the room still stands. */

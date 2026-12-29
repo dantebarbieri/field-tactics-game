@@ -10,6 +10,7 @@
 	import { loadName, saveEntered, saveName } from '#lib/online/saved.ts';
 
 	const ACCOUNT_WAIT_MS = 2000;
+	const ACCOUNT_LOST = 'Your seat is kept for your account, which could not be reached. Connect it at the top of the page, then try again.';
 
 	const party = (page.params.id ?? '').toLowerCase();
 	const asked = new URLSearchParams(location.search).get('game');
@@ -23,6 +24,8 @@
 	/** The party's room when it has no seat left: it can still be watched. */
 	let watchable = $state<string | null>(null);
 	let playingAs = '';
+	/** Set when the online page sent the player back here because the lobby's seat was gone. */
+	let back = page.state.back;
 
 	function fail(error: unknown) {
 		failure = error instanceof ApiError ? error.message : 'Something went wrong. Try again.';
@@ -32,7 +35,7 @@
 	const toRoom = (code: string) => goto(`/online?code=${encodeURIComponent(code)}`, { replaceState: true });
 
 	function enter(entered: Entered, role: Role) {
-		saveEntered(entered, role, playingAs, party);
+		saveEntered(entered, role, playingAs, { party, game: entered.room.variant, waiting: true, rejoined: back?.how === 'join' });
 		if (!accountStore.name) saveName(playingAs);
 		return toRoom(entered.code);
 	}
@@ -51,7 +54,13 @@
 			const client = accountStore.client;
 			const bearer = client && (await within(client.getToken('game'), ACCOUNT_WAIT_MS));
 
-			const name = pickName([accountStore.name, typed, offered, loadName()], maxName);
+			if (back?.account && !bearer) {
+				failure = ACCOUNT_LOST;
+				phase = 'failed';
+				return;
+			}
+
+			const name = pickName([accountStore.name, typed, back?.name ?? null, offered, loadName()], maxName);
 			if (!name) {
 				phase = 'name';
 				return;
@@ -76,7 +85,17 @@
 		}
 	}
 
-	onMount(() => void open());
+	/** The player asked: whatever happened before no longer counts. */
+	function again() {
+		if (back) back = { ...back, how: 'ask' };
+		void open();
+	}
+
+	onMount(() => {
+		if (back?.how !== 'ask') return void open();
+		failure = back.account ? ACCOUNT_LOST : 'Your seat was lost again. Try once more, or check your connection.';
+		phase = 'failed';
+	});
 </script>
 
 <svelte:head>
@@ -104,7 +123,7 @@
 		<p class="error" role="alert">{failure}</p>
 		<div class="row">
 			{#if watchable}<button type="button" class="start" onclick={watch}>Watch the game</button>{/if}
-			<button type="button" class={watchable ? 'plain' : 'start'} onclick={open}>Try again</button>
+			<button type="button" class={watchable ? 'plain' : 'start'} onclick={again}>Try again</button>
 			<a class="plain" href={ALL_GAMES_URL}>All games</a>
 		</div>
 	{/if}

@@ -1919,7 +1919,11 @@ impl Room {
             return true;
         }
         let age = |since: Instant| now.saturating_duration_since(since);
-        let unclaimed = !self.ever_connected && age(self.created) >= self.cfg.room_unclaimed;
+        // Someone who opened a party link and put the phone away gets the whole
+        // empty-room time to come back.
+        let unclaimed = self.party.is_none()
+            && !self.ever_connected
+            && age(self.created) >= self.cfg.room_unclaimed;
         let idle = age(self.last_activity) >= self.cfg.room_idle;
         let empty = self
             .empty_since

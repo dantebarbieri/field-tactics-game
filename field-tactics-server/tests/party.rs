@@ -124,7 +124,7 @@ async fn only_a_uuid_is_a_party() {
 #[tokio::test]
 async fn a_link_whose_room_is_gone_makes_a_new_one() {
     let server = TestServer::start(Config {
-        room_unclaimed: Duration::from_millis(100),
+        room_empty: Duration::from_millis(100),
         tick_interval: Duration::from_millis(10),
         ..fast_config()
     })
@@ -136,6 +136,40 @@ async fn a_link_whose_room_is_gone_makes_a_new_one() {
     let again = open(&server, &link, "Ann").await;
     assert_eq!(again["created"], true);
     assert_ne!(again["room_code"], first["room_code"]);
+}
+
+/// A phone that is locked or switched away keeps its seat in the lobby, even
+/// one that never got as far as connecting.
+#[tokio::test]
+async fn an_absent_lobby_seat_is_kept_until_the_empty_room_closes() {
+    let server = TestServer::start(Config {
+        room_unclaimed: Duration::from_millis(100),
+        room_empty: Duration::from_millis(1500),
+        tick_interval: Duration::from_millis(10),
+        ..fast_config()
+    })
+    .await;
+    let normal = server.create(json!({ "name": "Ann" })).await;
+    let link = link();
+    let mom = seated(&open(&server, &link, "Mom").await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (status, _) = server.get(&format!("/api/rooms/{}", normal.code)).await;
+    assert_eq!(status, 404, "an ordinary room still expires unclaimed");
+
+    let mut socket = server.connect(&mom).await;
+    assert_eq!(socket.until("welcome").await["role"], mom.seat.as_str());
+    socket.leave().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Her absence does not keep a friend out, and she returns to her seat.
+    let dad = seated(&open(&server, &link, "Dad").await);
+    assert_eq!(dad.code, mom.code);
+    let mut other = server.connect(&dad).await;
+    other.until("welcome").await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let mut socket = server.connect(&mom).await;
+    assert_eq!(socket.until("welcome").await["role"], mom.seat.as_str());
+    start_game(&mut socket, &mut other).await;
 }
 
 #[tokio::test]

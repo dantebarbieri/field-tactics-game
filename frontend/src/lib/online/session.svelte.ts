@@ -39,6 +39,7 @@ export interface SocketLike {
 
 const OPEN = 1;
 const PROBE_MS = 5000;
+const SIGN_IN_RETRIES = 3;
 
 export interface OnlineOptions {
 	code: string;
@@ -52,7 +53,12 @@ export interface OnlineOptions {
 	random?: () => number;
 	pingMs?: number;
 	/** The server says this seat or room no longer exists, so a saved copy of it is useless. */
-	onForget?: () => void;
+	onForget?: (reason: 'gone' | 'invalid') => void;
+	/**
+	 * Try harder on the way back from a locked phone: again when the account is not ready in time to
+	 * sign in, and again when a connection attempt hangs.
+	 */
+	persistent?: boolean;
 	/**
 	 * A signed-in seat (no room token): a fresh game access token, sent as the socket's first
 	 * frame on every connection.
@@ -106,7 +112,10 @@ export class OnlineSession implements PlaySession {
 	private readonly now: () => number;
 	private readonly random: () => number;
 	private readonly pingMs: number;
-	private readonly onForget: (() => void) | null;
+	private readonly onForget: ((reason: 'gone' | 'invalid') => void) | null;
+	private readonly persistent: boolean;
+	private signInFailures = 0;
+	private helloSent = false;
 	private readonly signIn: (() => Promise<string>) | null;
 	private socket: SocketLike | null = null;
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,6 +138,7 @@ export class OnlineSession implements PlaySession {
 		this.random = options.random ?? Math.random;
 		this.pingMs = options.pingMs ?? 20_000;
 		this.onForget = options.onForget ?? null;
+		this.persistent = options.persistent ?? false;
 		this.signIn = options.token ? null : (options.signIn ?? null);
 		this.open();
 	}
@@ -158,6 +168,7 @@ export class OnlineSession implements PlaySession {
 		if (this.disposed) return;
 		const socket = this.createSocket(socketUrl(this.where, this.code, this.token));
 		this.socket = socket;
+		this.helloSent = false;
 		socket.onopen = () => {
 			if (socket !== this.socket) return;
 			this.lastSeen = this.now();
@@ -183,6 +194,7 @@ export class OnlineSession implements PlaySession {
 		signIn().then(
 			(token) => {
 				if (socket === this.socket && socket.readyState === OPEN) {
+					this.helloSent = true;
 					socket.send(JSON.stringify({ type: 'Hello', token } satisfies ClientFrame));
 				}
 			},
@@ -246,7 +258,11 @@ export class OnlineSession implements PlaySession {
 		// Nothing is held for a connection that is gone; the next welcome is the truth.
 		this.held = [];
 		this.paused = false;
-		const action = closePolicy(code);
+		// Refused before it could sign in: the account may only be slow to wake up.
+		const unready =
+			this.persistent && code === 4401 && this.signIn !== null && !this.helloSent && this.signInFailures < SIGN_IN_RETRIES;
+		if (unready) this.signInFailures += 1;
+		const action = closePolicy(unready ? 1006 : code);
 		if (!action.retry) {
 			this.connection = 'closed';
 			this.closed =
@@ -254,7 +270,7 @@ export class OnlineSession implements PlaySession {
 					? { ...action, message: 'You are signed out, or this account has no seat here. Sign in and rejoin from the lobby.' }
 					: action;
 			this.clock = null;
-			if (action.forget) this.onForget?.();
+			if (action.forget) this.onForget?.(action.reason === 'gone' ? 'gone' : 'invalid');
 			return;
 		}
 		this.connection = this.hasView ? 'reconnecting' : 'connecting';
@@ -288,7 +304,15 @@ export class OnlineSession implements PlaySession {
 			return;
 		}
 		const socket = this.socket;
-		if (this.connection !== 'live' || !socket || this.probeTimer) return;
+		if (!socket || this.probeTimer) return;
+		if (this.connection !== 'live') {
+			if (!this.persistent) return;
+			this.probeTimer = setTimeout(() => {
+				this.probeTimer = null;
+				if (socket === this.socket && this.connection !== 'live') this.drop();
+			}, PROBE_MS);
+			return;
+		}
 		const before = this.lastSeen;
 		this.ping();
 		this.probeTimer = setTimeout(() => {
@@ -322,6 +346,7 @@ export class OnlineSession implements PlaySession {
 				this.prune();
 				this.connection = 'live';
 				this.attempts = 0;
+				this.signInFailures = 0;
 				this.closed = null;
 				this.notice = null;
 				this.unpause();
