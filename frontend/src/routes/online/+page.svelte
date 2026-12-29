@@ -23,7 +23,7 @@
 		type ServerMeta
 	} from '#lib/online/protocol.ts';
 	import { presence, rematchOffer, remaining, shortTimer } from '#lib/online/room.ts';
-	import { forgetRoom, loadName, loadSaved, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
+	import { forgetRoom, loadName, loadSaved, saveEntered, saveName, saveRoom, type SavedRoom } from '#lib/online/saved.ts';
 	import { OnlineSession } from '#lib/online/session.svelte.ts';
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
@@ -133,9 +133,7 @@
 	}
 
 	function enter(entered: Entered, role: Role) {
-		const entry: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name: accountName ?? name.trim() };
-		if (!entered.token && role !== 'spectator') entry.account = true;
-		saveRoom(entry);
+		const entry = saveEntered(entered, role, accountName ?? name.trim());
 		if (!accountName) saveName(entry.name);
 		saved = entry;
 		openSession(entry);

@@ -1,7 +1,7 @@
 // The one room this device is in, so a reload or a relaunched app can rejoin the same seat.
 // The token is the seat's secret: it lives only here and in the socket URL, never on screen.
 
-import type { Role } from './protocol';
+import type { Entered, Role } from './protocol';
 
 export interface SavedRoom {
 	code: string;
@@ -10,6 +10,8 @@ export interface SavedRoom {
 	name: string;
 	/** A signed-in seat: `token` is empty and the socket signs in with the account instead. */
 	account?: boolean;
+	/** The party link this seat came from. */
+	party?: string;
 }
 
 const ROOM_KEY = 'field-tactics.online.room';
@@ -34,6 +36,7 @@ export function loadSaved(from: Store | null = store()): SavedRoom | null {
 		if (typeof data.code !== 'string' || typeof data.token !== 'string' || !roleOk) return null;
 		const room: SavedRoom = { code: data.code, token: data.token, role: data.role!, name: typeof data.name === 'string' ? data.name : '' };
 		if (data.account === true) room.account = true;
+		if (typeof data.party === 'string') room.party = data.party;
 		return room;
 	} catch {
 		return null;
@@ -46,6 +49,15 @@ export function saveRoom(room: SavedRoom, to: Store | null = store()): void {
 	} catch {
 		// storage can be full or blocked; the game still works, it just cannot be resumed
 	}
+}
+
+/** Keeps the place the server just gave this device. */
+export function saveEntered(entered: Entered, role: Role, name: string, party?: string, to: Store | null = store()): SavedRoom {
+	const room: SavedRoom = { code: entered.code, token: entered.token ?? '', role, name };
+	if (!entered.token && role !== 'spectator') room.account = true;
+	if (party) room.party = party;
+	saveRoom(room, to);
+	return room;
 }
 
 export function forgetRoom(from: Store | null = store()): void {

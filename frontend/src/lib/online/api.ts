@@ -7,7 +7,9 @@ export class ApiError extends Error {
 	constructor(
 		readonly code: string,
 		message: string,
-		readonly status: number
+		readonly status: number,
+		/** The room behind a party link that could not seat this player. */
+		readonly roomCode: string | null = null
 	) {
 		super(message);
 		this.name = 'ApiError';
@@ -37,15 +39,17 @@ async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fet
 	}
 	if (!response.ok) {
 		let code = 'http_error';
+		let roomCode: string | null = null;
 		let message = `The server answered ${response.status}.`;
 		try {
-			const body = (await response.json()) as { code?: string; message?: string };
+			const body = (await response.json()) as { code?: string; message?: string; room_code?: string };
 			if (body.code) code = body.code;
 			if (body.message) message = body.message;
+			if (body.room_code) roomCode = body.room_code;
 		} catch {
 			// not JSON: keep the generic wording
 		}
-		throw new ApiError(code, REASONS[code] ?? message, response.status);
+		throw new ApiError(code, REASONS[code] ?? message, response.status, roomCode);
 	}
 	return (await response.json()) as T;
 }
@@ -89,6 +93,18 @@ export const createRoom = (options: CreateOptions, fetcher?: typeof fetch) =>
 
 export const joinRoom = (code: string, name: string, fetcher?: typeof fetch, bearer?: string | null) =>
 	call<Entered>(`/rooms/${encodeURIComponent(code)}/join`, post({ name }, bearer), fetcher).then((entered) => ({ ...entered, code }));
+
+/** Takes a seat in a party link's room, creating the room when there is none. `variant` matters only then. */
+export const openParty = (
+	party: string,
+	options: { name: string; variant?: Variant; bearer?: string | null },
+	fetcher?: typeof fetch
+) =>
+	call<Omit<Entered, 'code'> & { room_code: string; created: boolean }>(
+		`/party/${encodeURIComponent(party)}`,
+		post({ player_name: options.name, variant: options.variant }, options.bearer),
+		fetcher
+	).then(({ room_code, ...entered }) => ({ ...entered, code: room_code }));
 
 export const spectateRoom = (code: string, name: string, fetcher?: typeof fetch) =>
 	call<Entered>(`/rooms/${encodeURIComponent(code)}/spectate`, post({ name }), fetcher).then((entered) => ({

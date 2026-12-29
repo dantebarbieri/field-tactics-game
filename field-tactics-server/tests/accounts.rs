@@ -254,6 +254,32 @@ async fn casual_game_is_opened_and_reported() {
 }
 
 #[tokio::test]
+async fn a_party_link_seats_accounts_and_gives_a_seat_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let link = format!("/api/party/{}", Uuid::new_v4());
+    let (status, body) = server.post(&link, &json!({ "player_name": "Ann" })).await;
+    assert_eq!((status, &body["code"]), (401, &json!("sign_in_required")));
+
+    let ann = sign_in(&fake, "Ann");
+    let bob = sign_in(&fake, "Bob");
+    let mut opened = Vec::new();
+    for who in [&ann, &bob, &ann] {
+        let (status, body) = server
+            .post_as(&link, &json!({ "player_name": "P" }), &who.token)
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("token").is_none());
+        opened.push(body);
+    }
+    assert_eq!(opened[0]["created"], true);
+    assert_eq!(opened[1]["room_code"], opened[0]["room_code"]);
+    assert_ne!(opened[1]["seat"], opened[0]["seat"]);
+    assert_eq!(opened[2]["seat"], opened[0]["seat"]);
+    assert_eq!(opened[2]["created"], false);
+}
+
+#[tokio::test]
 async fn socket_without_hello_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;

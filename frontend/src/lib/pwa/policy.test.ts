@@ -23,12 +23,13 @@ describe('service worker routing', () => {
 
 	it('leaves writes and other origins alone', () => {
 		expect(strategy({ method: 'POST', pathname: '/api/rooms' })).toBe('bypass');
+		expect(strategy({ method: 'POST', pathname: '/api/party/3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90' })).toBe('bypass');
 		expect(strategy({ method: 'POST', pathname: '/play', mode: 'navigate' })).toBe('bypass');
 		expect(strategy({ origin: 'https://elsewhere.example', pathname: '/favicon.svg' })).toBe('bypass');
 	});
 
 	it('loads pages network-first so any route can fall back to the shell', () => {
-		for (const pathname of ['/', '/play', '/rules', '/online/ABCD']) {
+		for (const pathname of ['/', '/play', '/rules', '/online/ABCD', '/rooms/ABCD', '/party/3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90']) {
 			expect(strategy({ pathname, mode: 'navigate' })).toBe('navigate');
 		}
 	});

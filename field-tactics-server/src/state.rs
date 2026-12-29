@@ -21,8 +21,8 @@ use crate::accounts::Accounts;
 use crate::config::Config;
 use crate::http::ApiError;
 use crate::protocol::{
-    ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, RoomSummary,
-    SpectateResponse,
+    ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, PartyRequest,
+    PartyResponse, RoomSummary, SpectateResponse,
 };
 use crate::room::{BotSeat, Conn, QueueSeat, Refusal, Restored, Room, RoomError, Who};
 use crate::store::{self, Matching, Status, Store, StoreError};
@@ -80,6 +80,9 @@ pub struct AppState {
     /// Rooms the accounts queue asked for, by request, so a redelivered
     /// request gets the same room.
     queue_requests: Mutex<HashMap<Uuid, String>>,
+    /// Held while a party link finds or makes its room, so two people opening
+    /// it at once share one.
+    opening_party: Mutex<()>,
     /// Browser-played game submissions per account.
     local_rate: crate::local::RateLimit,
 }
@@ -127,6 +130,7 @@ impl AppState {
             quiesce: Arc::new(Mutex::new(None)),
             accounts: OnceLock::new(),
             queue_requests: Mutex::new(HashMap::new()),
+            opening_party: Mutex::new(()),
             local_rate: crate::local::RateLimit::default(),
         };
         state.restore()?;
@@ -796,6 +800,9 @@ impl AppState {
         if req.hints {
             room.enable_hints();
         }
+        if let Some(party) = req.party {
+            room.set_party(party);
+        }
 
         if let Some(bot) = &bot {
             room.seat_bot(seat.opponent(), bot, now);
@@ -866,6 +873,64 @@ impl AppState {
             token,
             seat,
             room: room.summary(now),
+        })
+    }
+
+    /// Joins the party's live room, or creates it when there is none.
+    pub fn open_party(
+        &self,
+        party: Uuid,
+        req: PartyRequest,
+        player: Option<&game_accounts::Player>,
+    ) -> Result<PartyResponse, ApiError> {
+        let _opening = self
+            .opening_party
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(code) = self.party_room(party) {
+            match self.join_room(&code, &req.player_name, player) {
+                Ok(joined) => {
+                    return Ok(PartyResponse {
+                        joined,
+                        room_code: code,
+                        created: false,
+                    });
+                }
+                // It closed since it was looked up.
+                Err(error) if error.code == "room_not_found" => {}
+                Err(error) => {
+                    return Err(ApiError {
+                        room_code: Some(code),
+                        ..error
+                    });
+                }
+            }
+        }
+        let made = self.create_room(
+            CreateRoomRequest {
+                name: req.player_name,
+                variant: req.variant,
+                party: Some(party),
+                ..CreateRoomRequest::default()
+            },
+            player,
+        )?;
+        Ok(PartyResponse {
+            joined: JoinResponse {
+                token: made.token,
+                seat: made.seat,
+                room: made.room,
+            },
+            room_code: made.code,
+            created: true,
+        })
+    }
+
+    fn party_room(&self, party: Uuid) -> Option<String> {
+        let snapshot: Vec<RoomHandle> = self.read_rooms().values().cloned().collect();
+        snapshot.iter().find_map(|handle| {
+            let room = lock(handle);
+            (room.party() == Some(party) && !room.is_closed()).then(|| room.code().to_string())
         })
     }
 

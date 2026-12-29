@@ -583,6 +583,8 @@ pub struct Room {
     bot_thinking: Option<Player>,
     /// Beginner hints are on (fixed when the room is made).
     hints: bool,
+    /// The party link that leads here, if the room was made for one.
+    party: Option<Uuid>,
     /// A human seat has taken an action in the current game.
     human_acted: bool,
 }
@@ -637,6 +639,7 @@ impl Room {
             },
             bot_thinking: None,
             hints: false,
+            party: None,
             human_acted: false,
         };
         room.last_key = Some(room.summary(now).key());
@@ -663,6 +666,17 @@ impl Room {
     pub fn enable_hints(&mut self) {
         self.hints = true;
         self.last_key = None;
+    }
+
+    /// Ties the room to a party link. Called before anyone is seated, so it is
+    /// stored with the room.
+    pub fn set_party(&mut self, party: Uuid) {
+        self.party = Some(party);
+    }
+
+    /// The party link that leads here.
+    pub fn party(&self) -> Option<Uuid> {
+        self.party
     }
 
     pub fn accounts_enabled(&self) -> bool {
@@ -1126,6 +1140,7 @@ impl Room {
             game_no: self.games,
             matching: self.matching.clone(),
             hints: self.hints,
+            party: self.party,
         }
     }
 
@@ -1229,6 +1244,7 @@ impl Room {
         room.games = row.config.game_no;
         room.matching = row.config.matching.clone();
         room.hints = row.config.hints;
+        room.party = row.config.party;
         room.persist = Some(Persist {
             store,
             local_ref: row.local_ref.clone(),
@@ -1282,7 +1298,10 @@ impl Room {
         match replay::bundle(
             &record,
             &names,
-            &self.game_config(),
+            &GameConfig {
+                party: None,
+                ..self.game_config()
+            },
             &self.code,
             self.game.result(),
         ) {

@@ -5,6 +5,7 @@ use field_tactics_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -216,7 +217,7 @@ pub enum ClientMessage {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateRoomRequest {
     #[serde(default)]
     pub name: String,
@@ -242,12 +243,24 @@ pub struct CreateRoomRequest {
     /// both players. Fixed for the room's lifetime; the room is never rated.
     #[serde(default)]
     pub hints: bool,
+    /// The party link the room is made for. Never read from the request.
+    #[serde(skip)]
+    pub party: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct NameRequest {
     #[serde(default)]
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PartyRequest {
+    #[serde(default)]
+    pub player_name: String,
+    /// Which game to play, if this call creates the room; ignored otherwise.
+    #[serde(default)]
+    pub variant: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,6 +279,15 @@ pub struct JoinResponse {
     pub token: Option<String>,
     pub seat: Player,
     pub room: RoomSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PartyResponse {
+    #[serde(flatten)]
+    pub joined: JoinResponse,
+    pub room_code: String,
+    /// Whether this call made the room.
+    pub created: bool,
 }
 
 /// A room the signed-in player holds a seat in.

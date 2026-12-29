@@ -6,11 +6,17 @@
 </script>
 
 <script lang="ts">
+	import { page } from '$app/state';
 	import { onMount } from 'svelte';
+	import { ALL_GAMES_URL } from '#lib/games.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
 
 	let element = $state<AccountHeaderElement | null>(null);
 	let height = $state(0);
+	// A game on this device is not saved, so nothing here may take its player away by accident. An
+	// online seat is kept, and /online offers to rejoin it.
+	const allGames = $derived(page.url.pathname !== '/play');
+	const shown = $derived(allGames || accountStore.client !== null);
 
 	onMount(() => {
 		void accountStore.load();
@@ -28,14 +34,15 @@
 	// Full-height game screens subtract the header, which wraps onto more lines on narrow phones.
 	$effect(() => {
 		const root = document.documentElement;
-		root.style.setProperty('--topbar', `${accountStore.client ? height : 0}px`);
+		root.style.setProperty('--topbar', `${shown ? height : 0}px`);
 		return () => root.style.removeProperty('--topbar');
 	});
 </script>
 
-{#if accountStore.client}
-	<header class="topbar" aria-label="Account" bind:offsetHeight={height}>
-		<accounts-header bind:this={element}></accounts-header>
+{#if shown}
+	<header class="topbar" aria-label="Site" bind:offsetHeight={height}>
+		{#if allGames}<a class="all-games" href={ALL_GAMES_URL}>All games</a>{/if}
+		{#if accountStore.client}<accounts-header bind:this={element}></accounts-header>{/if}
 	</header>
 {/if}
 
@@ -43,7 +50,7 @@
 	.topbar {
 		box-sizing: border-box;
 		display: flex;
-		justify-content: flex-end;
+		gap: 0.5rem;
 		align-items: center;
 		min-width: 0;
 		max-width: 100%;
@@ -52,7 +59,17 @@
 		background: var(--panel);
 	}
 
+	.all-games {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.4rem;
+		padding: 0 0.4rem;
+		font-size: 0.9rem;
+		white-space: nowrap;
+	}
+
 	accounts-header {
+		margin-left: auto;
 		/* The widget follows the OS theme; this app is always dark. */
 		color: var(--text);
 		--account-header-surface: transparent;

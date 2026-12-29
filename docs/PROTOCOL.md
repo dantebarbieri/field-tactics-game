@@ -253,6 +253,33 @@ export interface JoinResponse {
 `200`. Errors: `404 room_not_found`, `409 room_full` (both seats are taken: the
 client may offer to spectate instead), `400 bad_request`.
 
+### `POST /api/party/{party_id}` - open a party link
+
+A party link is `/party/{party_id}` on the site, with a random UUID as the id.
+The first caller gets a new room; everyone after that joins the same one.
+
+```ts
+export interface PartyRequest {
+	player_name: string;
+	/** Which game to play. Used only when this call creates the room; absent = 'field_tactics'. */
+	variant?: Variant;
+}
+export interface PartyResponse extends JoinResponse {
+	room_code: string;
+	created: boolean; // this call made the room
+}
+```
+
+`200`. A new room has the defaults of `POST /api/rooms`: random seat, default
+rules, no timer, no hints, unrated. Sign-in works as for creating and joining,
+and an account that already sits in the room gets its seat back. Lookup and
+creation are atomic. The link leads to the room for as long as the room lives,
+across restarts too; after that the same link makes a new room.
+
+Errors: `400 bad_party` (not a hyphenated UUID), and those of creating and
+joining. When the party's room exists but refuses the caller (`409 room_full`),
+the error also carries its `room_code`, so the client can offer to watch.
+
 ### `POST /api/rooms/{code}/spectate` - watch
 
 ```ts
@@ -631,6 +658,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `accounts_unavailable` | REST 503 | Accounts on, but the server cannot verify tokens yet. Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
+| `bad_party` | REST 400 | The party id is not a hyphenated UUID. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
 | `room_not_found`, `replay_not_found` | REST 404 | |
 | `game_unrecoverable` | REST 410 | The stored game could not be restored. |
