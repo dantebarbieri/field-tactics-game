@@ -20,7 +20,7 @@ use game_accounts::store::Store;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const ISSUER: &str = "https://accounts.danteb.com";
+const ISSUER: &str = "https://games.danteb.com";
 
 struct Signed {
     id: Uuid,
@@ -84,7 +84,7 @@ async fn start(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -> TestServe
     client.poll_health().await;
     server
         .state
-        .set_accounts(Accounts::new(client, "https://accounts.danteb.com/"))
+        .set_accounts(Accounts::new(client, "https://games.danteb.com/"))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;

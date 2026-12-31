@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
-import type { AccountsClient } from '@danteb/accounts-client';
+import { AccountsError, type AccountsClient } from '@danteb/accounts-client';
 import { accountStore } from './account.svelte';
 import { accountsFor, isSignedOut, seatToken } from './accounts';
 import { createRoom, joinRoom, myRooms } from './api';
@@ -658,19 +658,15 @@ describe('signed-in play', () => {
 	});
 
 	it('only makes an accounts client when the server names one', () => {
-		const made: string[] = [];
-		const make = (origin: string) => {
-			made.push(origin);
-			return { origin, destroy() {} } as unknown as AccountsClient;
-		};
+		const make = vi.fn(() => ({}) as AccountsClient);
 		const meta = { name: 's', version: '1', online: true, timer_options: [], limits: {} } as never;
 		expect(accountsFor(null, make)).toBeNull();
 		expect(accountsFor(meta, make)).toBeNull();
 		const withAccounts = { ...(meta as object), accounts: { public_url: 'https://accounts.example.test/' } } as never;
 		const client = accountsFor(withAccounts, make);
-		expect(client?.origin).toBe('https://accounts.example.test');
+		expect(client).not.toBeNull();
 		expect(accountsFor(withAccounts, make)).toBe(client);
-		expect(made).toEqual(['https://accounts.example.test']);
+		expect(make).toHaveBeenCalledOnce();
 	});
 
 	it('plays under the account name only for saved accounts', () => {
@@ -716,7 +712,7 @@ describe('signed-in play', () => {
 		session.dispose();
 	});
 
-	const signedOut = () => Object.assign(new Error('Sign in to continue.'), { code: 'signed_out' });
+	const signedOut = () => new AccountsError('signed_out');
 
 	it('keeps an account seat and asks for a sign-in when nobody is signed in', async () => {
 		for (const persistent of [false, true]) {

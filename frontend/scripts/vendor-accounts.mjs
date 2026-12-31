@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // Rebuilds frontend/vendor/*.tgz: the shared accounts browser packages
 // (@danteb/accounts-client and @danteb/accounts-svelte), which are not
-// published to npm. Clones dantebarbieri/game-accounts at the pinned commit,
+// published to npm. Clones dantebarbieri/game-accounts at the commit the
+// workspace Cargo.toml pins for the server's crates,
 // builds it, and `pnpm pack`s the two packages; package.json depends on the
 // tarballs with `file:` specifiers so CI and Docker installs stay offline and
-// reproducible. To upgrade, change REV, run `node scripts/vendor-accounts.mjs`,
+// reproducible. To upgrade, change both revs there, run `pnpm vendor:accounts`,
 // then `pnpm install` and commit the tarballs with the lockfile.
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'https://github.com/dantebarbieri/game-accounts';
-const REV = 'deec45230b7fbfb795e65ac9763e92f86c17e8ed';
+const cargo = readFileSync(fileURLToPath(new URL('../../Cargo.toml', import.meta.url)), 'utf8');
+const [REV, ...others] = new Set(Array.from(cargo.matchAll(/game-accounts", rev = "([0-9a-f]{40})"/g), (match) => match[1]));
+if (!REV || others.length) throw new Error('Cargo.toml must pin game-accounts and game-ratings to one commit');
 const PACKAGES = ['client', 'svelte'];
 
 const vendor = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor');

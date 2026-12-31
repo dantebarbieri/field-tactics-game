@@ -20,7 +20,7 @@ use game_accounts::store::Store;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const ISSUER: &str = "https://accounts.danteb.com";
+const ISSUER: &str = "https://games.danteb.com";
 
 struct Signed {
     id: Uuid,
@@ -87,7 +87,7 @@ async fn start_configured(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -
     client.poll_health().await;
     server
         .state
-        .set_accounts(Accounts::new(client, "https://accounts.danteb.com/"))
+        .set_accounts(Accounts::new(client, "https://games.danteb.com/"))
         .await
         .unwrap();
     // Let the event stream subscribe before a test publishes anything.
@@ -163,10 +163,7 @@ async fn casual_rooms_seat_players_without_an_account() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
     let (_, meta) = server.get("/api/meta").await;
-    assert_eq!(
-        meta["accounts"]["public_url"],
-        "https://accounts.danteb.com"
-    );
+    assert_eq!(meta["accounts"]["public_url"], "https://games.danteb.com");
     let (status, ann) = server
         .post("/api/rooms", &json!({ "name": "  An\u{7}n \n Lee " }))
         .await;

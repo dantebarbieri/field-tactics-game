@@ -42,6 +42,8 @@
 	let problem = $state<string | null>(null);
 	// The server wants a signed-in player of this game before it shows the replay.
 	let needsSignIn = $state<string | null>(null);
+	/** The account that was known when that replay was refused. */
+	let refusedFor: string | undefined;
 	// A replay this build cannot play, kept as JSON for download.
 	let unsupported = $state<string | null>(null);
 	let busy = $state(false);
@@ -218,6 +220,7 @@
 			const response = await fetch(replayUrl(ref), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
 			if (response.status === 404) {
 				if (signIn && !token) {
+					refusedFor = accountStore.account?.id;
 					needsSignIn = ref;
 					return;
 				}
@@ -293,7 +296,8 @@
 
 	// Signing in from the header retries a replay that needed it.
 	$effect(() => {
-		if (needsSignIn && accountStore.account && !busy) void fetchReplay(needsSignIn);
+		const id = accountStore.account?.id;
+		if (needsSignIn && id && id !== refusedFor && !busy) void fetchReplay(needsSignIn);
 	});
 
 	function go(to: number) {

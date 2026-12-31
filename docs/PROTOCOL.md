@@ -148,7 +148,7 @@ export interface Meta {
 		room_unclaimed_secs: number; // nobody ever connected this long = room closed
 	};
 	/** Present only when the server signs players in (see Shared accounts below). */
-	accounts?: { public_url: string }; // e.g. "https://games.danteb.com"
+	accounts?: { public_url: string }; // e.g. "https://games.danteb.com"; browsers use their own address
 }
 ```
 

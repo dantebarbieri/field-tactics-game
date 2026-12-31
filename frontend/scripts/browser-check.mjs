@@ -60,31 +60,46 @@ const freePort = () =>
 	});
 
 /** What docker/nginx.conf does for files: the file, 404 for a missing build asset, else the app shell. */
-function serveFile(path, response, csp) {
+function serveFile(path, response) {
 	const file = join(build, normalize(decodeURIComponent(path)));
 	const found = file.startsWith(build) && existsSync(file) && statSync(file).isFile();
 	if (!found && path.startsWith('/_app/')) return response.writeHead(404).end();
 	const served = found ? file : join(build, 'index.html');
-	response.writeHead(200, { 'content-type': TYPES[extname(served)] ?? 'application/octet-stream', 'content-security-policy': csp });
+	response.writeHead(200, { 'content-type': TYPES[extname(served)] ?? 'application/octet-stream', 'content-security-policy': policy });
 	response.end(readFileSync(served));
 }
 
-// The accounts page the vendored client talks to, in a frame. The client that calls
-// /accounts/v1/session/... directly needs those answers here instead.
-const FRAME = `<!doctype html><script>
-	addEventListener('message', async ({ data, source, origin }) => {
-		const answer = await (await fetch('/frame/session')).json();
-		source.postMessage({ protocol: data.protocol, id: data.id, ...answer }, origin);
-	});
-</script>`;
+/** The accounts service beside the game: who is signed in, and what it was asked. */
+function fakeAccounts() {
+	const accounts = { account: null, down: false, refuseGame: false, sessions: [] };
+	accounts.handle = async (path, request, response) => {
+		const json = (body, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+		if (accounts.down) return response.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>');
+		if (path === '/login') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Sign in</title>');
+		const action = /^\/v1\/session\/(ensure|guest|logout)$/.exec(path)?.[1];
+		if (action && request.method === 'POST') {
+			let body = '';
+			for await (const chunk of request) body += chunk;
+			const { game, scope } = JSON.parse(body);
+			accounts.sessions.push({ action, game, scope });
+			if (action === 'guest') accounts.account ??= { id: randomUUID(), name: 'Guest-7Q2K', kind: 'guest', flag: null };
+			if (action === 'logout') accounts.account = null;
+			if (!accounts.account) return json({ account: null });
+			if (accounts.refuseGame && scope === 'game') return json({ error: 'unavailable' }, 503);
+			return json({ access_token: `${scope}-jwt`, expires_at: Math.floor(Date.now() / 1000) + 600, account: accounts.account });
+		}
+		if (request.headers.authorization !== 'Bearer accounts-jwt') return json({ error: 'unauthorized' }, 401);
+		if (path === '/v1/me/games') return json([]);
+		if (path === '/v1/matchmaking/state') return json({ status: 'idle' });
+		if (path === '/v1/events') return response.writeHead(200, { 'content-type': 'text/event-stream' }).write(': hello\n\n');
+		json({ error: 'not_found' }, 404);
+	};
+	return accounts;
+}
 
-/**
- * The shared host. With `accounts`, the game is told that players may sign in, and
- * `accounts.answer` is what the accounts service says about the visitor.
- */
+/** The shared host. With `accounts`, the game is told that players may sign in. */
 async function startHost(api, accounts = null) {
 	const host = { down: false, requests: [] };
-	const csp = accounts ? policy.replace("frame-src 'none'", "frame-src 'self'") : policy;
 	const page = (title) => `<!doctype html><title>${title}</title><h1>${title}</h1>`;
 	const forward = (target, path, request, response) => {
 		const { hostname, port } = new URL(target);
@@ -99,23 +114,22 @@ async function startHost(api, accounts = null) {
 		const { pathname, search } = new URL(request.url, 'http://host.invalid');
 		host.requests.push(pathname);
 		const html = (body) => response.writeHead(200, { 'content-type': 'text/html' }).end(body);
-		const json = (body) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 		if (pathname === '/') return html(page('Portal'));
 		if (pathname === '/skyjo/') return html(page('Skyjo'));
 		if (pathname === BASE) return response.writeHead(302, { location: `${BASE}/` }).end();
-		if (accounts && pathname === '/frame') return html(FRAME);
-		if (accounts && pathname === '/frame/session') return json(accounts.answer);
-		if (accounts && pathname.startsWith('/v1/')) return json([]);
+		if (accounts && pathname.startsWith('/accounts/')) return accounts.handle(pathname.slice('/accounts'.length), request, response);
 		if (!pathname.startsWith(`${BASE}/`)) return response.writeHead(404).end();
 		if (host.down) return request.socket.destroy();
 		const path = pathname.slice(BASE.length);
 		if (accounts && path === '/api/meta') {
 			const meta = await (await fetch(`${api}/api/meta`)).json();
-			return json({ ...meta, accounts: { public_url: `http://${request.headers.host}` } });
+			// The page must find accounts by its own address, not by this one.
+			const named = { ...meta, accounts: { public_url: 'https://accounts.invalid' } };
+			return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(named));
 		}
 		if (path.startsWith('/api/')) return forward(api, path + search, request, response);
 		if (options.frontend) return forward(options.frontend, path + search, request, response);
-		serveFile(path, response, csp);
+		serveFile(path, response);
 	});
 	server.on('upgrade', (request, socket, head) => {
 		host.requests.push(request.url.split('?')[0]);
@@ -358,33 +372,72 @@ async function checkPrivateReplay(browser, host) {
 	}
 }
 
-/** A server with accounts, and a visitor who has not signed in. */
-async function checkSignedOut(browser, host, accounts) {
-	const { site } = host;
+/** A server with accounts: signed out, signed in, a guest, an ended session, and accounts out of reach. */
+async function checkAccounts(browser, host, accounts) {
+	const { origin, site } = host;
 	const context = await browser.newContext();
 	const page = await context.newPage();
-	const sent = [];
-	page.on('request', (request) => request.method() === 'POST' && sent.push(request.headers().authorization ?? null));
-
-	accounts.answer = { type: 'error', code: 'signed_out' };
-	await page.goto(`${site}/online`);
+	const errors = [];
+	page.on('pageerror', (error) => errors.push(String(error)));
+	page.on('console', (message) => /Content.Security.Policy/i.test(message.text()) && errors.push(message.text()));
+	/** The `Authorization` of each request for a seat. */
+	const seats = [];
+	page.on('request', (request) => {
+		if (request.method() === 'POST' && request.url().startsWith(`${site}/api/`)) seats.push(request.headers().authorization ?? null);
+	});
+	const guests = () => accounts.sessions.filter(({ action }) => action === 'guest').length;
+	const bar = page.locator('accounts-header');
 	const signIn = page.getByRole('main').getByRole('link', { name: 'Sign in' });
-	await signIn.waitFor();
-	check(await nameBox(page).isVisible(), 'signed out: the lobby asks for a name and offers to sign in');
+	const kept = () => page.evaluate(() => localStorage.getItem('stratego.online.room'));
+	const lobby = async () => {
+		await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
+		await page.goto(`${site}/online`);
+	};
+	/** Creates a room and gives its code and the sign-in that was sent. */
+	const createRoom = async () => {
+		seats.length = 0;
+		await button(page, 'Create room').click();
+		return { code: (await inviteLink(page).inputValue()).slice(-5), sent: seats.join() };
+	};
+	/** What the sign-in page does when it is done, in another tab. */
+	const signInElsewhere = async (account) => {
+		accounts.account = account;
+		const tab = await context.newPage();
+		await tab.goto(`${origin}/accounts/login`);
+		await tab.evaluate(() => new BroadcastChannel('accounts-session-invalidated').postMessage({ type: 'clear' }));
+		await tab.waitForTimeout(200);
+		await tab.close();
+	};
+
+	for (const path of ['/', '/play', '/rules', '/replay', '/online']) {
+		await page.goto(site + path);
+		await bar.getByText('Not signed in').waitFor();
+	}
+	check(accounts.account === null && guests() === 0, 'signed out: opening the game makes no guest');
+	const asked = accounts.sessions.every(({ action, game, scope }) => action === 'ensure' && game === 'stratego' && scope === 'accounts');
+	check(asked, 'signed out: it only asks who is signed in', JSON.stringify(accounts.sessions));
+	const target = new URL(await signIn.getAttribute('href'));
+	check(
+		target.href.startsWith(`${origin}/accounts/login?`) && target.searchParams.get('return_to') === '/stratego/online',
+		'signed out: the lobby\'s "Sign in" comes back to the lobby',
+		target.href
+	);
 	await nameBox(page).fill('Ann');
-	await button(page, 'Create room').click();
-	const code = (await inviteLink(page).inputValue()).slice(-5);
-	check(sent.length === 1 && sent[0] === null, 'signed out: a room is created by name, without a token', sent.join());
+	const { code, sent } = await createRoom();
+	check(seats.length === 1 && sent === '', 'signed out: a room is created by name, without a token', sent);
 	const friend = await (await browser.newContext()).newPage();
 	await friend.goto(`${site}/online?code=${code}`);
 	await nameBox(friend).fill('Bo');
 	await button(friend, 'Join room').click();
 	await button(friend, 'Ready').waitFor();
 	check(true, 'signed out: a friend joins by name');
+	const invited = await (await browser.newContext()).newPage();
+	await invited.goto(`${site}/party/${randomUUID()}#name=Cy`);
+	await button(invited, 'Ready').waitFor();
+	check(guests() === 0, 'signed out: a party link seats a player without making a guest');
 
 	const seat = JSON.stringify({ code, token: '', role: 'south', name: 'Ann', account: true });
 	await page.evaluate((value) => localStorage.setItem('stratego.online.room', value), seat);
-	const kept = () => page.evaluate(() => localStorage.getItem('stratego.online.room'));
 	await page.goto(`${site}/online`);
 	await page.getByRole('alert').getByText(/Sign in to get back to your seat/).waitFor();
 	check((await signIn.count()) === 1 && (await kept()) === seat, "signed out: an account's seat asks for a sign-in and is kept");
@@ -394,23 +447,71 @@ async function checkSignedOut(browser, host, accounts) {
 
 	await button(page, 'Rejoin').click();
 	await page.getByRole('alert').getByText(/Sign in to get back to your seat/).waitFor();
-	const account = { id: randomUUID(), name: 'Annie', kind: 'full', flag: null };
-	accounts.answer = { type: 'token', result: { access_token: 'jwt', expires_at: Math.floor(Date.now() / 1000) + 600, account } };
 	const hello = page.waitForEvent('websocket').then((socket) => socket.waitForEvent('framesent'));
-	// The accounts page tells the client that someone signed in.
-	const frame = page.frames().find((entry) => new URL(entry.url()).pathname === '/frame');
-	await frame.evaluate(() => parent.postMessage({ protocol: 'danteb.accounts.v1', type: 'session_changed' }, origin));
+	const annie = { id: randomUUID(), name: 'Annie', kind: 'full', flag: null };
+	await signInElsewhere(annie);
 	const { payload } = await hello;
-	check(payload === JSON.stringify({ type: 'Hello', token: 'jwt' }), 'signing in: the page goes back to its seat by itself', String(payload));
+	check(payload === JSON.stringify({ type: 'Hello', token: 'game-jwt' }), 'signing in: the page goes back to its seat by itself', String(payload));
 	check((await kept()) === seat, 'signing in: the seat is still kept');
 
-	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
-	await page.goto(`${site}/online`);
+	await lobby();
+	await bar.getByText('Saved account').waitFor();
 	await nameBox(page).waitFor({ state: 'detached' });
-	sent.length = 0;
-	await button(page, 'Create room').click();
-	await inviteLink(page).waitFor();
-	check(sent[0] === 'Bearer jwt', 'signed in: the room is created with the account', sent.join());
+	check((await createRoom()).sent === 'Bearer game-jwt', 'signed in: the room is created with the account', seats.join());
+
+	accounts.refuseGame = true;
+	const replay = `${BASE}/api/replays/${'ab'.repeat(16)}`;
+	await page.goto(`${site}/replay/${'ab'.repeat(16)}`);
+	await page.waitForTimeout(2000);
+	const tries = host.requests.filter((path) => path === replay).length;
+	check(tries <= 2, 'no game token: a private replay is not asked for over and over', `${tries} requests`);
+	accounts.refuseGame = false;
+
+	await lobby();
+	await bar.getByText('Saved account').waitFor();
+	await nameBox(page).waitFor({ state: 'detached' });
+	accounts.down = true;
+	await page.evaluate(() => dispatchEvent(new Event('focus')));
+	await bar.getByText(/Accounts is unavailable/).waitFor();
+	check((await bar.getByText('Annie').isVisible()) && (await nameBox(page).count()) === 0, 'accounts out of reach: a signed-in player stays that player');
+	await page.reload();
+	await bar.getByText(/Accounts is unavailable/).waitFor();
+	await nameBox(page).fill('Ann');
+	check((await createRoom()).sent === '', 'accounts out of reach: a new page plays by name', seats.join());
+	accounts.down = false;
+	await bar.getByRole('button', { name: 'Try again' }).click();
+	await bar.getByText('Annie').waitFor();
+	check(true, 'accounts back: "Try again" finds the account');
+
+	await lobby();
+	await bar.getByText('Saved account').waitFor();
+	await nameBox(page).waitFor({ state: 'detached' });
+	accounts.account = null;
+	await page.evaluate(() => dispatchEvent(new Event('focus')));
+	await bar.getByText('Not signed in').waitFor();
+	await nameBox(page).waitFor();
+	check(guests() === 0, 'session ended: the lobby asks for a name, and no guest is made');
+
+	await bar.getByRole('button', { name: 'Continue as guest' }).click();
+	await bar.getByText('Guest account').waitFor();
+	await nameBox(page).fill('Ann');
+	check(guests() === 1 && (await createRoom()).sent === 'Bearer game-jwt', 'guest: made only by the button, and seated with the account', seats.join());
+	await lobby();
+	await bar.getByRole('button', { name: 'Sign out' }).click();
+	await bar.getByText('Not signed in').waitFor();
+	await page.reload();
+	await bar.getByText('Not signed in').waitFor();
+	check(guests() === 1, 'signing out: leaves the visitor signed out');
+
+	const stored = await page.evaluate(async () => {
+		const urls = [];
+		for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) urls.push(request.url);
+		return urls.filter((url) => new URL(url).pathname.startsWith('/accounts'));
+	});
+	check(stored.length === 0, 'the worker stores nothing from accounts', stored.join());
+	const stray = host.requests.filter((path) => !inside(path) && !path.startsWith('/accounts/v1/') && !['/accounts/login', '/favicon.ico'].includes(path));
+	check(stray.length === 0, 'accounts are only asked under /accounts/v1', [...new Set(stray)].join());
+	check(errors.length === 0, 'accounts: no page or policy errors', errors.join(' | '));
 }
 
 const state = mkdtempSync(join(tmpdir(), 'stratego-check-'));
@@ -428,9 +529,9 @@ try {
 	hosts.push(await startHost(api));
 	await checkSite(browser, hosts[0]);
 	await checkPrivateReplay(browser, hosts[0]);
-	const accounts = { answer: null };
+	const accounts = fakeAccounts();
 	hosts.push(await startHost(api, accounts));
-	await checkSignedOut(browser, hosts[1], accounts);
+	await checkAccounts(browser, hosts[1], accounts);
 } catch (error) {
 	check(false, 'the check ran to the end', String(error));
 } finally {

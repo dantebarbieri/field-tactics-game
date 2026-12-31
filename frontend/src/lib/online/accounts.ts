@@ -1,7 +1,7 @@
 // Sign-in through the shared accounts service, used only when the server's meta names one.
 // Without it, online play stays anonymous exactly as before.
 
-import { AccountsClient } from '@danteb/accounts-client';
+import { AccountsClient, AccountsError } from '@danteb/accounts-client';
 import type { ServerMeta } from './protocol';
 
 let shared: AccountsClient | null = null;
@@ -22,7 +22,7 @@ export function startAccounts(meta: ServerMeta | null): { client: AccountsClient
 
 /** Nobody is signed in: the accounts service answered, and there is no account to act for. */
 export function isSignedOut(error: unknown): boolean {
-	return (error as { code?: unknown } | null)?.code === 'signed_out';
+	return error instanceof AccountsError && error.code === 'signed_out';
 }
 
 /**
@@ -40,26 +40,14 @@ export async function seatToken(client: Pick<AccountsClient, 'getState' | 'getTo
 	}
 }
 
-/** The page's accounts client for this server, or null when the server does not sign players in. */
+/**
+ * The page's accounts client, or null when the server does not sign players in. Accounts share
+ * this page's address, so the one the server names is not needed.
+ */
 export function accountsFor(
 	meta: ServerMeta | null,
-	make: (origin: string) => AccountsClient = (origin) => new AccountsClient({ origin })
+	make: () => AccountsClient = () => new AccountsClient({ game: 'stratego' })
 ): AccountsClient | null {
-	const url = meta?.accounts?.public_url;
-	if (!url) return null;
-	let origin: string;
-	try {
-		origin = new URL(url).origin;
-	} catch {
-		return null;
-	}
-	if (shared?.origin === origin) return shared;
-	shared?.destroy();
-	try {
-		shared = make(origin);
-	} catch {
-		// Not HTTPS (and not localhost): the client refuses it, and play stays anonymous.
-		shared = null;
-	}
-	return shared;
+	if (!meta?.accounts) return null;
+	return (shared ??= make());
 }

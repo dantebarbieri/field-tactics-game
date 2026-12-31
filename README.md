@@ -55,8 +55,9 @@ with `resolve` from `$app/paths` and requests with `API` from `#lib/paths.ts`;
 
 `pnpm check:browser` plays through the production build in a real browser,
 behind a proxy that removes `/stratego` as the public one does: local, online,
-party and offline games, replays, the service worker, and playing while signed
-out. CI does not run it. It needs `pnpm build`,
+party and offline games, replays, the service worker, and every accounts state
+(signed out, saved, guest, ended, out of reach) against a stand-in for
+`/accounts/v1`. CI does not run it. It needs `pnpm build`,
 `cargo build -p field-tactics-server` and, once,
 `pnpm exec playwright install chromium`.
 
@@ -69,7 +70,7 @@ npm, so they are vendored as tarballs in `frontend/vendor/` and referenced with
 `file:` specifiers (plus a `pnpm-workspace.yaml` override so the Svelte
 package's own dependency on the client resolves to the vendored tarball). CI
 and the Docker build install them offline from those files. To upgrade, change
-`REV` in `frontend/scripts/vendor-accounts.mjs` (keep it equal to the Cargo
-`rev`), run `pnpm vendor:accounts` from `frontend/` (it clones that commit,
-builds it and runs `pnpm pack`), then `pnpm install` and commit the tarballs
-with the lockfile.
+`rev` in `Cargo.toml` and run `pnpm vendor:accounts` from `frontend/` (it
+clones that commit, builds it and runs `pnpm pack`). If a package's version
+changed, update its file name in `package.json` and `pnpm-workspace.yaml`. Then
+run `pnpm install` and commit the tarballs with both lockfiles.

@@ -92,7 +92,7 @@ export interface ServerMeta {
 	variants?: Variant[];
 	timer_options: number[];
 	limits: ServerLimits;
-	/** Present when this server signs players in: where the shared accounts live. */
+	/** Present when this server signs players in. */
 	accounts?: { public_url: string };
 }
 

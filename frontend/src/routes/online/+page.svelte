@@ -108,9 +108,8 @@
 		try {
 			return await seatToken(accounts);
 		} catch (error) {
-			const code = isSignedOut(error) ? 'signed_out' : 'sign_in_required';
 			// The name on screen was the account's; the player picks one before playing without it.
-			if (code === 'signed_out') accountStore.account = null;
+			const code = isSignedOut(error) ? 'signed_out' : 'sign_in_required';
 			throw new ApiError(code, REASONS[code], 401);
 		}
 	}
