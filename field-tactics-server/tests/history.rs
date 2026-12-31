@@ -195,8 +195,35 @@ async fn an_anonymous_party_seat_is_reported_as_anonymous() {
     second.until("welcome").await;
     start_game(&mut first, &mut second).await;
     let local_ref = server.state.room_local_ref(code).unwrap();
+    let watcher = server.spectate(code, "Sis").await;
+    let mut watching = server.connect(&watcher).await;
+    watching.until("welcome").await;
     second.send(json!({ "type": "resign" })).await;
-    first.until("game_over").await;
+
+    // Only Ann may open the server's replay, so only she is told its id.
+    assert_eq!(
+        first.until("game_over").await["local_ref"],
+        local_ref.as_str()
+    );
+    for client in [&mut second, &mut watching] {
+        let over = client.until("game_over").await;
+        assert!(over["record"].is_object());
+        assert!(over.get("local_ref").is_none());
+    }
+    let token = mom["token"].as_str().unwrap();
+    let mut second = server.connect_raw(code, token).await;
+    let welcome = second.until("welcome").await;
+    assert!(welcome["record"].is_object());
+    assert!(welcome.get("local_ref").is_none());
+    let mut first = server.connect_signed_in(code, &ann.token).await;
+    assert_eq!(
+        first.until("welcome").await["local_ref"],
+        local_ref.as_str()
+    );
+    let path = format!("/api/replays/{local_ref}");
+    assert_eq!(server.get(&path).await.0, 404);
+    assert_eq!(server.get_as(&path, token).await.0, 404);
+    assert_eq!(server.get_as(&path, &ann.token).await.0, 200);
 
     let report = history_of(&fake, &local_ref).await;
     assert!(!report.rated);

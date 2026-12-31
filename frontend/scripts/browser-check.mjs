@@ -312,6 +312,52 @@ async function checkSite(browser, host) {
 	check(stray.length === 0, 'nothing was requested outside the game', [...new Set(stray)].join());
 }
 
+/**
+ * An anonymous player whose opponent had an account: the server keeps the replay to itself and so
+ * does not send its id, which is all that is imitated here.
+ */
+async function checkPrivateReplay(browser, host) {
+	const { site } = host;
+	for (const storage of [true, false]) {
+		const pages = [];
+		for (const name of ['Ann', 'Bo']) {
+			const page = await (await browser.newContext()).newPage();
+			await page.routeWebSocket(/\/ws\?token=/, (socket) => {
+				const server = socket.connectToServer();
+				server.onMessage((message) => socket.send(JSON.stringify({ ...JSON.parse(message), local_ref: undefined })));
+			});
+			if (!storage) {
+				await page.addInitScript(() => {
+					const { setItem } = Storage.prototype;
+					Storage.prototype.setItem = function (key, value) {
+						if (key === 'stratego.replay.last') throw new DOMException('full', 'QuotaExceededError');
+						setItem.call(this, key, value);
+					};
+				});
+			}
+			await page.goto(pages.length ? await inviteLink(pages[0]).inputValue() : `${site}/online`);
+			await nameBox(page).fill(name);
+			await button(page, pages.length ? 'Join room' : 'Create room').click();
+			await button(page, 'Ready').waitFor();
+			pages.push(page);
+		}
+		const [ann, bo] = pages;
+		for (const page of pages) await button(page, 'Ready').click();
+		for (const page of pages) await button(page, 'Resign').first().waitFor();
+		await resign(ann);
+		await button(bo, 'Review the board').waitFor();
+		const step = button(bo, 'Step through the game');
+		if (storage) {
+			await step.click();
+			await bo.waitForURL(`${site}/replay?from=device`);
+			await button(bo, 'Hints').waitFor();
+			check(true, "private replay: the device's copy opens");
+		} else {
+			check((await step.count()) === 0, 'private replay: not offered without a copy');
+		}
+	}
+}
+
 /** A server with accounts, and a visitor who has not signed in. */
 async function checkSignedOut(browser, host, accounts) {
 	const { site } = host;
@@ -346,9 +392,19 @@ async function checkSignedOut(browser, host, accounts) {
 	await page.getByText('It is kept for your account.').waitFor();
 	check((await kept()) === seat, 'signed out: the seat is still kept in the lobby');
 
-	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
+	await button(page, 'Rejoin').click();
+	await page.getByRole('alert').getByText(/Sign in to get back to your seat/).waitFor();
 	const account = { id: randomUUID(), name: 'Annie', kind: 'full', flag: null };
 	accounts.answer = { type: 'token', result: { access_token: 'jwt', expires_at: Math.floor(Date.now() / 1000) + 600, account } };
+	const hello = page.waitForEvent('websocket').then((socket) => socket.waitForEvent('framesent'));
+	// The accounts page tells the client that someone signed in.
+	const frame = page.frames().find((entry) => new URL(entry.url()).pathname === '/frame');
+	await frame.evaluate(() => parent.postMessage({ protocol: 'danteb.accounts.v1', type: 'session_changed' }, origin));
+	const { payload } = await hello;
+	check(payload === JSON.stringify({ type: 'Hello', token: 'jwt' }), 'signing in: the page goes back to its seat by itself', String(payload));
+	check((await kept()) === seat, 'signing in: the seat is still kept');
+
+	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
 	await page.goto(`${site}/online`);
 	await nameBox(page).waitFor({ state: 'detached' });
 	sent.length = 0;
@@ -371,6 +427,7 @@ try {
 	browser = await playwright[options.browser].launch();
 	hosts.push(await startHost(api));
 	await checkSite(browser, hosts[0]);
+	await checkPrivateReplay(browser, hosts[0]);
 	const accounts = { answer: null };
 	hosts.push(await startHost(api, accounts));
 	await checkSignedOut(browser, hosts[1], accounts);

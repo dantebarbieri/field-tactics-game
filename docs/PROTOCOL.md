@@ -331,7 +331,8 @@ finished game; `404 replay_not_found` for a game still in progress, an abandoned
 or unknown one, and on a server without storage, so a replay never shows a game
 being played. When any human seat held an account (full or guest), the request
 needs `Authorization: Bearer <game token>` of one of those accounts; anyone else
-gets the same `404`. Games with only anonymous seats stay readable by id. The
+gets the same `404`, and is not sent the `local_ref`: a client then replays the
+`record` it was given. Games with only anonymous seats stay readable by id. The
 page `/stratego/replay/{local_ref}` (and the older `/replay?ref=`) shows it; accounts
 history links there.
 
@@ -439,7 +440,7 @@ export type ServerMessage =
 			history: MoveReport[];
 			/** Only when the game is already over: the replayable record. */
 			record?: GameRecord; // has `variant`
-			/** Only when the game is over and the server keeps replays: `GET /api/replays/{local_ref}`. */
+			/** Only when the game is over and the server would show you its replay: `GET /api/replays/{local_ref}`. */
 			local_ref?: string;
 	  }
 	/** Room facts changed: seats, names, presence, spectator count, votes, phase. */
@@ -460,7 +461,7 @@ export type ServerMessage =
 			view: PlayerView;
 			record: GameRecord;
 			result: GameResult;
-			/** When the server keeps replays: `GET /api/replays/{local_ref}`. */
+			/** When the server would show you its replay: `GET /api/replays/{local_ref}`. */
 			local_ref?: string;
 	  }
 	| { type: 'error'; code: string; message: string }

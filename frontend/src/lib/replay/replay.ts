@@ -165,6 +165,15 @@ export const replayUrl = (localRef: string): string => `${API}/replays/${encodeU
 export const replayPageHref = (localRef: string): string =>
 	resolve('/replay/[ref]', { ref: encodeURIComponent(localRef) });
 
+/**
+ * Where a finished game can be stepped through: the server's replay when this player may open it
+ * (`localRef`), else the copy `kept` on this device, else nowhere.
+ */
+export function replayTarget(localRef: string | null, kept: boolean): string | null {
+	if (localRef) return replayPageHref(localRef);
+	return kept ? resolve('/replay?from=device') : null;
+}
+
 /** A bundle's stored view of one step, for replays this engine cannot rebuild. */
 export function storedView(loaded: Loaded, step: number): PlayerView | null {
 	const view = loaded.bundle?.steps[step]?.view_after;

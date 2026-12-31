@@ -2152,6 +2152,10 @@ impl Room {
     }
 
     fn send_welcome(&mut self, who: Who, now: Instant) {
+        let local_ref = self
+            .local_ref()
+            .filter(|_| self.replay_readers()(who))
+            .map(str::to_string);
         let summary = self.summary(now);
         let view = view_for(&self.game, who);
         let record = record_if_over(&self.game);
@@ -2166,13 +2170,31 @@ impl Room {
             view: &view,
             history: &history,
             deadline: self.deadline(now),
-            local_ref: record.as_ref().and(self.local_ref()),
+            local_ref: record.as_ref().and(local_ref.as_deref()),
             record: record.as_ref(),
         }
         .to_json()
         .into();
         if let Some(member) = self.member_mut(who) {
             deliver(member, &frame, now);
+        }
+    }
+
+    /// Who the server will show this game's replay to, by the rule of
+    /// `AppState::replay`: once a human seat holds an account, only the seats
+    /// that do. Nobody else is given its id, which would lead them nowhere.
+    fn replay_readers(&self) -> impl Fn(Who) -> bool + use<> {
+        let holds = |p: Player| {
+            self.seats[p]
+                .as_ref()
+                .is_some_and(|m| m.account.is_some() && m.bot.is_none())
+        };
+        let (south, north) = (holds(Player::South), holds(Player::North));
+        move |who| match who {
+            _ if !south && !north => true,
+            Who::Seat(Player::South) => south,
+            Who::Seat(Player::North) => north,
+            Who::Spectator(_) => false,
         }
     }
 
@@ -2188,6 +2210,7 @@ impl Room {
         };
         let result = self.game.result();
         let local_ref = self.persist.as_ref().map(|p| p.local_ref.clone());
+        let may_read = self.replay_readers();
         let game = &self.game;
         for (who, member) in members(&mut self.seats, &mut self.spectators) {
             if member.conn.is_none() {
@@ -2209,7 +2232,7 @@ impl Room {
                     view: &view,
                     record,
                     result,
-                    local_ref: local_ref.as_deref(),
+                    local_ref: local_ref.as_deref().filter(|_| may_read(who)),
                 }
                 .to_json()
                 .into();

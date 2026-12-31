@@ -15,6 +15,7 @@ import {
 	ReplayError,
 	ReplayUnsupported,
 	replayPageHref,
+	replayTarget,
 	RULES_REV,
 	stashReplay,
 	stepCount,
@@ -114,6 +115,19 @@ describe('loading a replay', () => {
 		const record = finished();
 		expect(stashReplay(storage, record, { south: 'Ann', north: 'Bo' })).toBe(true);
 		expect(loadStashed(storage)).toMatchObject({ record, names: { south: 'Ann', north: 'Bo' } });
+	});
+
+	it('opens the server replay when it may, else the copy on this device, else nothing', () => {
+		const ref = 'ab'.repeat(16);
+		expect(replayTarget(ref, true)).toBe(`/stratego/replay/${ref}`);
+		expect(replayTarget(ref, false)).toBe(`/stratego/replay/${ref}`);
+		expect(replayTarget(null, true)).toBe('/stratego/replay?from=device');
+		const full = {
+			setItem: () => {
+				throw new Error('quota');
+			}
+		};
+		expect(replayTarget(null, stashReplay(full, finished(), { south: 'Ann', north: 'Bo' }))).toBeNull();
 	});
 
 	it('carries private stamps only when asked, and still loads replays without them', () => {
