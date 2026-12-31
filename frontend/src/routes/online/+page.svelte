@@ -63,6 +63,8 @@
 	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
 	/** A party lobby that closed while the page was hidden; dealt with once someone is looking. */
 	let lost: (() => void) | null = null;
+	/** The page was opened at a room's address and has not entered a room yet. */
+	let arriving = invited !== null;
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const maxName = $derived(meta?.limits.max_name_chars ?? 24);
@@ -133,10 +135,15 @@
 		} catch {
 			// signed out meanwhile, or not reachable: nothing to offer
 		}
-		if (accountStore.account?.id === id) mine = rooms;
+		if (accountStore.account?.id !== id) return;
+		mine = rooms;
+		const here = arriving && !busy && !session && rooms.find((entry) => entry.room.code === invited);
+		// Only one room is saved, and a seat without an account cannot be found again without it.
+		if (here && (!saved || saved.account)) rejoinMine(here);
 	}
 
 	function openSession(entry: SavedRoom) {
+		arriving = false;
 		session?.dispose();
 		session = new OnlineSession({
 			code: entry.code,

@@ -3,8 +3,9 @@
 
 mod common;
 
+use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Client, Rng, TestServer, fast_config, play_against_bot, start_game};
@@ -302,6 +303,67 @@ async fn an_account_seat_is_only_resumed_by_its_account() {
     assert_eq!((status, &again["seat"]), (200, &made["seat"]));
     let mut mine = server.connect_signed_in(code, &ann.token).await;
     assert_eq!(mine.until("welcome").await["role"], made["seat"]);
+}
+
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct LogWriter;
+
+impl Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Tokens reach the server in addresses, headers and frames. None is logged,
+/// not even at the most detailed level.
+#[tokio::test]
+async fn tokens_are_never_logged() {
+    tracing_subscriber::fmt()
+        .with_env_filter("field_tactics_server=trace,tower_http=trace")
+        .with_writer(|| LogWriter)
+        .init();
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let ann = sign_in(&fake, "Ann");
+    let (_, made) = server.post_as("/api/rooms", &json!({}), &ann.token).await;
+    let code = text(&made, "code");
+    let bo = server.join(code, "Bo").await;
+    let sis = server.spectate(code, "Sis").await;
+    let wrong = "leak-wrong-token";
+
+    for token in [&bo.token, &sis.token] {
+        let mut socket = server.connect_raw(code, token).await;
+        socket.until("welcome").await;
+        socket.leave().await;
+    }
+    server
+        .connect_signed_in(code, &ann.token)
+        .await
+        .until("welcome")
+        .await;
+    for room in [code, "ZZZZZ"] {
+        server.connect_raw(room, wrong).await.expect_close().await;
+        let mut socket = server.connect_signed_in(room, wrong).await;
+        socket.expect_close().await;
+    }
+    for path in ["/api/rooms", "/api/me/rooms", "/api/nowhere"] {
+        let path = format!("{path}?token={wrong}");
+        server.get_as(&path, wrong).await;
+        server.post_as(&path, &json!({}), wrong).await;
+    }
+
+    let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+    for line in ["room created", "socket attached", "socket sign-in failed"] {
+        assert!(log.contains(line), "{line}");
+    }
+    for token in [&ann.token, &bo.token, &sis.token, wrong] {
+        assert!(!log.contains(token));
+    }
 }
 
 /// Creates a room as `a`, joins as `b`, and connects both by Hello.

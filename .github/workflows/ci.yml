@@ -116,5 +116,7 @@ jobs:
       - name: Smoke test the frontend
         if: matrix.image == 'frontend'
         run: |
-          docker run -d --name frontend -p 8090:80 field-tactics-frontend:ci
-          bash scripts/smoke-frontend.sh http://127.0.0.1:8090
+          # A network of its own has a DNS server, which says at once that there is no backend.
+          docker network create smoke
+          docker run -d --name frontend --network smoke -p 8090:80 field-tactics-frontend:ci
+          bash scripts/smoke-frontend.sh http://127.0.0.1:8090 docker logs frontend

@@ -71,7 +71,7 @@ function serveFile(path, response) {
 
 /** The accounts service beside the game: who is signed in, and what it was asked. */
 function fakeAccounts() {
-	const accounts = { account: null, down: false, refuseGame: false, sessions: [] };
+	const accounts = { account: null, down: false, refuseGame: false, room: null, sessions: [] };
 	accounts.handle = async (path, request, response) => {
 		const json = (body, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 		if (accounts.down) return response.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>');
@@ -126,6 +126,11 @@ async function startHost(api, accounts = null) {
 			// The page must find accounts by its own address, not by this one.
 			const named = { ...meta, accounts: { public_url: 'https://accounts.invalid' } };
 			return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(named));
+		}
+		if (accounts && path === '/api/me/rooms') {
+			const signedIn = request.headers.authorization === 'Bearer game-jwt' && accounts.room;
+			const rooms = signedIn ? [{ seat: 'south', room: await (await fetch(`${api}/api/rooms/${accounts.room}`)).json() }] : [];
+			return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ rooms }));
 		}
 		if (path.startsWith('/api/')) return forward(api, path + search, request, response);
 		if (options.frontend) return forward(options.frontend, path + search, request, response);
@@ -458,6 +463,39 @@ async function checkAccounts(browser, host, accounts) {
 	await bar.getByText('Saved account').waitFor();
 	await nameBox(page).waitFor({ state: 'detached' });
 	check((await createRoom()).sent === 'Bearer game-jwt', 'signed in: the room is created with the account', seats.join());
+
+	// A turn alert, and the games list, open /rooms/{code}.
+	accounts.room = code;
+	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
+	seats.length = 0;
+	const back = page.waitForEvent('websocket').then(async (socket) => [socket.url(), (await socket.waitForEvent('framesent')).payload]);
+	await page.goto(`${site}/rooms/${code}`);
+	const [address, first] = await back;
+	check(
+		address.endsWith(`${BASE}/api/rooms/${code}/ws`) && first === JSON.stringify({ type: 'Hello', token: 'game-jwt' }) && seats.length === 0,
+		"signed in: a room's address goes back to the account's own seat",
+		`${address} ${first}`
+	);
+	await button(page, 'Cancel').click();
+	await button(page, 'Create room').waitFor();
+	await page.waitForTimeout(500);
+	check((await button(page, 'Create room').count()) === 1, 'signed in: leaving that room stays in the lobby');
+
+	accounts.account = null;
+	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
+	await page.goto(`${site}/rooms/${code}`);
+	await nameBox(page).waitFor();
+	await signInElsewhere(annie);
+	await page.waitForFunction((value) => localStorage.getItem('stratego.online.room')?.includes(value), code);
+	check(seats.length === 0, "signed out: a room's address goes back to the seat after signing in");
+
+	const other = JSON.stringify({ code: 'ZZZZZ', token: 'x', role: 'south', name: 'Ann' });
+	await page.evaluate((value) => localStorage.setItem('stratego.online.room', value), other);
+	await page.goto(`${site}/rooms/${code}`);
+	await page.getByText(code).first().waitFor();
+	await page.waitForTimeout(500);
+	check((await kept()) === other, 'signed in: a seat without an account in another room is not lost');
+	accounts.room = null;
 
 	accounts.refuseGame = true;
 	const replay = `${BASE}/api/replays/${'ab'.repeat(16)}`;

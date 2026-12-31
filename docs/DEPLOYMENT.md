@@ -193,7 +193,10 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
 - **Logs.** Both containers log to stdout/stderr: `docker logs <container>`.
   The backend writes structured `tracing` lines (room created/expired,
   socket closed, shutdown); it never logs participant tokens. The frontend
-  access log omits query strings because the WebSocket URL carries a token.
+  access log omits query strings because the WebSocket URL carries a token,
+  Referers, and what follows `/shared/`. nginx always quotes full addresses in
+  errors about a request, so those are not logged; the access log shows the
+  status sent and then the backend's (`-` when it was not asked).
   A reverse proxy in front may log full request lines; a leaked token only
   gives the holder one seat in one short-lived game.
 - **Health.** `GET /api/health` through the public hostname also works and
