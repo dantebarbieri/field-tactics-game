@@ -1,10 +1,11 @@
 // Drives the production build in a real browser, behind a proxy that serves it at /stratego/ with
 // the prefix removed, as games.danteb.com does. Beside it are a stand-in portal at / and another
-// game at /skyjo/, to show that this game leaves them alone. Needs `pnpm build`, a server
-// (`cargo build -p field-tactics-server`) and a browser (`pnpm exec playwright install chromium`).
+// game at /skyjo/, to show that this game leaves them alone. Needs `pnpm build`, the servers
+// (`cargo build -p field-tactics-server --bins --example share-server`) and a browser (`pnpm exec playwright install chromium`).
 //
 //   pnpm check:browser [--browser webkit] [--server path/to/field-tactics-server]
-//                      [--frontend http://127.0.0.1:8090]
+//                      [--share-server path/to/share-server] [--frontend http://127.0.0.1:8090]
+//                      [--shots folder] [--only sharing]
 //
 // `--frontend` tests a running frontend container's nginx instead of serving build/ from here. Its
 // /api/ is not used: that always goes to the server started here.
@@ -26,12 +27,16 @@ const { values: options } = parseArgs({
 	options: {
 		browser: { type: 'string', default: 'chromium' },
 		server: { type: 'string', default: join(root, 'target/debug/field-tactics-server') },
-		frontend: { type: 'string' }
+		'share-server': { type: 'string', default: join(root, 'target/debug/examples/share-server') },
+		frontend: { type: 'string' },
+		shots: { type: 'string' },
+		only: { type: 'string' }
 	}
 });
 for (const [path, fix] of [
 	[join(build, 'index.html'), 'pnpm build'],
-	[options.server, 'cargo build -p field-tactics-server']
+	[options.server, 'cargo build -p field-tactics-server'],
+	[options['share-server'], 'cargo build -p field-tactics-server --example share-server']
 ]) {
 	if (!existsSync(path)) {
 		console.error(`${path} is missing; run: ${fix}`);
@@ -49,7 +54,7 @@ const TYPES = {
 	'.wasm': 'application/wasm',
 	'.webmanifest': 'application/manifest+json'
 };
-const policy = /Content-Security-Policy "([^"]+)"/.exec(readFileSync(join(root, 'docker/nginx.conf'), 'utf8'))[1];
+const policy = /\$page_policy \{\s+default "([^"]+)"/.exec(readFileSync(join(root, 'docker/nginx.conf'), 'utf8'))[1];
 
 const freePort = () =>
 	new Promise((resolve) => {
@@ -71,7 +76,7 @@ function serveFile(path, response) {
 
 /** The accounts service beside the game: who is signed in, and what it was asked. */
 function fakeAccounts() {
-	const accounts = { account: null, down: false, gamesDown: false, refuseGame: false, room: null, sessions: [] };
+	const accounts = { account: null, down: false, gamesDown: false, gameToken: null, refuseGame: false, room: null, sessions: [] };
 	accounts.handle = async (path, request, response) => {
 		const json = (body, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 		if (accounts.down) return response.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>');
@@ -86,7 +91,7 @@ function fakeAccounts() {
 			if (action === 'logout') accounts.account = null;
 			if (!accounts.account) return json({ account: null });
 			if (accounts.refuseGame && scope === 'game') return json({ error: 'unavailable' }, 503);
-			return json({ access_token: `${scope}-jwt`, expires_at: Math.floor(Date.now() / 1000) + 600, account: accounts.account });
+			return json({ access_token: (scope === 'game' && accounts.gameToken) || `${scope}-jwt`, expires_at: Math.floor(Date.now() / 1000) + 600, account: accounts.account });
 		}
 		if (request.headers.authorization !== 'Bearer accounts-jwt') return json({ error: 'unauthorized' }, 401);
 		if (path === '/v1/me/games') return accounts.gamesDown ? json({ error: 'unavailable' }, 502) : json([]);
@@ -97,8 +102,8 @@ function fakeAccounts() {
 	return accounts;
 }
 
-/** The shared host. With `accounts`, the game is told that players may sign in. */
-async function startHost(api, accounts = null) {
+/** The shared host. With `accounts`, the game is told that players may sign in, unless its server says so itself (`real`). */
+async function startHost(api, accounts = null, real = false) {
 	const host = { down: false, requests: [] };
 	const page = (title) => `<!doctype html><title>${title}</title><h1>${title}</h1>`;
 	const forward = (target, path, request, response) => {
@@ -121,13 +126,13 @@ async function startHost(api, accounts = null) {
 		if (!pathname.startsWith(`${BASE}/`)) return response.writeHead(404).end();
 		if (host.down) return request.socket.destroy();
 		const path = pathname.slice(BASE.length);
-		if (accounts && path === '/api/meta') {
+		if (accounts && !real && path === '/api/meta') {
 			const meta = await (await fetch(`${api}/api/meta`)).json();
 			// The page must find accounts by its own address, not by this one.
 			const named = { ...meta, accounts: { public_url: 'https://accounts.invalid' } };
 			return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(named));
 		}
-		if (accounts && path === '/api/me/rooms') {
+		if (accounts && !real && path === '/api/me/rooms') {
 			const signedIn = request.headers.authorization === 'Bearer game-jwt' && accounts.room;
 			const rooms = signedIn ? [{ seat: 'south', room: await (await fetch(`${api}/api/rooms/${accounts.room}`)).json() }] : [];
 			return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ rooms }));
@@ -139,7 +144,7 @@ async function startHost(api, accounts = null) {
 	server.on('upgrade', (request, socket, head) => {
 		host.requests.push(request.url.split('?')[0]);
 		if (host.down || !request.url.startsWith(`${BASE}/api/`)) return socket.destroy();
-		if (accounts && !request.url.includes('?token=')) {
+		if (accounts && !real && !request.url.includes('?token=')) {
 			// An account's seat: a server with accounts opens the socket and waits for a sign-in.
 			const key = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`);
 			socket.on('error', () => {});
@@ -574,30 +579,232 @@ async function checkAccounts(browser, host, accounts) {
 	check(errors.length === 0, 'accounts: no page or policy errors', errors.join(' | '));
 }
 
+/** What does not fit or is hard to tap, also inside the share dialog. */
+const audit = () => {
+	const problems = [];
+	const page = document.documentElement;
+	if (page.scrollWidth > page.clientWidth) {
+		const wide = [...document.querySelectorAll('main *, header *')].filter((node) => node.getBoundingClientRect().right > page.clientWidth);
+		problems.push(`the page is ${page.scrollWidth} wide (${wide.slice(0, 4).map((node) => `${node.localName}.${node.className}`).join(' ')})`);
+	}
+	const host = [...document.body.children].find((node) => node.shadowRoot?.querySelector('dialog'));
+	const dialog = host?.shadowRoot.querySelector('dialog') ?? document.querySelector('dialog[open]');
+	if (dialog && dialog.scrollWidth > dialog.clientWidth) problems.push(`the dialog is ${dialog.scrollWidth} wide`);
+	for (const node of (dialog ?? document).querySelectorAll('button, input, main > a')) {
+		if (!node.checkVisibility() || node.closest('accounts-header')) continue;
+		const { width, height, right } = node.getBoundingClientRect();
+		if (width < 43.9 || height < 43.9 || right > innerWidth) problems.push(`${node.textContent.trim() || node.ariaLabel || node.type}: ${width}x${height}`);
+	}
+	return problems.join(', ');
+};
+
+/** Sharing a finished game, against a server whose accounts are real enough to sign in to. */
+async function checkSharing(browser, host, accounts, control) {
+	const { origin, site } = host;
+	const play = async (variant = 'stratego') => (await fetch(`${control}/game/${variant}`, { method: 'POST' })).json();
+	const phone = { viewport: { width: 390, height: 844 }, isMobile: options.browser !== 'firefox', hasTouch: true };
+	const errors = [];
+	const visit = async (context) => {
+		const page = await context.newPage();
+		page.on('pageerror', (error) => errors.push(String(error)));
+		return page;
+	};
+	const signIn = (game, kind = 'full') => {
+		accounts.account = { id: game.account, name: 'Robin', kind, flag: null };
+		accounts.gameToken = game.token;
+	};
+	const shot = (page, name) => options.shots && page.screenshot({ path: join(options.shots, `${name}.png`) });
+	const link = (page) => page.getByRole('textbox', { name: 'Link to this game' });
+	const heading = (page, name) => page.getByRole('heading', { level: 1, name }).waitFor().then(() => true);
+	const tryOut = (page, name) => page.waitForTimeout(700).then(async () => check((await button(page, 'Share replay').count()) === 0, name));
+
+	for (const variant of ['stratego', 'field_tactics']) {
+		const game = await play(variant);
+		signIn(game);
+		const context = await browser.newContext(phone);
+		const page = await visit(context);
+		await page.goto(`${site}/replay/${game.id}`);
+		await button(page, 'Share replay').click();
+		const dialog = page.getByRole('dialog', { name: 'Share replay' });
+		await button(page, 'Make a link').waitFor();
+		check((await dialog.innerText()).includes('see every piece') && (await link(page).count()) === 0, `${variant}: the dialog says what is shown before there is a link`);
+		await button(page, 'Make a link').click();
+		await link(page).waitFor();
+		const url = await link(page).inputValue();
+		check(new RegExp(`^${site}/shared/[0-9a-f]{40}$`).test(url), `${variant}: a link is made`, url);
+		await page.waitForTimeout(100);
+		check(await page.evaluate(() => /^(Send|Copy) link$/.test([...document.body.children].at(-1).shadowRoot.activeElement?.textContent)), `${variant}: the focus moves on to the link`);
+		await shot(page, `${variant}-dialog`);
+
+		const stranger = await browser.newContext(phone);
+		const watcher = await visit(stranger);
+		const asked = [];
+		watcher.on('request', (request) => asked.push(request.url()));
+		await watcher.goto(url);
+		await heading(watcher, 'A game shared by Robin');
+		await watcher.getByRole('grid').or(watcher.locator('.board')).first().waitFor();
+		await shot(watcher, `${variant}-shared`);
+		const text = await watcher.locator('main').innerText();
+		check(text.includes('Player 2') && !text.includes('Benedict') && !text.includes(game.code), `${variant}: the other player has no name`);
+		check(/^Shared replay/.test(await watcher.title()), `${variant}: the page's title says what it is`);
+		const meta = (name) => watcher.locator(`meta[name=${name}]`).getAttribute('content');
+		check((await meta('robots')).includes('noindex') && (await meta('referrer')) === 'no-referrer', `${variant}: the page is kept from search engines`);
+		const elsewhere = asked.filter((address) => !address.startsWith(`${site}/`) && !/^(data|blob):/.test(address));
+		check(elsewhere.length === 0, `${variant}: nobody is asked for an account`, elsewhere.join());
+		check((await watcher.locator('accounts-header').count()) + (await button(watcher, 'Share replay').count()) === 0, `${variant}: no account and no share button for a stranger`);
+		await button(watcher, 'Last').click();
+		await button(watcher, 'Player’s view').click();
+		await button(watcher, 'Player 2').click();
+		await button(watcher, 'First').click();
+		await watcher.keyboard.press('ArrowRight');
+		await watcher.getByText('1 / 13', { exact: true }).waitFor();
+		check(true, `${variant}: a stranger steps through the game`);
+		await watcher.evaluate(() => navigator.serviceWorker.ready.then(() => new Promise((done) => setTimeout(done, 300))));
+		await watcher.reload();
+		await heading(watcher, 'A game shared by Robin');
+		const kept = await watcher.evaluate(async () => {
+			const urls = [];
+			for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) urls.push(request.url);
+			return urls.filter((address) => address.includes('/shared/'));
+		});
+		check(kept.length === 0, `${variant}: the worker keeps nothing of it`, kept.join());
+
+		const listed = await (await fetch(`${site}/api/shares`, { headers: { authorization: `Bearer ${game.token}` } })).json();
+		check(Object.values(listed.shares).join() === url.slice(site.length), `${variant}: the history page gets the same link`, JSON.stringify(listed));
+		await page.reload();
+		await button(page, 'Share replay').click();
+		await link(page).waitFor();
+		check((await link(page).inputValue()) === url, `${variant}: the link is the same later`);
+		await button(page, 'Stop sharing').click();
+		await page.getByText('The old link no longer works').waitFor();
+		await watcher.reload();
+		check(await heading(watcher, 'This link does not work any more'), `${variant}: the stopped link is dead`);
+		check((await fetch(url.replace('/shared/', '/api/shared/'))).status === 404, `${variant}: so is its data`);
+		await button(page, 'Make a link').click();
+		await link(page).waitFor();
+		const renewed = await link(page).inputValue();
+		await watcher.reload();
+		check(renewed !== url && (await heading(watcher, 'This link does not work any more')), `${variant}: sharing again makes another link`);
+
+		for (const [name, target] of [['sharer', page], ['stranger', watcher]]) {
+			if (name === 'stranger') {
+				await watcher.goto(renewed);
+				await heading(watcher, 'A game shared by Robin');
+			}
+			await target.setViewportSize({ width: 320, height: 568 });
+			for (const size of ['', name === 'sharer' ? '150%' : '200%']) {
+				await target.evaluate((value) => (document.documentElement.style.fontSize = value), size);
+				await target.waitForTimeout(200);
+				const problems = await target.evaluate(audit);
+				check(problems === '', `${variant}: fits a small phone (${name}${size && ', large text'})`, problems);
+				await shot(target, `${variant}-${name}-320${size && '-large'}`);
+			}
+		}
+		await context.close();
+		await stranger.close();
+	}
+
+	// The end of an online game, with the keyboard, and copying from one press.
+	const game = await play();
+	signIn(game, 'guest');
+	const context = await browser.newContext();
+	if (options.browser === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	const page = await visit(context);
+	await page.goto(`${origin}/`);
+	await page.evaluate((seat) => localStorage.setItem('stratego.online.room', JSON.stringify(seat)), { code: game.code, token: '', role: 'south', name: 'Robin', account: true });
+	await page.goto(`${site}/online`);
+	const result = page.getByRole('dialog', { name: 'Game over' });
+	const opener = result.getByRole('button', { name: 'Share replay' });
+	await opener.waitFor();
+	await opener.focus();
+	await page.keyboard.press('Enter');
+	await button(page, 'Make a link').waitFor();
+	await button(page, 'Make a link').focus();
+	await page.keyboard.press('Enter');
+	await link(page).waitFor();
+	const url = await link(page).inputValue();
+	check(await page.getByText('You are a guest').isVisible(), 'finished game: a guest is told who can stop the link');
+	await button(page, 'Copy link').click();
+	if (options.browser === 'chromium') {
+		await page.getByText('Link copied.').waitFor();
+		check((await page.evaluate(() => navigator.clipboard.readText())) === url, 'finished game: the link is copied');
+	}
+	await page.keyboard.press('Escape');
+	check(await opener.evaluate((node) => node === document.activeElement), 'finished game: Escape goes back to the button');
+	check(await result.isVisible(), 'finished game: the result stays open');
+	await button(page, 'Review the board').click();
+	await button(page, 'Share replay').click();
+	await link(page).waitFor();
+	check((await link(page).inputValue()) === url, 'finished game: the board offers the same link');
+
+	// A phone's share sheet has to open within the tap.
+	const touch = await browser.newContext(phone);
+	const mobile = await visit(touch);
+	await mobile.addInitScript(() => {
+		navigator.share = async (data) => Object.assign(window, { sent: { ...data, active: navigator.userActivation?.isActive } });
+	});
+	await mobile.goto(`${site}/replay/${game.id}`);
+	await button(mobile, 'Share replay').tap();
+	await button(mobile, 'Send link').tap();
+	const sent = await mobile.evaluate(() => window.sent);
+	check(sent?.url === url && sent.title === 'Stratego replay' && sent.active, 'phone: the share sheet opens within the tap', JSON.stringify(sent));
+	await mobile.keyboard.press('Escape');
+
+	const other = await play();
+	accounts.gameToken = other.token;
+	await mobile.goto(`${site}/replay/${game.id}`);
+	await tryOut(mobile, 'no share button for someone who did not play');
+	accounts.account = accounts.gameToken = null;
+	await mobile.reload();
+	await tryOut(mobile, 'no share button when signed out');
+
+	const reader = await visit(await browser.newContext({ serviceWorkers: 'block' }));
+	await fetch(`${control}/suspend/${game.account}`, { method: 'POST' });
+	await reader.goto(url);
+	check(await heading(reader, 'This link does not work any more'), 'a deleted account takes its links along');
+	await reader.route('**/api/shared/*', (route) => route.fulfill({ status: 422, body: '{}' }));
+	await reader.reload();
+	check(await heading(reader, 'This replay cannot be played here'), 'a replay of another version is explained');
+	await reader.unroute('**/api/shared/*');
+	await reader.route('**/api/shared/*', (route) => route.abort());
+	await reader.reload();
+	await button(reader, 'Try again').waitFor();
+	check(await reader.getByText('Could not reach the server.').isVisible(), 'a server that is down is explained');
+	check(errors.length === 0, 'sharing: no page errors', errors.join(' | '));
+}
+
 const state = mkdtempSync(join(tmpdir(), 'stratego-check-'));
 const port = await freePort();
 const env = { PATH: process.env.PATH, FIELD_TACTICS_PORT: String(port), FIELD_TACTICS_ADMIN_PORT: '0', STATE_DIR: state, RUST_LOG: 'warn' };
 const game = spawn(options.server, { env, stdio: 'inherit' });
 const api = `http://127.0.0.1:${port}`;
 const hosts = [];
+const sharing = spawn(options['share-server'], { stdio: ['ignore', 'pipe', 'inherit'] });
 let browser;
 try {
 	for (let i = 0; i < 100 && !(await fetch(`${api}/api/health`).catch(() => null))?.ok; i++) {
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	browser = await playwright[options.browser].launch();
-	hosts.push(await startHost(api));
-	await checkSite(browser, hosts[0]);
-	await checkPrivateReplay(browser, hosts[0]);
-	const accounts = fakeAccounts();
-	hosts.push(await startHost(api, accounts));
-	await checkAccounts(browser, hosts[1], accounts);
+	if (options.only !== 'sharing') {
+		hosts.push(await startHost(api));
+		await checkSite(browser, hosts[0]);
+		await checkPrivateReplay(browser, hosts[0]);
+		const accounts = fakeAccounts();
+		hosts.push(await startHost(api, accounts));
+		await checkAccounts(browser, hosts[1], accounts);
+	}
+	const servers = JSON.parse(await new Promise((resolve) => sharing.stdout.once('data', resolve)));
+	const players = fakeAccounts();
+	hosts.push(await startHost(servers.api, players, true));
+	await checkSharing(browser, hosts.at(-1), players, servers.control);
 } catch (error) {
 	check(false, 'the check ran to the end', String(error));
 } finally {
 	await browser?.close();
 	for (const host of hosts) host.close();
 	game.kill();
+	sharing.kill();
 	rmSync(state, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} failed` : 'browser check: ok');

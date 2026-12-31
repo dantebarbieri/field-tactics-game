@@ -3,22 +3,26 @@
 
 import { resolve } from '$app/paths';
 import type { BotSeats } from '#lib/bots.ts';
-import { DIFFICULTIES, type GameRecord, type GameResult, type PieceKind, type Player, type PlayerView, type Variant } from '#lib/engine/types.ts';
+import { DIFFICULTIES, type Difficulty, type GameRecord, type GameResult, type PieceKind, type Player, type PlayerView, type Variant } from '#lib/engine/types.ts';
 import { API } from '#lib/paths.ts';
 import { PIECES } from '#lib/pieces.ts';
 import type { StampEvent, StampNotes } from '#lib/play/types.ts';
 
-/** `GET /api/replays/{local_ref}`: see docs/PROTOCOL.md. */
+/** `GET /api/replays/{local_ref}`, or the public copy at `GET /api/shared/{token}`: see docs/PROTOCOL.md. */
 export interface ReplayBundle {
 	replay_format: number;
 	game: string;
 	variant: Variant;
 	rules_rev: number;
 	engine_build: string;
-	seed: string;
+	/** Not in a public copy, and neither is the room code. */
+	seed?: string;
+	/** Only in a public copy: the seat of whoever made the link. */
+	shared_by?: Player;
 	header: {
-		seats: { seat: Player; display_name: string | null; symbol: string }[];
-		room_code: string;
+		/** `bot` is only in a public copy. */
+		seats: { seat: Player; display_name: string | null; symbol: string; bot?: Difficulty }[];
+		room_code?: string;
 		outcome: GameResult | null;
 	};
 	record: GameRecord;
@@ -165,6 +169,7 @@ export function parseLocalRef(text: string | null | undefined): string | null {
 }
 
 export const replayUrl = (localRef: string): string => `${API}/replays/${encodeURIComponent(localRef)}`;
+export const sharedUrl = (token: string): string => `${API}/shared/${encodeURIComponent(token)}`;
 export const replayPageHref = (localRef: string): string =>
 	resolve('/replay/[ref]', { ref: encodeURIComponent(localRef) });
 
@@ -175,6 +180,15 @@ export const replayPageHref = (localRef: string): string =>
 export function replayTarget(localRef: string | null, kept: boolean): string | null {
 	if (localRef) return replayPageHref(localRef);
 	return kept ? resolve('/replay?from=device') : null;
+}
+
+const botOf = (value: unknown): Difficulty | null => DIFFICULTIES.find((difficulty) => difficulty === value) ?? null;
+
+/** The bots a public copy names. Null for a bundle that does not say. */
+export function bundleBots(loaded: Loaded): BotSeats | null {
+	if (!loaded.bundle?.shared_by) return null;
+	const bot = (seat: Player) => botOf(loaded.bundle?.header.seats.find((entry) => entry.seat === seat)?.bot);
+	return { south: bot('south'), north: bot('north') };
 }
 
 /** A bundle's stored view of one step, for replays this engine cannot rebuild. */
@@ -245,8 +259,7 @@ export function loadLastBots(storage: Pick<Storage, 'getItem'>): BotSeats | null
 		const text = storage.getItem(LAST_BOTS_KEY);
 		const value: unknown = text ? JSON.parse(text) : null;
 		if (!isObject(value)) return null;
-		const bot = (seat: Player) => DIFFICULTIES.find((difficulty) => difficulty === value[seat]) ?? null;
-		return { south: bot('south'), north: bot('north') };
+		return { south: botOf(value.south), north: botOf(value.north) };
 	} catch {
 		return null;
 	}

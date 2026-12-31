@@ -7,7 +7,6 @@
 
 <script lang="ts">
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
 	import { ALL_GAMES_URL } from '#lib/games.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
 
@@ -16,15 +15,17 @@
 	// A game on this device is not saved, so nothing here may take its player away by accident. An
 	// online seat is kept, and /online offers to rejoin it.
 	const allGames = $derived(page.route.id !== '/play');
-	const shown = $derived(allGames || accountStore.client !== null);
+	/** Someone who follows a public link is not asked who they are. */
+	const asks = $derived(page.route.id !== '/shared/[token]');
+	const client = $derived(asks ? accountStore.client : null);
+	const shown = $derived(allGames || client !== null);
 
-	onMount(() => {
-		void accountStore.load();
+	$effect(() => {
+		if (asks) void accountStore.load();
 	});
 
 	$effect(() => {
 		const el = element;
-		const client = accountStore.client;
 		if (!el || !client) return;
 		el.client = client;
 		// Detach only; the client is shared with the online lobby and is never destroyed here.
@@ -42,7 +43,7 @@
 {#if shown}
 	<header class="topbar" aria-label="Site" bind:offsetHeight={height}>
 		{#if allGames}<a class="all-games" href={ALL_GAMES_URL}>All games</a>{/if}
-		{#if accountStore.client}<accounts-header bind:this={element}></accounts-header>{/if}
+		{#if client}<accounts-header bind:this={element}></accounts-header>{/if}
 	</header>
 {/if}
 
@@ -62,7 +63,7 @@
 	.all-games {
 		display: inline-flex;
 		align-items: center;
-		min-height: 2.4rem;
+		min-height: 2.75rem;
 		padding: 0 0.4rem;
 		font-size: 0.9rem;
 		white-space: nowrap;

@@ -30,6 +30,7 @@
 	import PlayBoard from './PlayBoard.svelte';
 	import PoolPanel from './PoolPanel.svelte';
 	import ResultDialog from './ResultDialog.svelte';
+	import ShareReplay from './ShareReplay.svelte';
 	import RulesContent from './RulesContent.svelte';
 	import StampTray from './StampTray.svelte';
 	import StylePicker from './StylePicker.svelte';
@@ -649,6 +650,7 @@
 					<div class="actions">
 						<button type="button" onclick={() => (showResult = true)}>Show result</button>
 						<button type="button" onclick={replay} disabled={!view.last_move}>Replay last move</button>
+						{#if replayRef}<ShareReplay localRef={replayRef} />{/if}
 						{#if onrematch}
 							<button type="button" class="primary" onclick={onrematch} disabled={!live}>{rematchLabel}</button>
 						{/if}
@@ -756,6 +758,7 @@
 		{rematchLabel}
 		note={rematchNote}
 		onreplay={session.record && replayHref ? () => void goto(replayHref) : null}
+		shareRef={replayRef}
 		{onexit}
 	/>
 {/if}

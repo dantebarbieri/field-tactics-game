@@ -63,6 +63,29 @@ expect "$base/service-worker.js" 200 application/javascript
 location=$(curl -sS -o /dev/null -w '%{http_code} ' -D - "$host$base" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
 [ "$location" = "$base/" ] || fail "$base redirects to '$location'"
 
+token=0123456789abcdef0123456789abcdef01234567
+# has <path> <header line>: the page, or an answer from a server without a backend, has it once.
+has() {
+  local got
+  got=$(curl -sS -o /dev/null -D - "$host$1" | tr -d '\r' | grep -icxF -- "$2" || true)
+  [ "$got" = 1 ] || fail "$1 has '$2' $got times"
+}
+for path in "/shared/$token" "/shared/$token?x" "$base/shared/$token" "/api/shared/$token" "$base/api/shared/$token"; do
+  has "$path" 'cache-control: no-store'
+  has "$path" 'referrer-policy: no-referrer'
+  has "$path" 'x-robots-tag: noindex, nofollow, noarchive'
+  has "$path" 'x-content-type-options: nosniff'
+done
+for path in "/shared/$token" "/shared/$token?x" "$base/shared/$token"; do
+  expect "$path" 200 text/html
+  has "$path" "link: <$base/api/shared/$token>; rel=\"alternate\"; type=\"application/json\""
+  has "$path" 'x-frame-options: DENY'
+done
+for path in "/shared/$token%0d%0aX-Leak:1" "/shared/${token}0" /shared/nonsense / /api/meta; do
+  if curl -sS -o /dev/null -D - "$host$path" | grep -qiE '^(link|x-leak):'; then fail "$path has a Link header"; fi
+done
+if curl -sSI "$host/" | grep -qi '^x-robots-tag:'; then fail "the app is hidden from search engines"; fi
+
 headers=$(curl -sSI "$host/")
 grep -qi "^content-security-policy:.*frame-src 'none'" <<<"$headers" || fail "the policy allows frames"
 
@@ -80,6 +103,8 @@ if [ $# -gt 0 ]; then
   answers 200 "$host/online?code=leak-query"
   answers 200 "$host/shared/leak-share?x=leak-query"
   answers 200 "$host$base/shared/leak-share"
+  answers 200 "$host/shared%2Fleak-share"
+  answers 200 "$host/%73hared/leak-share"
   answers 404 "$host/_app/immutable/missing.js?token=leak-query"
   answers 503 "${socket[@]}" "$host/api/rooms/K7QXD/ws?token=leak-query"
   answers 503 "$host/api/shared/leak-share"
