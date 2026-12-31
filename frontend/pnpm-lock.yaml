@@ -182,18 +182,18 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.0.tgz
+  '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.1.tgz
 
 importers:
 
   .:
     dependencies:
       '@danteb/accounts-client':
-        specifier: file:vendor/danteb-accounts-client-0.3.0.tgz
-        version: file:vendor/danteb-accounts-client-0.3.0.tgz
+        specifier: file:vendor/danteb-accounts-client-0.3.1.tgz
+        version: file:vendor/danteb-accounts-client-0.3.1.tgz
       '@danteb/accounts-svelte':
-        specifier: file:vendor/danteb-accounts-svelte-0.2.0.tgz
-        version: file:vendor/danteb-accounts-svelte-0.2.0.tgz(svelte@5.60.2)
+        specifier: file:vendor/danteb-accounts-svelte-0.2.1.tgz
+        version: file:vendor/danteb-accounts-svelte-0.2.1.tgz(svelte@5.60.2)
       three:
         specifier: ^0.187.0
         version: 0.187.0
@@ -234,13 +234,13 @@ importers:
 
 packages:
 
-  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.0.tgz':
-    resolution: {integrity: sha512-6TvtuY/D8LMPRs8R8yaEzpGFvPFpAMk3D8K+9+JMWcw64IAiI9Sfk8UbNRYIu8ER1NxHrbPrlXyarmj6KoH+Nw==, tarball: file:vendor/danteb-accounts-client-0.3.0.tgz}
-    version: 0.3.0
+  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.1.tgz':
+    resolution: {integrity: sha512-gINe38FS0JxHOJS6b7FTvjmVdREx7hhOSasqH7dlR2aFfBSaHP29+yuYnOJRgdQXoygXmyuFo/EvUVMKcr5tLQ==, tarball: file:vendor/danteb-accounts-client-0.3.1.tgz}
+    version: 0.3.1
 
-  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.0.tgz':
-    resolution: {integrity: sha512-RR4O/y+hJYveii1ot+pBj9thUxA/qKcpqfjVESZlY57+3rVq/9tS6m+eN2linIldMJaBPU6WSLadjU0iFpfBNg==, tarball: file:vendor/danteb-accounts-svelte-0.2.0.tgz}
-    version: 0.2.0
+  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.1.tgz':
+    resolution: {integrity: sha512-4JC+gz68SE39YUZ+IUjQGVSn3qSOsGKu4b1kWNqUAAYgrtQMaEc7AVcRByx+Mje0Tsd0yCH7vt7yXiEcGmXr+g==, tarball: file:vendor/danteb-accounts-svelte-0.2.1.tgz}
+    version: 0.2.1
     peerDependencies:
       svelte: '>=5'
 
@@ -862,11 +862,11 @@ packages:
 
 snapshots:
 
-  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.0.tgz': {}
+  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.1.tgz': {}
 
-  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.0.tgz(svelte@5.60.2)':
+  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.1.tgz(svelte@5.60.2)':
     dependencies:
-      '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.0.tgz
+      '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.1.tgz
       svelte: 5.60.2
 
   '@dimforge/rapier3d-compat@0.12.0': {}

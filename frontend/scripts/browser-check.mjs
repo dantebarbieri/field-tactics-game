@@ -71,7 +71,7 @@ function serveFile(path, response) {
 
 /** The accounts service beside the game: who is signed in, and what it was asked. */
 function fakeAccounts() {
-	const accounts = { account: null, down: false, refuseGame: false, room: null, sessions: [] };
+	const accounts = { account: null, down: false, gamesDown: false, refuseGame: false, room: null, sessions: [] };
 	accounts.handle = async (path, request, response) => {
 		const json = (body, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 		if (accounts.down) return response.writeHead(502, { 'content-type': 'text/html' }).end('<h1>Bad gateway</h1>');
@@ -89,7 +89,7 @@ function fakeAccounts() {
 			return json({ access_token: `${scope}-jwt`, expires_at: Math.floor(Date.now() / 1000) + 600, account: accounts.account });
 		}
 		if (request.headers.authorization !== 'Bearer accounts-jwt') return json({ error: 'unauthorized' }, 401);
-		if (path === '/v1/me/games') return json([]);
+		if (path === '/v1/me/games') return accounts.gamesDown ? json({ error: 'unavailable' }, 502) : json([]);
 		if (path === '/v1/matchmaking/state') return json({ status: 'idle' });
 		if (path === '/v1/events') return response.writeHead(200, { 'content-type': 'text/event-stream' }).write(': hello\n\n');
 		json({ error: 'not_found' }, 404);
@@ -427,6 +427,15 @@ async function checkAccounts(browser, host, accounts) {
 		'signed out: the lobby\'s "Sign in" comes back to the lobby',
 		target.href
 	);
+	await page.goto(`${site}/`);
+	await bar.getByText('Not signed in').waitFor();
+	await page.locator(`a[href="${BASE}/online"]`).first().click();
+	await page.waitForURL(`${site}/online`);
+	await bar.getByRole('link', { name: 'Sign in' }).click();
+	await page.waitForURL(`${origin}/accounts/login?**`);
+	const returnTo = new URL(page.url()).searchParams.get('return_to');
+	check(returnTo === '/stratego/online', 'signed out: the header\'s "Sign in" comes back to the page it was used on', returnTo);
+	await page.goto(`${site}/online`);
 	await nameBox(page).fill('Ann');
 	const { code, sent } = await createRoom();
 	check(seats.length === 1 && sent === '', 'signed out: a room is created by name, without a token', sent);
@@ -512,14 +521,17 @@ async function checkAccounts(browser, host, accounts) {
 	await page.evaluate(() => dispatchEvent(new Event('focus')));
 	await bar.getByText(/Accounts is unavailable/).waitFor();
 	check((await bar.getByText('Annie').isVisible()) && (await nameBox(page).count()) === 0, 'accounts out of reach: a signed-in player stays that player');
+	accounts.down = false;
+	await bar.getByText(/Accounts is unavailable/).waitFor({ state: 'detached' });
+	check(true, 'accounts back: the header recovers by itself');
+	accounts.down = true;
 	await page.reload();
 	await bar.getByText(/Accounts is unavailable/).waitFor();
 	await nameBox(page).fill('Ann');
 	check((await createRoom()).sent === '', 'accounts out of reach: a new page plays by name', seats.join());
 	accounts.down = false;
-	await bar.getByRole('button', { name: 'Try again' }).click();
 	await bar.getByText('Annie').waitFor();
-	check(true, 'accounts back: "Try again" finds the account');
+	check(true, 'accounts back: the page finds the account by itself');
 
 	await lobby();
 	await bar.getByText('Saved account').waitFor();
@@ -530,8 +542,12 @@ async function checkAccounts(browser, host, accounts) {
 	await nameBox(page).waitFor();
 	check(guests() === 0, 'session ended: the lobby asks for a name, and no guest is made');
 
+	accounts.gamesDown = true;
 	await bar.getByRole('button', { name: 'Continue as guest' }).click();
 	await bar.getByText('Guest account').waitFor();
+	await bar.getByText(/Accounts is unavailable/).waitFor();
+	check((await bar.getByText(/Could not continue/).count()) === 0, 'guest: no failure is reported when only the games list fails');
+	accounts.gamesDown = false;
 	await nameBox(page).fill('Ann');
 	check(guests() === 1 && (await createRoom()).sent === 'Bearer game-jwt', 'guest: made only by the button, and seated with the account', seats.join());
 	await lobby();

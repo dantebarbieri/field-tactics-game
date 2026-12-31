@@ -3,7 +3,7 @@
 
 import type { Account, AccountsClient } from '@danteb/accounts-client';
 import { fetchMeta } from './api';
-import { startAccounts } from './accounts';
+import { accountsFor } from './accounts';
 import type { ServerMeta } from './protocol';
 
 class AccountStore {
@@ -37,12 +37,11 @@ class AccountStore {
 	}
 
 	private use(meta: ServerMeta | null) {
-		const started = startAccounts(meta);
-		if (!started || started.client === this.client) return;
+		const client = accountsFor(meta);
+		if (!client || client === this.client) return;
 		this.unsubscribe?.();
-		const client = started.client;
 		this.client = client;
-		this.ready = started.ready;
+		this.ready = client.start();
 		const sync = () => (this.account = client.getState().account);
 		this.unsubscribe = client.subscribe(sync);
 		sync();

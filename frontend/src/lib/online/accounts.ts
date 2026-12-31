@@ -5,20 +5,6 @@ import { AccountsClient, AccountsError } from '@danteb/accounts-client';
 import type { ServerMeta } from './protocol';
 
 let shared: AccountsClient | null = null;
-let started: { client: AccountsClient; ready: Promise<void> } | null = null;
-
-/**
- * Starts the shared client once (the header and /online both use it) and resolves when it has
- * tried to restore a session. Null when this server does not sign players in.
- */
-export function startAccounts(meta: ServerMeta | null): { client: AccountsClient; ready: Promise<void> } | null {
-	const client = accountsFor(meta);
-	if (!client) return null;
-	if (started?.client !== client) {
-		started = { client, ready: client.start().catch(() => undefined) };
-	}
-	return started;
-}
 
 /** Nobody is signed in: the accounts service answered, and there is no account to act for. */
 export function isSignedOut(error: unknown): boolean {
