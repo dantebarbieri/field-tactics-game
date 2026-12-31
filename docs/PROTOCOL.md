@@ -168,8 +168,10 @@ it nothing below applies and play is anonymous exactly as described elsewhere.
     response has **no** `token`, only that account can come back to the seat,
     and joining a room the account already sits in returns that same seat.
   - **A header that does not check out** (invalid, expired, empty, for another
-    game): `401 sign_in_required`, never an anonymous seat. The server has not
-    yet loaded the accounts keys: `503 accounts_unavailable`.
+    game): `401 sign_in_required`, never an anonymous seat.
+  - **A header the server cannot check now** (it is reconnecting to accounts, or
+    does not have the signing key yet): `503 accounts_unavailable`. That says
+    nothing about the player: ask again shortly, and do not send them to sign in.
 - Rated games, the accounts queue, `GET /api/me/rooms` and
   `POST /api/history/local` need an account. A room the queue made has both
   seats reserved for the matched players, so joining it any other way is
@@ -181,7 +183,9 @@ it nothing below applies and play is anonymous exactly as described elsewhere.
   first frame must be `{ "type": "Hello", "token": "<game access token>" }`
   within five seconds. Anything else, an invalid token, or a token for an
   account without a seat in the room closes the socket with `4401`
-  (`sign_in_required`). Send a fresh `Hello` on every reconnect. A connection
+  (`sign_in_required`). A token the server cannot check now closes it with
+  `1013` (`accounts_unavailable`); players already connected stay connected.
+  Send a fresh `Hello` on every reconnect. A connection
   whose accounts session is revoked is closed with `4401` too.
 - `GET /api/me/rooms` (Bearer) returns `{ rooms: { seat: Player; room: RoomSummary }[] }`:
   the rooms the account holds a seat in, so a game can be picked up from
@@ -331,7 +335,8 @@ finished game; `404 replay_not_found` for a game still in progress, an abandoned
 or unknown one, and on a server without storage, so a replay never shows a game
 being played. When any human seat held an account (full or guest), the request
 needs `Authorization: Bearer <game token>` of one of those accounts; anyone else
-gets the same `404`, and is not sent the `local_ref`: a client then replays the
+gets the same `404` (or `503 accounts_unavailable` when the token cannot be
+checked now), and is not sent the `local_ref`: a client then replays the
 `record` it was given. Games with only anonymous seats stay readable by id. The
 page `/stratego/replay/{local_ref}` (and the older `/replay?ref=`) shows it; accounts
 history links there.
@@ -677,7 +682,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `paused` (frame type) | WS | Not an `error`: the server is paused for an update and did not play the echoed `action`. Resend it after `retry_after_ms`. |
 | `updating` | REST 503 | Room creation or join during an update pause. Try again shortly. |
 | `sign_in_required` | REST 401 | Accounts on: an `Authorization` header that does not check out, or none where an account is needed. |
-| `accounts_unavailable` | REST 503 | Accounts on, but the server cannot verify tokens yet. Try again shortly. |
+| `accounts_unavailable` | REST 503; WS, fatal | Accounts on, but the server cannot check tokens now (close `1013`). Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
 | `bad_party` | REST 400 | The party id is not a hyphenated UUID. |
@@ -696,7 +701,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | 1008 | rate limit abuse | no |
 | 1009 | message too big | no (bug) |
 | 1012 | server updating (games are kept and come back) | yes, with backoff |
-| 1013 | the server could not keep up with this connection (its outgoing queue overflowed) | yes, with backoff |
+| 1013 | the server could not keep up with this connection (its outgoing queue overflowed), or cannot check a sign-in now (`accounts_unavailable`) | yes, with backoff |
 | 4400 | too many malformed messages | no (bug) |
 | 4401 | bad token, or (accounts) sign-in required / session revoked | no. After `bad_token`, forget the saved room. Otherwise it was an account's seat, and the account still holds it: keep it and ask the player to sign in |
 | 4404 | room not found / expired | no: forget the saved room |

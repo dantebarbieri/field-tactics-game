@@ -123,6 +123,8 @@ export class OnlineSession implements PlaySession {
 	private signedOut = false;
 	/** The server said this seat is not this account's (or token's). */
 	private seatRefused = false;
+	/** This account got as far as the server before, so failing to sign in again is an outage. */
+	private accountSeen = false;
 	private readonly signIn: (() => Promise<string>) | null;
 	private socket: SocketLike | null = null;
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -274,12 +276,11 @@ export class OnlineSession implements PlaySession {
 		this.paused = false;
 		// Refused before it could sign in: the account may only be slow to wake up.
 		const unready =
-			this.persistent &&
 			code === 4401 &&
 			this.signIn !== null &&
 			!this.helloSent &&
 			!this.signedOut &&
-			this.signInFailures < SIGN_IN_RETRIES;
+			(this.accountSeen || (this.persistent && this.signInFailures < SIGN_IN_RETRIES));
 		if (unready) this.signInFailures += 1;
 		// Being signed out does not cost an account its seat; only the server's word on the seat does.
 		const kept = code === 4401 && !unready && this.signIn !== null && !this.seatRefused;
@@ -368,6 +369,7 @@ export class OnlineSession implements PlaySession {
 				this.connection = 'live';
 				this.attempts = 0;
 				this.signInFailures = 0;
+				this.accountSeen = this.signIn !== null;
 				this.closed = null;
 				this.notice = null;
 				this.unpause();
@@ -404,6 +406,11 @@ export class OnlineSession implements PlaySession {
 				this.scheduleResend(frame.retry_after_ms);
 				break;
 			case 'error':
+				if (frame.code === 'accounts_unavailable') {
+					// The server could not check the sign-in. It closes the socket, and this tries again.
+					this.accountSeen = true;
+					break;
+				}
 				if (frame.code === 'bad_token') this.seatRefused = true;
 				this.notice = REASONS[frame.code] ?? ONLINE_REASONS[frame.code] ?? frame.message;
 				break;

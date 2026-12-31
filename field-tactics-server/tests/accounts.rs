@@ -12,7 +12,7 @@ use common::{Client, Rng, TestServer, fast_config, play_against_bot, start_game}
 use field_tactics_server::Config;
 use field_tactics_server::accounts::Accounts;
 use game_accounts::client::{AccountsClient, unix_now};
-use game_accounts::fake::{FakeAccounts, FakeMatch};
+use game_accounts::fake::{FakeAccounts, FakeIssuer, FakeMatch};
 use game_accounts::protocol::{
     AccessClaims, AccountKind, AccountsEvent, BotProfile, EventEnvelope, MatchSource, RoomStart,
     Seat, Terminal, TimeControl,
@@ -303,6 +303,83 @@ async fn an_account_seat_is_only_resumed_by_its_account() {
     assert_eq!((status, &again["seat"]), (200, &made["seat"]));
     let mut mine = server.connect_signed_in(code, &ann.token).await;
     assert_eq!(mine.until("welcome").await["role"], made["seat"]);
+}
+
+/// The server cannot check a token while it reconnects to accounts, or before
+/// it has the key. That is no reason to send the player to sign in.
+#[tokio::test]
+async fn a_token_that_cannot_be_checked_yet_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let client = server.state.accounts().unwrap().client().clone();
+    let ann = sign_in(&fake, "Ann");
+    let (_, made) = server.post_as("/api/rooms", &json!({}), &ann.token).await;
+    let code = text(&made, "code");
+
+    let mut next = FakeIssuer::new(ISSUER);
+    next.kid = "next-key".into();
+    let now = unix_now();
+    let newer = next.issue(&AccessClaims {
+        iss: ISSUER.into(),
+        sub: ann.id,
+        sid: ann.sid,
+        aud: "stratego".into(),
+        kind: AccountKind::Full,
+        name: "Ann".into(),
+        flag: None,
+        iat: now,
+        exp: now + 600,
+        kv: 1,
+    });
+    let mut keys = fake.issuer.jwks();
+    let old_keys = keys.clone();
+    keys.keys.extend(next.jwks().keys);
+
+    for (token, reconnecting) in [(&ann.token, true), (&newer, false)] {
+        client.verifier().replace_jwks(old_keys.clone()).unwrap();
+        let mut playing = server.connect_signed_in(code, &ann.token).await;
+        playing.until("welcome").await;
+        if reconnecting {
+            client.verifier().require_snapshot().unwrap();
+        }
+        let join = format!("/api/rooms/{code}/join");
+        let party = party_link();
+        for path in ["/api/rooms", &join, &party, "/api/history/local"] {
+            let (status, error) = server.post_as(path, &json!({}), token).await;
+            assert_eq!(
+                (status, &error["code"]),
+                (503, &json!("accounts_unavailable")),
+                "{path}"
+            );
+        }
+        let replay = format!("/api/replays/{}", "ab".repeat(16));
+        for path in ["/api/me/rooms", &replay] {
+            assert_eq!(server.get_as(path, token).await.0, 503, "{path}");
+        }
+        assert_eq!(server.get(&replay).await.0, 404);
+        assert_eq!(server.state.room_count(), 1);
+
+        let mut again = server.connect_signed_in(code, token).await;
+        assert_eq!(again.until("error").await["code"], "accounts_unavailable");
+        assert_eq!(again.expect_close().await, 1013);
+
+        // The player already connected goes on playing.
+        playing.send(json!({ "type": "ping" })).await;
+        playing.until("pong").await;
+
+        let snapshot = AccountsEvent::Snapshot {
+            revoked_sids: vec![],
+            suspended_accounts: vec![],
+            keys: keys.clone(),
+        };
+        let envelope = EventEnvelope {
+            seq: 0,
+            event: snapshot,
+        };
+        client.apply_event(envelope, unix_now()).await.unwrap();
+        let mut again = server.connect_signed_in(code, token).await;
+        assert_eq!(again.until("welcome").await["role"], made["seat"]);
+    }
 }
 
 static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());

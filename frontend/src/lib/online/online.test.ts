@@ -763,6 +763,61 @@ describe('signed-in play', () => {
 		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');
 	});
 
+	it('keeps trying while the server or the page cannot reach accounts', async () => {
+		const forget = vi.fn();
+		let down = false;
+		const { session, socket } = startSignedIn(async () => (down ? Promise.reject(new Error('unavailable')) : 'jwt'), { onForget: forget });
+		const reopen = async () => {
+			const before = FakeSocket.all.length;
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(FakeSocket.all).toHaveLength(before + 1);
+			socket().open();
+			await vi.advanceTimersByTimeAsync(0);
+		};
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		for (let i = 0; i < 6; i++) {
+			socket().push({ type: 'error', code: 'accounts_unavailable', message: 'x' });
+			socket().drop(1013);
+			expect(session.connection).toBe('connecting');
+			expect(session.notice).toBeNull();
+			await reopen();
+		}
+		// The page's own token has run out, and accounts are still away.
+		down = true;
+		socket().drop(1013);
+		for (let i = 0; i < 6; i++) await reopen();
+		expect(session.closed).toBeNull();
+		down = false;
+		await reopen();
+		socket().push(welcome());
+		expect(session.live).toBe(true);
+		expect(forget).not.toHaveBeenCalled();
+		session.dispose();
+	});
+
+	it('asks again while the server cannot check a sign-in', async () => {
+		const answers = [503, 503, 200];
+		const fetcher = vi.fn(async () => {
+			const status = answers.shift()!;
+			return new Response(JSON.stringify(status === 200 ? { rooms: [] } : { code: 'accounts_unavailable', message: 'x' }), { status });
+		});
+		const rooms = myRooms('jwt', fetcher as unknown as typeof fetch);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await rooms).toEqual([]);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+
+		const away = vi.fn(async () => new Response(JSON.stringify({ code: 'accounts_unavailable', message: 'x' }), { status: 503 }));
+		const refused = expect(myRooms('jwt', away as unknown as typeof fetch)).rejects.toMatchObject({ code: 'accounts_unavailable' });
+		await vi.advanceTimersByTimeAsync(10_000);
+		await refused;
+		expect(away).toHaveBeenCalledTimes(4);
+
+		const full = vi.fn(async () => new Response(JSON.stringify({ code: 'server_full', message: 'x' }), { status: 503 }));
+		await expect(myRooms('jwt', full as unknown as typeof fetch)).rejects.toMatchObject({ code: 'server_full' });
+		expect(full).toHaveBeenCalledOnce();
+	});
+
 	it('takes a seat by name unless there is an account to lose', async () => {
 		const client = (account: object | null, status: string, getToken: () => Promise<string>) =>
 			({ getState: () => ({ account, status }), getToken }) as unknown as AccountsClient;

@@ -203,13 +203,25 @@ pub fn sign_in_required() -> ApiError {
     )
 }
 
+pub const UNAVAILABLE: (&str, &str) = (
+    "accounts_unavailable",
+    "sign-in is briefly unavailable; try again in a moment",
+);
+
+/// The token could not be checked: this server is reconnecting to accounts or
+/// does not have the signing key yet. That says nothing about the player.
+pub fn is_unchecked(error: &AuthError) -> bool {
+    matches!(error, AuthError::NeedsSnapshot | AuthError::UnknownKey)
+}
+
 fn auth_error(error: AuthError) -> ApiError {
-    match error {
-        AuthError::NeedsSnapshot => ApiError::new(
+    if is_unchecked(&error) {
+        ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "accounts_unavailable",
-            "sign-in is briefly unavailable; try again in a moment",
-        ),
-        _ => sign_in_required(),
+            UNAVAILABLE.0,
+            UNAVAILABLE.1,
+        )
+    } else {
+        sign_in_required()
     }
 }

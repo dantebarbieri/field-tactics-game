@@ -285,8 +285,9 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are
   withheld until it is back; creating or joining rooms with an account needs
-  a fresh token and fails while sign-in is unavailable. Playing by name still
-  works.
+  a fresh token and fails while sign-in is unavailable. A player with an
+  account who loses their connection then keeps the seat, and the page keeps
+  trying until the server can check tokens again. Playing by name still works.
 - **Backups.** Without `STATE_DIR`, nothing. With it, `game.db` (copy it with
   `sqlite3 game.db ".backup out.db"` or while the backend is stopped).
 - **Hidden information.** The server is authoritative and never sends a

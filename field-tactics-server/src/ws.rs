@@ -9,9 +9,11 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
+use crate::accounts::{UNAVAILABLE, is_unchecked};
 use crate::protocol::{ClientMessage, ServerMessage, error_frame};
 use crate::room::{Conn, Outgoing};
 use crate::state::{AppState, AttachFailure};
@@ -136,10 +138,14 @@ async fn run_socket(
         // `{"type":"Hello","token":"<access token>"}`, within five seconds.
         (None, Some(accounts)) => {
             let mut hello = game_accounts::auth::HelloAuth::new(Instant::now());
+            let mut frame = None;
             let first = async {
                 loop {
                     match socket.recv().await {
-                        Some(Ok(Message::Text(text))) => return Some(text.to_string()),
+                        Some(Ok(Message::Text(text))) => {
+                            frame = Some(text.to_string());
+                            return frame.clone();
+                        }
                         Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                         _ => return None,
                     }
@@ -154,6 +160,21 @@ async fn run_socket(
                 .await;
             match signed_in {
                 Ok(player) => state.attach_account(&code, &player, conn),
+                Err(error) if is_unchecked(&error) => {
+                    // Asking the client, unlike its verifier, has it fetch a missing key.
+                    let hello = frame.and_then(|f| serde_json::from_str::<Value>(&f).ok());
+                    if let Some(token) = hello.as_ref().and_then(|h| h["token"].as_str()) {
+                        let _ = accounts.client().verify(token);
+                    }
+                    refuse(
+                        &mut socket,
+                        Some(UNAVAILABLE),
+                        1013,
+                        "accounts is reconnecting",
+                    )
+                    .await;
+                    return;
+                }
                 Err(error) => {
                     tracing::debug!(room = %code, %error, "socket sign-in failed");
                     refuse(

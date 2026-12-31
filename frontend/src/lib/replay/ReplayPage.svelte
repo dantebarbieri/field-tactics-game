@@ -13,6 +13,7 @@
 	import { accuracy, judge, stampsAt, VERDICT_TEXT, type Verdict } from '#lib/replay/stamps.ts';
 	import { loadEngine } from '#lib/engine/wasm.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
+	import { askWithAccounts } from '#lib/online/api.ts';
 	import { gameInfo } from '#lib/games.ts';
 	import { boardPieces, replayPlan } from '#lib/play/frames.ts';
 	import { inspectCell } from '#lib/play/inspect.ts';
@@ -217,7 +218,7 @@
 		unsupported = null;
 		try {
 			const { signIn, token } = await gameToken();
-			const response = await fetch(replayUrl(ref), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+			const response = await askWithAccounts(() => fetch(replayUrl(ref), token ? { headers: { Authorization: `Bearer ${token}` } } : {}));
 			if (response.status === 404) {
 				if (signIn && !token) {
 					refusedFor = accountStore.account?.id;

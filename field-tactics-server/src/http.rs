@@ -270,16 +270,18 @@ async fn get_room(
 
 /// A finished game's replay bundle. Live, unknown and abandoned games all
 /// answer 404 so a replay never leaks a game in progress. A game with an
-/// account seat needs a game token of one of its players (else 404 too).
+/// account seat needs a game token of one of its players (else 404 too, or 503
+/// when the token cannot be checked now).
 async fn get_replay(
     State(state): State<Shared>,
     Path(local_ref): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let viewer = state
-        .accounts()
-        .and_then(|accounts| accounts.player(&headers).ok())
-        .map(|player| player.id);
+    let (viewer, unchecked) = match state.accounts().map(|a| a.player(&headers)) {
+        Some(Ok(player)) => (Some(player.id), None),
+        Some(Err(e)) if e.status == StatusCode::SERVICE_UNAVAILABLE => (None, Some(e)),
+        _ => (None, None),
+    };
     let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref, viewer)).await;
     match lookup {
         Ok(Ok(Some((bundle, restricted)))) => Ok((
@@ -297,11 +299,13 @@ async fn get_replay(
             bundle,
         )
             .into_response()),
-        Ok(Ok(None)) => Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "replay_not_found",
-            "there is no finished game with that id",
-        )),
+        Ok(Ok(None)) => Err(unchecked.unwrap_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "replay_not_found",
+                "there is no finished game with that id",
+            )
+        })),
         Ok(Err(error)) => {
             tracing::error!(%error, "replay lookup failed");
             Err(storage_error())
