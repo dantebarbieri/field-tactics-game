@@ -1,10 +1,18 @@
 <script lang="ts">
+	import type { BotSeats } from '#lib/bots.ts';
+	import type { Player, Variant } from '#lib/engine/types.ts';
 	import type { ResultText } from '#lib/play/result.ts';
+	import type { SessionNames } from '#lib/play/types.ts';
+	import BotBadge from './BotBadge.svelte';
 	import Modal from './Modal.svelte';
 
 	let {
 		open,
 		text,
+		names,
+		bots,
+		viewer,
+		game,
 		onreview,
 		onrematch,
 		rematchLabel = 'Play again',
@@ -14,6 +22,10 @@
 	}: {
 		open: boolean;
 		text: ResultText;
+		names: SessionNames;
+		bots: BotSeats;
+		viewer: Player | null;
+		game: Variant;
 		/** Closes the dialog and leaves the finished board, now face-up, on screen. */
 		onreview: () => void;
 		onrematch?: (() => void) | null;
@@ -24,12 +36,22 @@
 		onreplay?: (() => void) | null;
 		onexit: () => void;
 	} = $props();
+
+	const seats = $derived<Player[]>(viewer === 'north' ? ['north', 'south'] : ['south', 'north']);
 </script>
+
+{#snippet who(seat: Player)}
+	{@const bot = bots[seat]}
+	<span class="who">{seat === viewer ? 'You' : names[seat]}{#if bot}<BotBadge name={names[seat]} {bot} {game} />{/if}</span>
+{/snippet}
 
 <Modal {open} title="Game over" onclose={onreview}>
 	<div class="result" data-outcome={text.outcome ?? 'none'}>
 		<p class="headline">{text.headline}</p>
 		<p class="reason">{text.reason}</p>
+		{#if bots.south || bots.north}
+			<p class="players">{@render who(seats[0])} vs {@render who(seats[1])}</p>
+		{/if}
 		<p class="note">Every piece is now face-up on the board so you can look back over the game.</p>
 		{#if note}<p class="note" role="status">{note}</p>{/if}
 		<div class="actions">
@@ -67,6 +89,16 @@
 
 	.reason {
 		color: var(--text);
+	}
+
+	.players {
+		font-size: 0.92rem;
+	}
+
+	.who {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
 	}
 
 	.note {

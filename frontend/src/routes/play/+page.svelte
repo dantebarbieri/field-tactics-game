@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy, onMount } from 'svelte';
+	import { LEVELS } from '#lib/bots.ts';
 	import GamePicker from '#lib/components/GamePicker.svelte';
 	import GameScreen from '#lib/components/GameScreen.svelte';
 	import type { Difficulty, LateralMovement, Variant } from '#lib/engine/types.ts';
@@ -10,21 +11,6 @@
 	import { accountStore } from '#lib/online/account.svelte.ts';
 
 	type Mode = LocalOptions['kind'];
-
-	const LEVELS: Record<Variant, { id: Difficulty; label: string; blurb: string }[]> = {
-		field_tactics: [
-			{ id: 'recruit', label: 'Recruit', blurb: 'Plays almost at random. A gentle first game.' },
-			{ id: 'sergeant', label: 'Sergeant', blurb: 'Easy. Sensible, but readable.' },
-			{ id: 'commander', label: 'Commander', blurb: 'Normal. Guards its Regiment and probes yours.' },
-			{ id: 'general', label: 'General', blurb: 'Hard. Thinks a few moves ahead.' }
-		],
-		stratego: [
-			{ id: 'recruit', label: 'Recruit', blurb: 'Plays almost at random. A gentle first game.' },
-			{ id: 'sergeant', label: 'Sergeant', blurb: 'Easy. Sensible, but readable.' },
-			{ id: 'commander', label: 'Commander', blurb: 'Normal. Remembers every piece it has seen and plays the odds.' },
-			{ id: 'general', label: 'General', blurb: 'Hard. Weighs risk and progress most carefully.' }
-		]
-	};
 
 	const params = typeof location === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
 

@@ -1,7 +1,8 @@
 // What the replay page can load, and the small pure rules around stepping through it.
 // A replay is always a finished game's record; views are rebuilt from it by the engine.
 
-import type { GameRecord, GameResult, PieceKind, Player, PlayerView, Variant } from '#lib/engine/types.ts';
+import type { BotSeats } from '#lib/bots.ts';
+import { DIFFICULTIES, type GameRecord, type GameResult, type PieceKind, type Player, type PlayerView, type Variant } from '#lib/engine/types.ts';
 import { PIECES } from '#lib/pieces.ts';
 import type { StampEvent, StampNotes } from '#lib/play/types.ts';
 
@@ -208,6 +209,29 @@ export function loadStashed(storage: Pick<Storage, 'getItem'>): Loaded | null {
 	try {
 		const text = storage.getItem(LAST_REPLAY_KEY);
 		return text ? parseReplay(text) : null;
+	} catch {
+		return null;
+	}
+}
+
+const LAST_BOTS_KEY = 'replay:last:bots';
+
+/** Keeps which seats of the stashed game were bots beside it, so the replay itself stays as it was. */
+export function saveLastBots(storage: Pick<Storage, 'setItem'>, bots: BotSeats): void {
+	try {
+		storage.setItem(LAST_BOTS_KEY, JSON.stringify(bots));
+	} catch {
+		// Storage full or blocked: the replay still works, just without the strength.
+	}
+}
+
+export function loadLastBots(storage: Pick<Storage, 'getItem'>): BotSeats | null {
+	try {
+		const text = storage.getItem(LAST_BOTS_KEY);
+		const value: unknown = text ? JSON.parse(text) : null;
+		if (!isObject(value)) return null;
+		const bot = (seat: Player) => DIFFICULTIES.find((difficulty) => difficulty === value[seat]) ?? null;
+		return { south: bot('south'), north: bot('north') };
 	} catch {
 		return null;
 	}

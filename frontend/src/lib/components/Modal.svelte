@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { closeBotBubble } from './BotBadge.svelte';
 
 	let {
 		open,
@@ -24,6 +25,7 @@
 		if (!dialog) return;
 		if (open && !dialog.open) {
 			opener = document.activeElement;
+			closeBotBubble();
 			dialog.showModal();
 		} else if (!open && dialog.open) {
 			dialog.close();
