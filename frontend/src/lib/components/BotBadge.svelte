@@ -11,6 +11,7 @@
 	import { onDestroy } from 'svelte';
 	import { botLevel, type BotKind } from '#lib/bots.ts';
 	import type { Variant } from '#lib/engine/types.ts';
+	import { HoverIntent } from '#lib/hoverIntent.ts';
 
 	let { name, bot, game }: { name: string; bot: BotKind; game: Variant } = $props();
 
@@ -27,6 +28,7 @@
 	let button = $state<HTMLButtonElement>();
 	let bubble = $state<HTMLSpanElement>();
 	let leaving: ReturnType<typeof setTimeout> | undefined;
+	const hover = new HoverIntent();
 
 	function show(pin: boolean) {
 		clearTimeout(leaving);
@@ -42,6 +44,7 @@
 	function close() {
 		clearTimeout(leaving);
 		if (closeCurrent === close) closeCurrent = null;
+		hover.closed();
 		open = false;
 	}
 
@@ -53,7 +56,12 @@
 	}
 
 	function enter(event: PointerEvent) {
-		if (event.pointerType === 'mouse') show(false);
+		hover.entered();
+		if (event.pointerType === 'mouse') clearTimeout(leaving);
+	}
+
+	function move(event: PointerEvent) {
+		if (!open && hover.opens(event)) show(false);
 	}
 
 	// A short wait lets the mouse cross from the badge to the bubble.
@@ -113,6 +121,7 @@
 	aria-describedby={open ? `${uid}-bubble` : undefined}
 	onclick={press}
 	onpointerenter={enter}
+	onpointermove={move}
 	onpointerleave={leave}
 	onblur={close}>Bot</button
 ><span
