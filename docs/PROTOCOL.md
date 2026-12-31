@@ -554,11 +554,9 @@ anything is written with { type: 'paused', retry_after_ms, action }, where
 ction echoes the refused message. Every connection also gets one paused
 frame (without ction) when the pause starts. Show "Updating…", hold the
 refused action and any new ones, and send them again in order after
-
-etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
+etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
 Turn, abandon and room-expiry clocks stop for the pause and resume with the
-time they had left: when it ends every connection gets a fresh 
-oom and
+time they had left: when it ends every connection gets a fresh oom and
 iew with new deadline/bandon values, and the client sends what it
 held at once. Spectating and reconnecting still work during a pause.
 
