@@ -11,7 +11,7 @@
 	import { gameChoice } from '#lib/game.svelte.ts';
 	import { gameInfo } from '#lib/games.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
-	import { accountsFor } from '#lib/online/accounts.ts';
+	import { accountsFor, isSignedOut, seatToken } from '#lib/online/accounts.ts';
 	import { ApiError, createRoom, fetchMeta, joinRoom, lookUpRoom, myRooms, spectateRoom } from '#lib/online/api.ts';
 	import {
 		REASONS,
@@ -45,6 +45,8 @@
 	let metaFailed = $state(false);
 	/** Set when this server signs players in; null keeps play anonymous. */
 	const accounts = $derived(accountStore.client);
+	/** Signing in is possible and nobody has: seats are taken by name. */
+	const nobody = $derived(accounts !== null && accountStore.account === null);
 	/** A saved account plays under its own name, so the name box is hidden. */
 	const accountName = $derived(accountStore.name);
 	/** Games the signed-in account has a seat in, from any device. */
@@ -75,7 +77,7 @@
 	const inviting = $derived(!!session && !spectating && !session.opponentJoined && !gameOver);
 	const connection = $derived(session?.connection ?? 'connecting');
 	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
-	/** A party's own link needs no account, so it is the one to pass on. */
+	/** A party's own link makes the room again if it closes, so it is the one to pass on. */
 	const link = $derived(
 		session ? (saved?.party ? `${location.origin}${resolve('/party/[id]', { id: saved.party })}` : inviteLink(location.origin, session.code)) : ''
 	);
@@ -100,13 +102,16 @@
 		return error instanceof ApiError ? error.message : 'Something went wrong. Try again.';
 	}
 
-	/** A game access token for the signed-in player, or null when this server has no sign-in. */
+	/** A game access token for the signed-in player, or null to play by name. */
 	async function bearer(): Promise<string | null> {
 		if (!accounts) return null;
 		try {
-			return await accounts.getToken('game');
-		} catch {
-			throw new ApiError('sign_in_required', REASONS.sign_in_required, 401);
+			return await seatToken(accounts);
+		} catch (error) {
+			const code = isSignedOut(error) ? 'signed_out' : 'sign_in_required';
+			// The name on screen was the account's; the player picks one before playing without it.
+			if (code === 'signed_out') accountStore.account = null;
+			throw new ApiError(code, REASONS[code], 401);
 		}
 	}
 
@@ -118,12 +123,18 @@
 	}
 
 	async function refreshMine() {
-		if (!accounts) return;
-		try {
-			mine = await myRooms(await accounts.getToken('game'));
-		} catch {
+		const id = accountStore.account?.id;
+		if (!accounts || !id) {
 			mine = [];
+			return;
 		}
+		let rooms: MyRoom[] = [];
+		try {
+			rooms = await myRooms(await accounts.getToken('game'));
+		} catch {
+			// signed out meanwhile, or not reachable: nothing to offer
+		}
+		if (accountStore.account?.id === id) mine = rooms;
 	}
 
 	function openSession(entry: SavedRoom) {
@@ -293,7 +304,7 @@
 
 	/** The menu button: a game in progress stays saved so this device can rejoin it. */
 	function exit() {
-		const finished = gameOver || spectating || session?.connection === 'closed';
+		const finished = gameOver || spectating || (session?.connection === 'closed' && session.closed?.reason !== 'sign_in');
 		if (finished) forgetRoom();
 		session?.dispose();
 		session = null;
@@ -339,10 +350,14 @@
 		});
 	});
 
-	// Signing in or out in the header changes which games are this player's.
+	// Signing in or out in the header changes which games are this player's, and signing in is what
+	// a seat kept for an account was waiting for.
 	$effect(() => {
-		void accountStore.account?.id;
-		untrack(() => void refreshMine());
+		const id = accountStore.account?.id;
+		untrack(() => {
+			void refreshMine();
+			if (id && saved && session?.closed?.reason === 'sign_in') openSession(saved);
+		});
 	});
 
 	$effect(() => {
@@ -401,6 +416,10 @@
 	{/if}
 {/snippet}
 
+{#snippet signInLink()}
+	{#if accounts}<a href={accounts.loginUrl()}>Sign in</a>{/if}
+{/snippet}
+
 {#snippet roomBar()}
 	{#if session}
 		<section class="roombar" aria-label="Room">
@@ -420,7 +439,7 @@
 			{#if inviting}
 				<div class="invite">
 					<p>
-						<strong>Invite your opponent.</strong> Send them the code or this link{accounts ? '.' : '; they do not need an account.'}
+						<strong>Invite your opponent.</strong> Send them the code or this link; they do not need an account.
 					</p>
 					<input type="text" readonly value={link} aria-label="Invitation link" onfocus={(event) => event.currentTarget.select()} />
 				</div>
@@ -429,6 +448,7 @@
 			{#if connection === 'closed'}
 				<p class="alert" role="alert">
 					{session.closed?.message ?? 'The connection was closed.'}
+					{#if session.closed?.reason === 'sign_in'}{@render signInLink()}{/if}
 					<button type="button" onclick={backToLobby}>Back to the lobby</button>
 				</p>
 			{:else if connection !== 'live'}
@@ -460,7 +480,10 @@
 	<main class="new">
 		<h1>Room {session.code}</h1>
 		{#if connection === 'closed'}
-			<p class="error" role="alert">{session.closed?.message ?? 'The connection was closed.'}</p>
+			<p class="error" role="alert">
+				{session.closed?.message ?? 'The connection was closed.'}
+				{#if session.closed?.reason === 'sign_in'}{@render signInLink()}{/if}
+			</p>
 			<button type="button" class="start" onclick={backToLobby}>Back to the lobby</button>
 		{:else if engine === 'failed'}
 			<p class="error" role="alert">The game engine could not be loaded. Check your connection and reload the page.</p>
@@ -476,13 +499,10 @@
 	<main class="new">
 		<a class="back" href={resolve('/')}>← Menu</a>
 		<h1>Play with a friend</h1>
-		{#if accounts}
-			<p class="lede">Make a private room, then send your friend the code or the link. These games are not rated.</p>
-		{:else}
-			<p class="lede">
-				Make a private room, then send your friend the code or the link. No account is needed, and these games are not rated.
-			</p>
-		{/if}
+		<p class="lede">
+			Make a private room, then send your friend the code or the link. No account is needed, and these games are not rated.
+			{#if nobody}{@render signInLink()} to keep your games in your history.{/if}
+		</p>
 
 		{#if !online}
 			<p class="notice" role="status">You are offline. Online games need a connection, but the computer and pass-and-play still work.</p>
@@ -497,9 +517,12 @@
 			<section class="resume" aria-label="Your last room">
 				<div>
 					<strong>Your game in room <code>{saved.code}</code></strong>
-					<span>You can pick up where you left off.</span>
+					<span>
+						{saved.account && nobody ? 'It is kept for your account. Sign in to get back to it.' : 'You can pick up where you left off.'}
+					</span>
 				</div>
 				<div class="row">
+					{#if saved.account && nobody}{@render signInLink()}{/if}
 					<button type="button" class="start small" onclick={resume} disabled={busy}>Rejoin</button>
 					<button type="button" class="plain" onclick={forget}>Forget it</button>
 				</div>
@@ -615,7 +638,10 @@
 		{#if failure}
 			<p class="error" role="alert">
 				{failure}
-				{#if roomFull}<button type="button" class="plain" onclick={() => void join(true)}>Watch it instead</button>{/if}
+				{#if roomFull}
+					{#if nobody}If one of them is yours, {@render signInLink()}.{/if}
+					<button type="button" class="plain" onclick={() => void join(true)}>Watch it instead</button>
+				{/if}
 			</p>
 		{/if}
 	</main>

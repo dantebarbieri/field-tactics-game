@@ -20,6 +20,26 @@ export function startAccounts(meta: ServerMeta | null): { client: AccountsClient
 	return started;
 }
 
+/** Nobody is signed in: the accounts service answered, and there is no account to act for. */
+export function isSignedOut(error: unknown): boolean {
+	return (error as { code?: unknown } | null)?.code === 'signed_out';
+}
+
+/**
+ * The token to take a seat with, or null to take it by name: without a known account nothing
+ * is lost by that. A known account that cannot be confirmed throws instead of losing its seat.
+ */
+export async function seatToken(client: Pick<AccountsClient, 'getState' | 'getToken'>): Promise<string | null> {
+	const { account, status } = client.getState();
+	if (!account && status === 'unavailable') return null;
+	try {
+		return await client.getToken('game');
+	} catch (error) {
+		if (!account && !client.getState().account) return null;
+		throw error;
+	}
+}
+
 /** The page's accounts client for this server, or null when the server does not sign players in. */
 export function accountsFor(
 	meta: ServerMeta | null,

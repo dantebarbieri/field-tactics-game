@@ -231,8 +231,8 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   mount must be `chown 65532:65532`. Finished games keep their replay bundle
   (zstd-compressed) in the same database, served at `/api/replays/{id}`.
 - **Shared accounts.** Optional; off unless `ACCOUNTS_INTERNAL_URL` is set.
-  When on, players take seats with their shared account (the lobby shows the
-  accounts chip and sign-in), games are reported to the accounts service, and
+  When on, players may take seats with their shared account (the lobby shows the
+  accounts chip and sign-in) or by name without one, games are reported to the accounts service, and
   the realtime ranked queue (pools `stratego:1v1` and `fieldtactics:1v1`,
   Glicko-2, time controls limited to the server's turn-timer options) can open
   rooms here. Spectating needs no account. Private rooms are casual
@@ -281,8 +281,9 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
      to recalibrate.
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are
-  withheld until it is back; creating or joining rooms needs a fresh token
-  and fails while sign-in is unavailable.
+  withheld until it is back; creating or joining rooms with an account needs
+  a fresh token and fails while sign-in is unavailable. Playing by name still
+  works.
 - **Backups.** Without `STATE_DIR`, nothing. With it, `game.db` (copy it with
   `sqlite3 game.db ".backup out.db"` or while the backend is stopped).
 - **Hidden information.** The server is authoritative and never sends a

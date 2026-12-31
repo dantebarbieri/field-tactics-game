@@ -172,12 +172,26 @@ fn signed_in(
         .transpose()
 }
 
+/// Who takes a seat in a casual room: a signed-in player, or an anonymous
+/// one when there is no `Authorization` header at all. A header that does
+/// not check out is refused, never treated as anonymous.
+fn seat_taker(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<game_accounts::Player>, ApiError> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        signed_in(state, headers)
+    } else {
+        Ok(None)
+    }
+}
+
 async fn create_room(
     State(state): State<Shared>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<CreateRoomResponse>), ApiError> {
-    let player = signed_in(&state, &headers)?;
+    let player = seat_taker(&state, &headers)?;
     let request: CreateRoomRequest = parse_body(body)?;
     Ok((
         StatusCode::CREATED,
@@ -191,7 +205,7 @@ async fn join_room(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<JoinResponse>, ApiError> {
-    let player = signed_in(&state, &headers)?;
+    let player = seat_taker(&state, &headers)?;
     let request: NameRequest = parse_body(body)?;
     Ok(Json(state.join_room(
         &code,
@@ -201,20 +215,14 @@ async fn join_room(
 }
 
 /// Opens a party link: the first caller gets a new room, everyone after that
-/// joins it. Party rooms are the only ones that seat players without an
-/// account while accounts are on. Only a missing header means that; one that
-/// does not check out is refused.
+/// joins it.
 async fn open_party(
     State(state): State<Shared>,
     Path(party): Path<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PartyResponse>, ApiError> {
-    let player = if headers.contains_key(header::AUTHORIZATION) {
-        signed_in(&state, &headers)?
-    } else {
-        None
-    };
+    let player = seat_taker(&state, &headers)?;
     let party = util::parse_party_id(&party)
         .ok_or_else(|| ApiError::bad_request("bad_party", "that is not a party id"))?;
     let request: PartyRequest = parse_body(body)?;

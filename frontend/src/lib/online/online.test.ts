@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
 import type { AccountsClient } from '@danteb/accounts-client';
 import { accountStore } from './account.svelte';
-import { accountsFor } from './accounts';
+import { accountsFor, isSignedOut, seatToken } from './accounts';
 import { createRoom, joinRoom, myRooms } from './api';
 import { backoffMs, closePolicy, formatClock, inviteLink, normalizeCode, parseInvite, socketUrl, timerLabel } from './protocol';
 import type { RoomSummary } from './protocol';
@@ -683,7 +683,7 @@ describe('signed-in play', () => {
 		accountStore.account = null;
 	});
 
-	function startSignedIn(signIn: () => Promise<string>) {
+	function startSignedIn(signIn: () => Promise<string>, extra: { onForget?: () => void; persistent?: boolean } = {}) {
 		const session = new OnlineSession({
 			code: 'K7QXD',
 			token: '',
@@ -692,7 +692,8 @@ describe('signed-in play', () => {
 			createSocket: (url) => new FakeSocket(url),
 			location: { protocol: 'https:', host: 'example.test' },
 			now: () => clockNow,
-			random: () => 0.5
+			random: () => 0.5,
+			...extra
 		});
 		return { session, socket: () => FakeSocket.all[FakeSocket.all.length - 1] };
 	}
@@ -715,16 +716,73 @@ describe('signed-in play', () => {
 		session.dispose();
 	});
 
-	it('stops with a sign-in message when there is no token', async () => {
-		const { session, socket } = startSignedIn(async () => {
-			throw new Error('signed out');
-		});
+	const signedOut = () => Object.assign(new Error('Sign in to continue.'), { code: 'signed_out' });
+
+	it('keeps an account seat and asks for a sign-in when nobody is signed in', async () => {
+		for (const persistent of [false, true]) {
+			const forget = vi.fn();
+			const { session, socket } = startSignedIn(() => Promise.reject(signedOut()), { onForget: forget, persistent });
+			const sockets = FakeSocket.all.length;
+			socket().open();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(socket().sent).toEqual([]);
+			expect(session.connection).toBe('closed');
+			expect(session.closed).toMatchObject({ reason: 'sign_in', forget: false });
+			expect(session.closed?.message).toMatch(/signed out/i);
+			// Being signed out is an answer, not a slow start: nothing is retried.
+			expect(FakeSocket.all).toHaveLength(sockets);
+			expect(forget).not.toHaveBeenCalled();
+			session.dispose();
+		}
+	});
+
+	it('keeps an account seat when accounts cannot be reached', async () => {
+		const forget = vi.fn();
+		const { session, socket } = startSignedIn(() => Promise.reject(new Error('unavailable')), { onForget: forget });
 		socket().open();
 		await vi.advanceTimersByTimeAsync(0);
-		expect(socket().sent).toEqual([]);
-		expect(session.connection).toBe('closed');
-		expect(session.closed?.message).toMatch(/sign in/i);
+		expect(session.closed).toMatchObject({ reason: 'sign_in', forget: false });
+		expect(session.closed?.message).not.toMatch(/signed out/i);
+		expect(forget).not.toHaveBeenCalled();
 		session.dispose();
+	});
+
+	it('keeps an account seat when the session is revoked, and forgets one the server denies', async () => {
+		const forget = vi.fn();
+		const { session, socket } = startSignedIn(async () => 'jwt', { onForget: forget });
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		socket().push(welcome());
+		socket().drop(4401);
+		expect(session.closed?.reason).toBe('sign_in');
+		expect(forget).not.toHaveBeenCalled();
+		session.dispose();
+
+		const other = startSignedIn(async () => 'jwt', { onForget: forget });
+		other.socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		other.socket().push({ type: 'error', code: 'bad_token', message: 'x' });
+		other.socket().drop(4401);
+		expect(other.session.closed?.reason).toBe('invalid');
+		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');
+	});
+
+	it('takes a seat by name unless there is an account to lose', async () => {
+		const client = (account: object | null, status: string, getToken: () => Promise<string>) =>
+			({ getState: () => ({ account, status }), getToken }) as unknown as AccountsClient;
+		const refuse = () => Promise.reject(signedOut());
+		const ann = { id: 'a', name: 'Ann', kind: 'full' };
+		expect(await seatToken(client(ann, 'ready', async () => 'jwt'))).toBe('jwt');
+		expect(await seatToken(client(null, 'connecting', async () => 'jwt'))).toBe('jwt');
+		expect(await seatToken(client(null, 'ready', refuse))).toBeNull();
+		const unasked = vi.fn(refuse);
+		expect(await seatToken(client(null, 'unavailable', unasked))).toBeNull();
+		expect(unasked).not.toHaveBeenCalled();
+		// Never quietly by name for someone who was shown as signed in.
+		await expect(seatToken(client(ann, 'ready', refuse))).rejects.toSatisfy(isSignedOut);
+		await expect(seatToken(client(ann, 'unavailable', () => Promise.reject(new Error('down'))))).rejects.toThrow('down');
+		expect(isSignedOut(new Error('down'))).toBe(false);
+		expect(isSignedOut(null)).toBe(false);
 	});
 
 	it('gives a party seat a few tries when the account is slow to wake up', async () => {
@@ -756,6 +814,7 @@ describe('signed-in play', () => {
 		last().push(welcome());
 		expect(session.live).toBe(true);
 		// A refusal after signing in is the server's answer, not a slow start.
+		last().push({ type: 'error', code: 'bad_token', message: 'x' });
 		last().drop(4401);
 		expect(session.connection).toBe('closed');
 		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');

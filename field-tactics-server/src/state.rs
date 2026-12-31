@@ -714,8 +714,8 @@ impl AppState {
         }
     }
 
-    /// Opens a room and seats its creator: a signed-in `player` when
-    /// accounts are on, otherwise an anonymous one with a bearer token.
+    /// Opens a room and seats its creator: a signed-in `player`, otherwise an
+    /// anonymous one with a bearer token.
     pub fn create_room(
         &self,
         req: CreateRoomRequest,

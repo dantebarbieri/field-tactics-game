@@ -159,7 +159,7 @@ export function backoffMs(attempt: number, random: () => number = Math.random): 
 
 export type CloseAction =
 	| { retry: true; minDelayMs: number }
-	| { retry: false; forget: boolean; reason: 'invalid' | 'gone' | 'replaced' | 'refused'; message: string };
+	| { retry: false; forget: boolean; reason: 'invalid' | 'gone' | 'replaced' | 'refused' | 'sign_in'; message: string };
 
 /** What to do when the socket closes with `code`. */
 export function closePolicy(code: number): CloseAction {
@@ -192,9 +192,22 @@ export function closePolicy(code: number): CloseAction {
 	}
 }
 
+/** An account's seat that this page cannot sign in to now. The account still holds it. */
+export function awaitingSignIn(signedOut: boolean): Extract<CloseAction, { retry: false }> {
+	return {
+		retry: false,
+		forget: false,
+		reason: 'sign_in',
+		message: signedOut
+			? 'You are signed out. Sign in to get back to your seat; it is kept for your account.'
+			: 'Your account could not be confirmed. Your seat is kept for it. Sign in, then rejoin.'
+	};
+}
+
 export const REASONS: Record<string, string> = {
 	not_a_player: 'Spectators can watch but not play.',
-	sign_in_required: 'Sign in to play online.',
+	sign_in_required: 'Your sign-in could not be confirmed. Sign in again, or sign out to play by name.',
+	signed_out: 'You are signed out. Sign in again, or enter a name to play without an account.',
 	accounts_unavailable: 'Sign-in is briefly unavailable. Try again in a moment.',
 	match_starting: 'The game is starting. Try again in a moment.',
 	rate_limited: 'Slow down a little.',

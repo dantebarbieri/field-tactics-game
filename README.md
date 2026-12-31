@@ -14,8 +14,8 @@ is an installable, offline-capable PWA; offline, games against the computer and
 pass-and-play still work. All art is original. Private rooms are unrated.
 Shared `danteb` accounts, Glicko-2 ratings and the realtime ranked queue are
 supported through [game-accounts](https://github.com/dantebarbieri/game-accounts)
-when the server is configured for them; without that configuration online play
-stays accountless.
+when the server is configured for them. Casual rooms never need an account;
+without that configuration all online play is accountless.
 
 The rules decisions behind each mode, with their sources and open questions, are
 in [docs/RULES-DECISIONS.md](docs/RULES-DECISIONS.md).
@@ -52,6 +52,13 @@ The site is built for the base path `/stratego` (`frontend/vite.config.ts`), in
 development too: `pnpm dev` serves http://localhost:5173/stratego/. Write links
 with `resolve` from `$app/paths` and requests with `API` from `#lib/paths.ts`;
 `src/lib/paths.test.ts` fails on a path that starts at the root of the host.
+
+`pnpm check:browser` plays through the production build in a real browser,
+behind a proxy that removes `/stratego` as the public one does: local, online,
+party and offline games, replays, the service worker, and playing while signed
+out. CI does not run it. It needs `pnpm build`,
+`cargo build -p field-tactics-server` and, once,
+`pnpm exec playwright install chromium`.
 
 ### Shared accounts packages
 

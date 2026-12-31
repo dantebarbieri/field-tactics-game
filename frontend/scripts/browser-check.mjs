@@ -1,0 +1,386 @@
+// Drives the production build in a real browser, behind a proxy that serves it at /stratego/ with
+// the prefix removed, as games.danteb.com does. Beside it are a stand-in portal at / and another
+// game at /skyjo/, to show that this game leaves them alone. Needs `pnpm build`, a server
+// (`cargo build -p field-tactics-server`) and a browser (`pnpm exec playwright install chromium`).
+//
+//   pnpm check:browser [--browser webkit] [--server path/to/field-tactics-server]
+//                      [--frontend http://127.0.0.1:8090]
+//
+// `--frontend` tests a running frontend container's nginx instead of serving build/ from here. Its
+// /api/ is not used: that always goes to the server started here.
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import * as playwright from 'playwright';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const build = join(root, 'frontend/build');
+const BASE = '/stratego';
+const { values: options } = parseArgs({
+	options: {
+		browser: { type: 'string', default: 'chromium' },
+		server: { type: 'string', default: join(root, 'target/debug/field-tactics-server') },
+		frontend: { type: 'string' }
+	}
+});
+for (const [path, fix] of [
+	[join(build, 'index.html'), 'pnpm build'],
+	[options.server, 'cargo build -p field-tactics-server']
+]) {
+	if (!existsSync(path)) {
+		console.error(`${path} is missing; run: ${fix}`);
+		process.exit(1);
+	}
+}
+
+const TYPES = {
+	'.css': 'text/css',
+	'.html': 'text/html',
+	'.js': 'text/javascript',
+	'.json': 'application/json',
+	'.png': 'image/png',
+	'.svg': 'image/svg+xml',
+	'.wasm': 'application/wasm',
+	'.webmanifest': 'application/manifest+json'
+};
+const policy = /Content-Security-Policy "([^"]+)"/.exec(readFileSync(join(root, 'docker/nginx.conf'), 'utf8'))[1];
+
+const freePort = () =>
+	new Promise((resolve) => {
+		const probe = net.createServer().listen(0, '127.0.0.1', () => {
+			const { port } = probe.address();
+			probe.close(() => resolve(port));
+		});
+	});
+
+/** What docker/nginx.conf does for files: the file, 404 for a missing build asset, else the app shell. */
+function serveFile(path, response, csp) {
+	const file = join(build, normalize(decodeURIComponent(path)));
+	const found = file.startsWith(build) && existsSync(file) && statSync(file).isFile();
+	if (!found && path.startsWith('/_app/')) return response.writeHead(404).end();
+	const served = found ? file : join(build, 'index.html');
+	response.writeHead(200, { 'content-type': TYPES[extname(served)] ?? 'application/octet-stream', 'content-security-policy': csp });
+	response.end(readFileSync(served));
+}
+
+// The accounts page the vendored client talks to, in a frame. The client that calls
+// /accounts/v1/session/... directly needs those answers here instead.
+const FRAME = `<!doctype html><script>
+	addEventListener('message', async ({ data, source, origin }) => {
+		const answer = await (await fetch('/frame/session')).json();
+		source.postMessage({ protocol: data.protocol, id: data.id, ...answer }, origin);
+	});
+</script>`;
+
+/**
+ * The shared host. With `accounts`, the game is told that players may sign in, and
+ * `accounts.answer` is what the accounts service says about the visitor.
+ */
+async function startHost(api, accounts = null) {
+	const host = { down: false, requests: [] };
+	const csp = accounts ? policy.replace("frame-src 'none'", "frame-src 'self'") : policy;
+	const page = (title) => `<!doctype html><title>${title}</title><h1>${title}</h1>`;
+	const forward = (target, path, request, response) => {
+		const { hostname, port } = new URL(target);
+		const upstream = http.request({ hostname, port, path, method: request.method, headers: request.headers }, (answer) => {
+			response.writeHead(answer.statusCode, answer.headers);
+			answer.pipe(response);
+		});
+		upstream.on('error', () => response.writeHead(502).end());
+		request.pipe(upstream);
+	};
+	const server = http.createServer(async (request, response) => {
+		const { pathname, search } = new URL(request.url, 'http://host.invalid');
+		host.requests.push(pathname);
+		const html = (body) => response.writeHead(200, { 'content-type': 'text/html' }).end(body);
+		const json = (body) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+		if (pathname === '/') return html(page('Portal'));
+		if (pathname === '/skyjo/') return html(page('Skyjo'));
+		if (pathname === BASE) return response.writeHead(302, { location: `${BASE}/` }).end();
+		if (accounts && pathname === '/frame') return html(FRAME);
+		if (accounts && pathname === '/frame/session') return json(accounts.answer);
+		if (accounts && pathname.startsWith('/v1/')) return json([]);
+		if (!pathname.startsWith(`${BASE}/`)) return response.writeHead(404).end();
+		if (host.down) return request.socket.destroy();
+		const path = pathname.slice(BASE.length);
+		if (accounts && path === '/api/meta') {
+			const meta = await (await fetch(`${api}/api/meta`)).json();
+			return json({ ...meta, accounts: { public_url: `http://${request.headers.host}` } });
+		}
+		if (path.startsWith('/api/')) return forward(api, path + search, request, response);
+		if (options.frontend) return forward(options.frontend, path + search, request, response);
+		serveFile(path, response, csp);
+	});
+	server.on('upgrade', (request, socket, head) => {
+		host.requests.push(request.url.split('?')[0]);
+		if (host.down || !request.url.startsWith(`${BASE}/api/`)) return socket.destroy();
+		if (accounts && !request.url.includes('?token=')) {
+			// An account's seat: a server with accounts opens the socket and waits for a sign-in.
+			const key = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`);
+			socket.on('error', () => {});
+			socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key.digest('base64')}\r\n\r\n`);
+			return;
+		}
+		const { hostname, port } = new URL(api);
+		const upstream = net.connect(port, hostname, () => {
+			const headers = request.rawHeaders.map((part, i) => (i % 2 ? `${part}\r\n` : `${part}: `)).join('');
+			upstream.write(`GET ${request.url.slice(BASE.length)} HTTP/1.1\r\n${headers}\r\n`);
+			upstream.write(head);
+			socket.pipe(upstream).pipe(socket);
+		});
+		upstream.on('error', () => socket.destroy());
+		socket.on('error', () => upstream.destroy());
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	host.origin = `http://localhost:${server.address().port}`;
+	host.site = host.origin + BASE;
+	host.close = () => {
+		server.close();
+		server.closeAllConnections();
+	};
+	return host;
+}
+
+let failed = 0;
+function check(ok, what, detail = '') {
+	if (!ok) failed += 1;
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${!ok && detail ? `: ${detail}` : ''}`);
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const inviteLink = (page) => page.getByLabel('Invitation link', { exact: true });
+const nameBox = (page) => page.getByLabel('Your name', { exact: true });
+const pathsOf = (page) => page.$$eval('a[href]', (links) => links.filter((link) => link.origin === location.origin).map((link) => link.pathname));
+const inside = (path) => path === '/' || path.startsWith(`${BASE}/`);
+
+async function resign(page) {
+	await button(page, 'Resign').first().click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Resign' }).click();
+}
+
+/** Starts a game against the computer and moves until the bot has answered. False if no move was found. */
+async function playAMove(page) {
+	await button(page, 'Start game').click();
+	await button(page, 'Ready').click();
+	await button(page, 'Resign').first().waitFor();
+	await page.locator('[role=group][tabindex="0"]').first().focus();
+	const press = async (key, times = 1) => {
+		for (let i = 0; i < times; i++) await page.keyboard.press(key);
+	};
+	const myMove = () => page.getByText('Your move', { exact: true }).first().isVisible();
+	// The army is dealt at random, so try each column of the front rows.
+	for (let row = 2; row < 5; row++) {
+		for (let col = 0; col < 6; col++) {
+			await press('Escape');
+			await press('ArrowDown', 8);
+			await press('ArrowLeft', 6);
+			await press('ArrowRight', col);
+			await press('ArrowUp', row);
+			await press('Enter');
+			await press('ArrowUp');
+			await press('Enter');
+			await page.waitForTimeout(150);
+			if (await myMove()) continue;
+			await page.waitForFunction(() => /Your move|Game over/.test(document.body.innerText));
+			return true;
+		}
+	}
+	return false;
+}
+
+async function checkSite(browser, host) {
+	const { origin, site } = host;
+	const errors = [];
+	const open = async (context) => {
+		const page = await context.newPage();
+		page.on('pageerror', (error) => errors.push(String(error)));
+		page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+		return page;
+	};
+	const first = await browser.newContext();
+	const ann = await open(first);
+
+	// What other games, and an older build of this one, left in the browser.
+	await ann.goto(`${origin}/`);
+	await ann.evaluate(async () => {
+		await (await caches.open('skyjo-1')).put('/skyjo/x', new Response('kept'));
+		await caches.open('stratego-old');
+		localStorage.setItem('local-history:other', 'kept');
+	});
+
+	await ann.goto(site);
+	await ann.locator('a.all-games').waitFor();
+	check(ann.url() === `${site}/`, 'home opens', ann.url());
+	check((await ann.locator('a.all-games').getAttribute('href')) === '/', '"All games" leads to the portal');
+	check((await pathsOf(ann)).every(inside), 'home links stay inside the game');
+
+	await ann.evaluate(() => navigator.serviceWorker.ready);
+	await ann.waitForFunction(async () => navigator.serviceWorker.controller && !(await caches.keys()).includes('stratego-old'));
+	const worker = await ann.evaluate(async () => ({
+		scopes: (await navigator.serviceWorker.getRegistrations()).map((registration) => registration.scope),
+		caches: await caches.keys()
+	}));
+	check(worker.scopes.join() === `${site}/`, 'the worker is scoped to the game', worker.scopes.join());
+	check(worker.caches.includes('skyjo-1'), "the worker keeps another game's cache", worker.caches.join());
+
+	await ann.locator(`a[href="${BASE}/play"]`).click();
+	await ann.waitForURL(`${site}/play`);
+	check((await ann.locator('a.all-games').count()) === 0, '"All games" is hidden where it could end a local game');
+	check(await playAMove(ann), 'local game: the computer answers a move');
+	await resign(ann);
+	await button(ann, 'Step through the game').click();
+	await ann.waitForURL(`${site}/replay?from=device`);
+	await ann.reload();
+	await button(ann, 'Hints').waitFor();
+	check(true, 'replay from this device, refreshed');
+
+	await ann.goto(`${site}/online`);
+	await nameBox(ann).fill('Ann');
+	await button(ann, 'Create room').click();
+	const invite = await inviteLink(ann).inputValue();
+	const code = invite.slice(-5);
+	check(invite === `${site}/online?code=${code}`, 'invite link', invite);
+	const bo = await open(await browser.newContext());
+	await bo.goto(invite);
+	await nameBox(bo).fill('Bo');
+	await button(bo, 'Join room').click();
+	for (const page of [ann, bo]) await button(page, 'Ready').click();
+	for (const page of [ann, bo]) await button(page, 'Resign').first().waitFor();
+	await bo.reload();
+	await button(bo, 'Resign').first().waitFor();
+	check(true, 'online game over a WebSocket, rejoined after a refresh');
+	await resign(ann);
+	await button(bo, 'Step through the game').click();
+	await bo.waitForURL(/\/stratego\/replay\/[0-9a-f]{32}$/);
+
+	const cy = await open(await browser.newContext());
+	await cy.goto(bo.url());
+	await button(cy, 'Hints').waitFor();
+	check(true, 'replay link in a fresh browser');
+	await cy.goto(`${site}/rooms/${code}`);
+	await cy.waitForURL(`${site}/online?code=${code}`);
+	check(true, '/rooms/{code} leads to the room');
+
+	const party = `${site}/party/${randomUUID()}`;
+	await cy.goto(`${party}?game=stratego#name=Cy`);
+	await cy.waitForURL(/\/stratego\/online\?code=/);
+	const shared = await inviteLink(cy).inputValue();
+	check(shared === party, 'party link is passed on', shared);
+	const di = await open(await browser.newContext());
+	await di.goto(`${shared}#name=Di`);
+	await button(di, 'Ready').waitFor();
+	await cy.waitForFunction(() => document.body.innerText.includes('Di'));
+	check(true, 'party link seats both players');
+
+	for (const path of ['/rules', '/themes', '/themes/variants', '/themes/models', '/replay']) {
+		await di.goto(site + path);
+		await di.locator('h1').first().waitFor();
+		check((await pathsOf(di)).every(inside), `${path} opens directly`);
+	}
+
+	const keys = await ann.evaluate(() => Object.keys(localStorage));
+	check(keys.includes('local-history:other'), "another game's storage is kept");
+	const foreign = keys.filter((key) => key !== 'local-history:other' && !key.startsWith('stratego.'));
+	check(foreign.length === 0, 'storage names start with the game', foreign.join());
+
+	for (const path of ['/', '/skyjo/']) {
+		await ann.goto(origin + path);
+		check(await ann.evaluate(() => navigator.serviceWorker.controller === null), `the worker does not control ${path}`);
+	}
+
+	check(errors.length === 0, 'no page errors', errors.join(' | '));
+	await ann.goto(`${site}/`);
+	await ann.waitForFunction(() => navigator.serviceWorker.controller);
+	host.down = true;
+	await ann.reload();
+	await ann.locator(`a[href="${BASE}/play"]`).waitFor();
+	check(true, 'offline: home reloads');
+	await ann.goto(party);
+	await ann.getByRole('heading', { name: 'Join the game' }).waitFor();
+	check(true, 'offline: a deep link gets the app');
+	await ann.goto(`${site}/play`);
+	check(await playAMove(ann), 'offline: the computer answers a move');
+	host.down = false;
+
+	const stray = host.requests.filter((path) => !inside(path) && !['/skyjo/', BASE, '/favicon.ico'].includes(path));
+	check(stray.length === 0, 'nothing was requested outside the game', [...new Set(stray)].join());
+}
+
+/** A server with accounts, and a visitor who has not signed in. */
+async function checkSignedOut(browser, host, accounts) {
+	const { site } = host;
+	const context = await browser.newContext();
+	const page = await context.newPage();
+	const sent = [];
+	page.on('request', (request) => request.method() === 'POST' && sent.push(request.headers().authorization ?? null));
+
+	accounts.answer = { type: 'error', code: 'signed_out' };
+	await page.goto(`${site}/online`);
+	const signIn = page.getByRole('main').getByRole('link', { name: 'Sign in' });
+	await signIn.waitFor();
+	check(await nameBox(page).isVisible(), 'signed out: the lobby asks for a name and offers to sign in');
+	await nameBox(page).fill('Ann');
+	await button(page, 'Create room').click();
+	const code = (await inviteLink(page).inputValue()).slice(-5);
+	check(sent.length === 1 && sent[0] === null, 'signed out: a room is created by name, without a token', sent.join());
+	const friend = await (await browser.newContext()).newPage();
+	await friend.goto(`${site}/online?code=${code}`);
+	await nameBox(friend).fill('Bo');
+	await button(friend, 'Join room').click();
+	await button(friend, 'Ready').waitFor();
+	check(true, 'signed out: a friend joins by name');
+
+	const seat = JSON.stringify({ code, token: '', role: 'south', name: 'Ann', account: true });
+	await page.evaluate((value) => localStorage.setItem('stratego.online.room', value), seat);
+	const kept = () => page.evaluate(() => localStorage.getItem('stratego.online.room'));
+	await page.goto(`${site}/online`);
+	await page.getByRole('alert').getByText(/Sign in to get back to your seat/).waitFor();
+	check((await signIn.count()) === 1 && (await kept()) === seat, "signed out: an account's seat asks for a sign-in and is kept");
+	await button(page, 'Back to the lobby').click();
+	await page.getByText('It is kept for your account.').waitFor();
+	check((await kept()) === seat, 'signed out: the seat is still kept in the lobby');
+
+	await page.evaluate(() => localStorage.removeItem('stratego.online.room'));
+	const account = { id: randomUUID(), name: 'Annie', kind: 'full', flag: null };
+	accounts.answer = { type: 'token', result: { access_token: 'jwt', expires_at: Math.floor(Date.now() / 1000) + 600, account } };
+	await page.goto(`${site}/online`);
+	await nameBox(page).waitFor({ state: 'detached' });
+	sent.length = 0;
+	await button(page, 'Create room').click();
+	await inviteLink(page).waitFor();
+	check(sent[0] === 'Bearer jwt', 'signed in: the room is created with the account', sent.join());
+}
+
+const state = mkdtempSync(join(tmpdir(), 'stratego-check-'));
+const port = await freePort();
+const env = { PATH: process.env.PATH, FIELD_TACTICS_PORT: String(port), FIELD_TACTICS_ADMIN_PORT: '0', STATE_DIR: state, RUST_LOG: 'warn' };
+const game = spawn(options.server, { env, stdio: 'inherit' });
+const api = `http://127.0.0.1:${port}`;
+const hosts = [];
+let browser;
+try {
+	for (let i = 0; i < 100 && !(await fetch(`${api}/api/health`).catch(() => null))?.ok; i++) {
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	browser = await playwright[options.browser].launch();
+	hosts.push(await startHost(api));
+	await checkSite(browser, hosts[0]);
+	const accounts = { answer: null };
+	hosts.push(await startHost(api, accounts));
+	await checkSignedOut(browser, hosts[1], accounts);
+} catch (error) {
+	check(false, 'the check ran to the end', String(error));
+} finally {
+	await browser?.close();
+	for (const host of hosts) host.close();
+	game.kill();
+	rmSync(state, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'browser check: ok');
+process.exit(failed ? 1 : 0);

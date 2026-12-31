@@ -158,14 +158,25 @@ A server started with `ACCOUNTS_INTERNAL_URL` signs players in with the shared
 `danteb` accounts; `GET /api/meta` then carries `accounts.public_url`. Without
 it nothing below applies and play is anonymous exactly as described elsewhere.
 
-- Except through a [party link](#post-apipartyparty_id---open-a-party-link), a
-  seat needs an account: `POST /api/rooms` and `POST /api/rooms/{code}/join` need
-  `Authorization: Bearer <game access token>` (from the accounts client's
-  `getToken("game")`). Missing or invalid: `401 sign_in_required`; the server
-  has not yet loaded the accounts keys: `503 accounts_unavailable`. The seat
-  belongs to the account, so the response has **no** `token`, and joining a
-  room the account already sits in returns that same seat. Spectating needs no
-  account.
+- Casual seats need no account. `POST /api/rooms`, `POST /api/rooms/{code}/join`
+  and `POST /api/party/{party_id}` all follow the same rule:
+  - **No `Authorization` header:** an anonymous seat. It takes the name in the
+    request (cleaned like any name), and the response has a `token` for the
+    WebSocket (`?token=`), good for that seat in that room only.
+  - **`Authorization: Bearer <game access token>`** (from the accounts client's
+    `getToken("game")`): the seat belongs to the account and takes its name. The
+    response has **no** `token`, only that account can come back to the seat,
+    and joining a room the account already sits in returns that same seat.
+  - **A header that does not check out** (invalid, expired, empty, for another
+    game): `401 sign_in_required`, never an anonymous seat. The server has not
+    yet loaded the accounts keys: `503 accounts_unavailable`.
+- Rated games, the accounts queue, `GET /api/me/rooms` and
+  `POST /api/history/local` need an account. A room the queue made has both
+  seats reserved for the matched players, so joining it any other way is
+  `409 room_full`. Spectating needs no account.
+- A game with an anonymous seat is not opened as a match with accounts. In
+  accounts history, which only covers games with a full-account seat, that seat
+  is reported as `anonymous`.
 - The WebSocket of an account seat is opened **without** `?token=`, and its
   first frame must be `{ "type": "Hello", "token": "<game access token>" }`
   within five seconds. Anything else, an invalid token, or a token for an
@@ -220,7 +231,7 @@ export interface CreateRoomRequest {
 }
 export interface CreateRoomResponse {
 	code: string;
-	token: string; // secret; keep it to reconnect
+	token?: string; // secret; keep it to reconnect. Absent for an account's seat
 	seat: Player; // the seat you got (resolves 'random')
 	room: RoomSummary;
 }
@@ -247,14 +258,15 @@ export interface JoinRequest {
 	name: string;
 }
 export interface JoinResponse {
-	token: string;
+	token?: string; // absent for an account's seat
 	seat: Player; // always the seat the creator did not take
 	room: RoomSummary;
 }
 ```
 
-`200`. Errors: `404 room_not_found`, `409 room_full` (both seats are taken: the
-client may offer to spectate instead), `400 bad_request`.
+`200`. Errors: `404 room_not_found`, `409 room_full` (both seats are taken, or
+reserved for matched players: the client may offer to spectate instead),
+`400 bad_request`.
 
 ### `POST /api/party/{party_id}` - open a party link
 
@@ -281,17 +293,9 @@ disconnects in the lobby keeps the seat for as long as the room lives, which is
 at least `room_empty_secs`: a party room is exempt from `room_unclaimed_secs`.
 The site sends a player whose waiting room has closed through the link again.
 
-No account is needed, even on a server with accounts on; party rooms are the
-only ones where that is so. Without an `Authorization` header the seat is
-anonymous: it takes `player_name` (cleaned like any name), and the response has
-a `token` for the WebSocket (`?token=`), good for that seat in that room only.
-With a valid header the seat belongs to the account, as in any other room, and
-an account that already sits there gets its seat back. A header that does not
-check out is `401 sign_in_required`, never an anonymous seat; a client may send
-the request again without it. Joining the same room by its code
-(`/api/rooms/{code}/join`) still needs an account. In accounts history an
-anonymous seat is reported as `anonymous`; a game with one is not opened as a
-match with accounts.
+No account is needed. Seats with and without one work as in any other casual
+room (see [Shared accounts](#shared-accounts)); an anonymous seat takes
+`player_name`. The same room can also be joined by its code.
 
 Errors: `400 bad_party` (not a hyphenated UUID), and those of creating and
 joining. When the party's room exists but refuses the caller (`409 room_full`),
@@ -671,7 +675,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `storage_failed` | WS | The action could not be written to the game log; it was not played. Try again. |
 | `paused` (frame type) | WS | Not an `error`: the server is paused for an update and did not play the echoed `action`. Resend it after `retry_after_ms`. |
 | `updating` | REST 503 | Room creation or join during an update pause. Try again shortly. |
-| `sign_in_required` | REST 401 | Accounts on: missing or invalid `Authorization: Bearer` token. |
+| `sign_in_required` | REST 401 | Accounts on: an `Authorization` header that does not check out, or none where an account is needed. |
 | `accounts_unavailable` | REST 503 | Accounts on, but the server cannot verify tokens yet. Try again shortly. |
 | core codes | WS | `wrong_phase`, `not_your_turn`, `already_ready`, `outside_your_half`, `cell_occupied`, `pool_empty`, `no_piece_there`, `not_your_piece`, `illegal_move`, `repeated_move`, `setup_incomplete`, `invalid_layout` (both games), plus `immovable_on_bridge_front` and `needs_mobile_piece` (Field Tactics only). `repeated_move` (Stratego only) means the same piece may not move back and forth between the same two squares three turns in a row; `view.repeat_banned` lists those moves in advance. The codes are the same `EngineErrorCode`s as the WASM session; the core's off-board and unknown-piece errors are reported as `bad_input` on the wire. |
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
@@ -693,7 +697,7 @@ An `error` frame never closes the socket by itself; only the cases marked
 | 1012 | server updating (games are kept and come back) | yes, with backoff |
 | 1013 | the server could not keep up with this connection (its outgoing queue overflowed) | yes, with backoff |
 | 4400 | too many malformed messages | no (bug) |
-| 4401 | bad token, or (accounts) sign-in required / session revoked | no: forget the saved room (an account seat can be found again in `/api/me/rooms` after signing in) |
+| 4401 | bad token, or (accounts) sign-in required / session revoked | no. After `bad_token`, forget the saved room. Otherwise it was an account's seat, and the account still holds it: keep it and ask the player to sign in |
 | 4404 | room not found / expired | no: forget the saved room |
 | 4408 | idle timeout | yes |
 | 4409 | replaced by a newer connection with this token | no |
@@ -831,7 +835,9 @@ both  <- {"type":"view","game":1,"view":{...},"report":{"mover":"south","piece_i
   and rules; the transport is identical. Offer only the variant's piece names in
   setup: the server rejects any other with `bad_input`.
 - Keep `{ code, token, seat }` in storage; on page load, `GET /api/rooms/{code}`
-  (404 means forget it) and open the WebSocket with the saved token.
+  (404 means forget it) and open the WebSocket with the saved token. An
+  account's seat has no token: keep it while the player is signed out, and ask
+  them to sign in.
 - Drive the UI from `view` / `game_over`; use `room` for names, presence,
   spectators, votes and the abandon countdown. Do not try to guess state from
   your own actions: wait for the `view`.

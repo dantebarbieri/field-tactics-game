@@ -11,7 +11,7 @@
 	import { loadName, saveEntered, saveName } from '#lib/online/saved.ts';
 
 	const ACCOUNT_WAIT_MS = 2000;
-	const ACCOUNT_LOST = 'Your seat is kept for your account, which could not be reached. Connect it at the top of the page, then try again.';
+	const ACCOUNT_LOST = 'Your seat is kept for your account. Sign in at the top of the page, then try again.';
 
 	const party = (page.params.id ?? '').toLowerCase();
 	const asked = new URLSearchParams(location.search).get('game');
