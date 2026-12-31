@@ -836,10 +836,10 @@ async fn a_replay_against_a_bot_keeps_the_bots_name() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn games_without_an_account_or_from_one_device_are_not_shared() {
+async fn games_without_an_account_are_not_shared() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
-    let server = local_server(dir.path(), fake.clone()).await;
+    let server = start(dir.path(), fake.clone(), fast_config()).await;
     let ann = full(&fake, "Ann");
     let mut anonymous = server.table(json!({ "name": "Zoe" })).await;
     start_game(&mut anonymous.south, &mut anonymous.north).await;
@@ -847,19 +847,120 @@ async fn games_without_an_account_or_from_one_device_are_not_shared() {
     let over = anonymous.north.until("game_over").await;
     let game = over["local_ref"].as_str().unwrap();
     assert_eq!(server.get(&format!("/api/replays/{game}")).await.0, 200);
+    for method in ["GET", "POST", "DELETE"] {
+        for token in [None, Some(ann.token.as_str())] {
+            let answer = ask(&server, method, &share_path(game), token).await;
+            assert_eq!(answer.status, 404, "{method}");
+        }
+    }
+}
 
-    let body = submission("game-1", local_game(3, true));
-    let (_, stored) = server.post_as(LOCAL, &body, &ann.token).await;
-    let device = stored["local_ref"].as_str().unwrap();
-    let path = format!("/api/replays/{device}");
-    assert_eq!(server.get_as(&path, &ann.token).await.0, 200);
-    for game in [game, device] {
-        for method in ["GET", "POST", "DELETE"] {
-            for token in [None, Some(ann.token.as_str())] {
-                let answer = ask(&server, method, &share_path(game), token).await;
-                assert_eq!(answer.status, 404, "{method}");
+/// Puts a marked text beside every field of every object.
+fn taint(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.values_mut().for_each(taint);
+            for key in ["display_name", "label", "note", "<img src=x>"] {
+                map.insert(key.into(), "TAINT<script>".into());
             }
         }
+        Value::Array(list) => list.iter_mut().for_each(taint),
+        _ => {}
+    }
+}
+
+fn strings(value: &Value, found: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::String(text) => _ = found.insert(text.clone()),
+        Value::Object(map) => map.values().for_each(|value| strings(value, found)),
+        Value::Array(list) => list.iter().for_each(|value| strings(value, found)),
+        _ => {}
+    }
+}
+
+/// Whether the server itself can have written `text`: a name from an enum, or
+/// the label of a move.
+fn is_known(text: &str) -> bool {
+    let move_label = |rest: &str| {
+        rest.strip_prefix("moves ").is_some_and(|cells| {
+            cells
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '→'))
+        })
+    };
+    let action = text
+        .strip_prefix("South ")
+        .or_else(|| text.strip_prefix("North "));
+    match action {
+        Some("resigns") => true,
+        Some(rest) => move_label(rest),
+        None => text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+    }
+}
+
+/// A game played in a browser is shared like any other, but everything in it
+/// was written by whoever sent it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_submitted_browser_game_is_shared_without_any_of_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let server = local_server(dir.path(), fake.clone()).await;
+    let (ann, bob) = (full(&fake, "Ann"), full(&fake, "Bob"));
+    let mut body = submission("TAINT-id", local_game(3, false));
+    taint(&mut body);
+    body["engine_build"] = "TAINT<script>".into();
+    let (status, stored) = server.post_as(LOCAL, &body, &ann.token).await;
+    assert_eq!(status, 200, "{stored}");
+    let game = stored["local_ref"].as_str().unwrap();
+    for token in [None, Some(bob.token.as_str())] {
+        let answer = ask(&server, "POST", &share_path(game), token).await;
+        assert_eq!(answer.status, 404);
+    }
+
+    assert_eq!(share(&server, "GET", game, &ann.token).await, None);
+    let link = share(&server, "POST", game, &ann.token).await.unwrap();
+    let id = hyphenated(game);
+    assert_eq!(shares(&server, &ann.token).await, json!({ &id: link }));
+    let answer = open(&server, &link).await;
+    assert_eq!(answer.status, 200);
+    for secret in ["TAINT", "script", "LOCAL", game, &id, &ann.id.to_string()] {
+        assert!(!answer.text.contains(secret), "{secret} is public");
+    }
+    let mut copy: Value = serde_json::from_str(&answer.text).unwrap();
+    let seats = copy["header"]["seats"].take();
+    assert_eq!(
+        seats,
+        json!([
+            { "seat": "south", "display_name": "Ann", "symbol": "S" },
+            { "seat": "north", "display_name": "Bot-b0", "symbol": "N", "bot": "commander" },
+        ])
+    );
+    let build = copy["engine_build"].take();
+    assert_eq!(build, field_tactics_server::store::ENGINE_BUILD);
+    let mut found = std::collections::BTreeSet::new();
+    strings(&copy, &mut found);
+    found.remove("Start");
+    let unknown: Vec<_> = found.iter().filter(|text| !is_known(text)).collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+    assert_eq!(share(&server, "DELETE", game, &ann.token).await, None);
+    assert_eq!(open(&server, &link).await.status, 404);
+
+    // Text where a known value belongs is refused when it is sent.
+    for path in [
+        "/record/game/variant",
+        "/record/game/first",
+        "/record/game/layouts/south/0/kind",
+        "/record/game/layouts/south/0/id",
+        "/record/game/actions/0/player",
+        "/record/difficulty",
+    ] {
+        let mut bad = submission(path, local_game(3, true));
+        *bad.pointer_mut(path).unwrap() = "TAINT".into();
+        assert_eq!(
+            server.post_as(LOCAL, &bad, &ann.token).await.0,
+            422,
+            "{path}"
+        );
     }
 }
 

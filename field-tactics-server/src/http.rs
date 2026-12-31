@@ -318,8 +318,7 @@ async fn get_replay(
     }
 }
 
-/// Someone who played in a finished online game with an account, and may
-/// share it.
+/// Someone who played in a finished game with an account, and may share it.
 struct Participant {
     accounts: Arc<Accounts>,
     game: FinishedGame,
@@ -336,7 +335,7 @@ fn replay_not_found() -> ApiError {
 }
 
 /// Everyone else gets the 404 of a game that does not exist, or a 503 while
-/// tokens cannot be checked. A game played on one device is not shareable.
+/// tokens cannot be checked.
 async fn participant(
     state: &Shared,
     local_ref: &str,
@@ -362,10 +361,9 @@ async fn participant(
     })
 }
 
-/// A finished game that can be shared at all.
 async fn finished_game(state: &Shared, local_ref: &str) -> Result<Option<FinishedGame>, ApiError> {
     let (state, local_ref) = (state.clone(), local_ref.to_string());
-    let game = tokio::task::spawn_blocking(move || state.finished_game(&local_ref))
+    tokio::task::spawn_blocking(move || state.finished_game(&local_ref))
         .await
         .map_err(|error| {
             tracing::error!(%error, "replay lookup panicked");
@@ -374,8 +372,7 @@ async fn finished_game(state: &Shared, local_ref: &str) -> Result<Option<Finishe
         .map_err(|error| {
             tracing::error!(%error, "replay lookup failed");
             storage_error()
-        })?;
-    Ok(game.filter(|game| !game.on_device))
+        })
 }
 
 fn share_failed(error: game_accounts::RecordError) -> ApiError {

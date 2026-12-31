@@ -376,8 +376,9 @@ interface ReplayBundle {
 
 ### Shared replays
 
-Any one seated player with an account, saved or guest, can turn a finished online
-game of either variant into a public link. The contract for every game is
+Any one seated player with an account, saved or guest, can turn a finished game of
+either variant into a public link, also one that was played in the browser and then
+sent to the history (`POST /api/history/local`). The contract for every game is
 `docs/replay-links.md` in game-accounts.
 
 | | Who | Answer |
@@ -387,9 +388,8 @@ game of either variant into a public link. The contract for every game is
 | `GET /api/shared/{token}` | anyone | the public copy, as JSON |
 
 - Everyone who may not share gets `404 replay_not_found`, as for a game that does
-  not exist: also for a live or abandoned game, a game nobody had an account in,
-  and a game played in one browser (`POST /api/history/local`), which was never
-  online. `503 accounts_unavailable` while tokens cannot be checked.
+  not exist: also for a live or abandoned game and a game nobody had an account in.
+  `503 accounts_unavailable` while tokens cannot be checked.
 - The public copy answers `404 not_shared` for every token that does not work, and
   `422 replay_unreadable` when this version cannot read the stored game. Whether the
   game is over is checked again every time a link is opened.
@@ -397,7 +397,9 @@ game of either variant into a public link. The contract for every game is
   gets `429 too_many_requests`.
 
 The public copy has the bundle's layout, so the same viewer plays it, but it is
-built field by field in `field-tactics-server/src/shared.rs`:
+built field by field in `field-tactics-server/src/shared.rs`. No text is taken from
+the stored replay, because a browser may have written it: names come from the seats,
+labels are made again from the moves, and everything else is one of a fixed set of names.
 
 ```ts
 interface PublicReplay {

@@ -1,9 +1,13 @@
-//! The public copy of a finished online game, for anyone who has a link to it.
+//! The public copy of a finished game, for anyone who has a link to it.
 //!
 //! The stored replay is read into the types below and written out again field
 //! by field, so anything else in it (the room code, the seed, how the players
 //! were matched) stays behind. Structs are taken apart without `..`: a field
 //! added to one later does not compile here until someone decides about it.
+//!
+//! A game may have been played in a browser and submitted afterwards, so no text
+//! is taken from a replay as it is: every string is one of an enum's names, a seat's
+//! name as this server stored it, or made here.
 
 use field_tactics_core::{
     AnyRecord, AnyView, Difficulty, GameRecord, GameResult, PerPlayer, Phase, Player, PlayerView,
@@ -177,7 +181,7 @@ fn publish<R: DeserializeOwned, V: DeserializeOwned>(
         game: "stratego",
         variant,
         rules_rev,
-        engine_build,
+        engine_build: build_name(engine_build),
         shared_by,
         header: PublicHeader {
             seats: [seat(Player::South, "S")?, seat(Player::North, "N")?],
@@ -186,6 +190,16 @@ fn publish<R: DeserializeOwned, V: DeserializeOwned>(
         record,
         steps,
     })
+}
+
+/// A commit, or whatever else a server was built as, but never prose or markup.
+fn build_name(name: String) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._+".contains(&b);
+    if (1..=64).contains(&name.len()) && name.bytes().all(plain) {
+        name
+    } else {
+        "unknown".into()
+    }
 }
 
 fn ds_record(record: GameRecord) -> Option<AnyRecord> {
@@ -513,10 +527,12 @@ mod tests {
         let mut other_rules = bundle.clone();
         other_rules["rules_rev"] = 1.into();
         other_rules["chat"] = "secret".into();
+        other_rules["engine_build"] = "<b>secret</b>".into();
         other_rules["steps"][1]["view_after"]["note"] = "secret".into();
         other_rules["steps"][1]["label"] = "Ben moves".into();
         let copy = build(&other_rules).unwrap();
         assert_eq!(copy.rules_rev, 1);
+        assert_eq!(copy.engine_build, "unknown");
         let text = serde_json::to_string(&copy).unwrap();
         assert!(!text.contains("secret") && !text.contains("Ben"));
 
