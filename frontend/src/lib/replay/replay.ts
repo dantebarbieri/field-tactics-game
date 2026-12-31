@@ -156,9 +156,12 @@ export function clampStep(step: number, record: GameRecord): number {
 	return Math.min(stepCount(record) - 1, Math.max(0, Math.trunc(step)));
 }
 
-/** The server's replay ids: 32 lowercase hex characters. */
-export function isLocalRef(text: string | null | undefined): text is string {
-	return typeof text === 'string' && /^[0-9a-f]{32}$/.test(text);
+/**
+ * The id a replay is kept under, from a link: written as this server writes it, or as the
+ * hyphenated UUID that accounts history links it with. Null for anything else.
+ */
+export function parseLocalRef(text: string | null | undefined): string | null {
+	return text && /^([0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(text) ? text.replaceAll('-', '') : null;
 }
 
 export const replayUrl = (localRef: string): string => `${API}/replays/${encodeURIComponent(localRef)}`;

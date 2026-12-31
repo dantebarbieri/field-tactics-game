@@ -21,10 +21,10 @@
 		clampStep,
 		exportFileName,
 		exportJson,
-		isLocalRef,
 		loadLastBots,
 		loadNotes,
 		loadStashed,
+		parseLocalRef,
 		parseReplay,
 		replayUrl,
 		ReplayError,
@@ -321,8 +321,8 @@
 			() => (engine = 'ready'),
 			() => (engine = 'failed')
 		);
-		const ref = localRef ?? page.url.searchParams.get('ref');
-		if (isLocalRef(ref)) void fetchReplay(ref);
+		const ref = parseLocalRef(localRef ?? page.url.searchParams.get('ref'));
+		if (ref) void fetchReplay(ref);
 		else if (localRef !== null) problem = 'Replay unavailable.';
 		else if (page.url.searchParams.get('from') === 'device') {
 			const stashed = loadStashed(localStorage);

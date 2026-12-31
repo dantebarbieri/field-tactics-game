@@ -282,6 +282,12 @@ async function checkSite(browser, host) {
 	await cy.goto(bo.url());
 	await button(cy, 'Hints').waitFor();
 	check(true, 'replay link in a fresh browser');
+	const linked = bo.url().replace(/(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+	for (const address of [linked, linked.replace('/replay/', '/replay?ref=')]) {
+		await cy.goto(address);
+		const opened = await button(cy, 'Hints').waitFor({ timeout: 10_000 }).then(() => true, () => false);
+		check(opened, 'replay link as accounts history writes it', address);
+	}
 	await cy.goto(`${site}/rooms/${code}`);
 	await cy.waitForURL(`${site}/online?code=${code}`);
 	check(true, '/rooms/{code} leads to the room');

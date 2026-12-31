@@ -221,9 +221,19 @@ async fn an_anonymous_party_seat_is_reported_as_anonymous() {
         local_ref.as_str()
     );
     let path = format!("/api/replays/{local_ref}");
-    assert_eq!(server.get(&path).await.0, 404);
-    assert_eq!(server.get_as(&path, token).await.0, 404);
-    assert_eq!(server.get_as(&path, &ann.token).await.0, 200);
+    // Accounts knows the game by the same id as a UUID, and links it that way.
+    let id = local_ref.parse::<Uuid>().unwrap();
+    history_of(&fake, &id.to_string()).await;
+    let linked = format!("/api/replays/{}", id.hyphenated());
+    let other = full(&fake, "Eve");
+    for path in [&path, &linked] {
+        assert_eq!(server.get(path).await.0, 404);
+        assert_eq!(server.get_as(path, token).await.0, 404);
+        assert_eq!(server.get_as(path, &other.token).await.0, 404);
+        assert_eq!(server.get_as(path, &ann.token).await.0, 200, "{path}");
+    }
+    let (_, stored) = server.get_as(&path, &ann.token).await;
+    assert_eq!(server.get_as(&linked, &ann.token).await.1, stored);
 
     let report = history_of(&fake, &local_ref).await;
     assert!(!report.rated);
@@ -426,6 +436,9 @@ async fn a_local_game_is_verified_stored_and_reported() {
     assert_eq!(server.get(&path).await.0, 404);
     let bob = full(&fake, "Bob");
     assert_eq!(server.get_as(&path, &bob.token).await.0, 404);
+    let linked = format!("/api/replays/{}", expected.hyphenated());
+    assert_eq!(server.get_as(&linked, &ann.token).await, (200, bundle));
+    assert_eq!(server.get_as(&linked, &bob.token).await.0, 404);
 }
 
 #[tokio::test]

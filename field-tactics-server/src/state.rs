@@ -579,17 +579,15 @@ impl AppState {
         local_ref: &str,
         viewer: Option<uuid::Uuid>,
     ) -> Result<Option<(Vec<u8>, bool)>, StoreError> {
-        let Some(store) = self
-            .store
-            .as_ref()
-            .filter(|_| store::is_local_ref(local_ref))
+        let (Some(store), Some(local_ref)) =
+            (self.store.as_ref(), store::parse_local_ref(local_ref))
         else {
             return Ok(None);
         };
-        let Some(bundle) = store.replay(local_ref)? else {
+        let Some(bundle) = store.replay(&local_ref)? else {
             return Ok(None);
         };
-        let seats = store.game_seats(local_ref)?.unwrap_or_default();
+        let seats = store.game_seats(&local_ref)?.unwrap_or_default();
         let accounts: Vec<uuid::Uuid> = [seats.south, seats.north]
             .into_iter()
             .flatten()

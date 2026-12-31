@@ -330,7 +330,8 @@ handed out again by that server run.
 
 Only on a server that keeps games (`STATE_DIR` set). `local_ref` is the
 32-character id in `game_over.local_ref` (and `welcome.local_ref` once the game
-is over). `200` with the replay bundle (JSON, immutable, cacheable) for a
+is over); the same id as a hyphenated UUID, which is how accounts knows the game
+and links it, works too. `200` with the replay bundle (JSON, immutable, cacheable) for a
 finished game; `404 replay_not_found` for a game still in progress, an abandoned
 or unknown one, and on a server without storage, so a replay never shows a game
 being played. When any human seat held an account (full or guest), the request

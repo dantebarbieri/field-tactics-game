@@ -7,9 +7,9 @@ import { loadEngine } from '#lib/engine/wasm.ts';
 import {
 	clampStep,
 	exportJson,
-	isLocalRef,
 	loadNotes,
 	loadStashed,
+	parseLocalRef,
 	parseReplay,
 	saveNotes,
 	ReplayError,
@@ -163,9 +163,29 @@ describe('loading a replay', () => {
 		expect(clampStep(-3, record)).toBe(0);
 		expect(clampStep(last + 5, record)).toBe(last);
 		expect(clampStep(Number.NaN, record)).toBe(0);
-		expect(isLocalRef('0123456789abcdef0123456789abcdef')).toBe(true);
-		expect(isLocalRef('../etc/passwd')).toBe(false);
-		expect(isLocalRef(null)).toBe(false);
+	});
+
+	it('opens a replay by its stored id or by the UUID accounts history links', () => {
+		const stored = '150f23d2d2887f9b8687915a5f0431d5';
+		const linked = '150f23d2-d288-7f9b-8687-915a5f0431d5';
+		expect(parseLocalRef(stored)).toBe(stored);
+		expect(parseLocalRef(linked)).toBe(stored);
+		for (const wrong of [
+			null,
+			'',
+			'../etc/passwd',
+			stored.toUpperCase(),
+			linked.toUpperCase(),
+			stored.slice(1),
+			linked.slice(1),
+			`{${linked}}`,
+			`${linked}\n`,
+			'150f23d2d288-7f9b-8687-915a5f0431d5',
+			'150f23d-2d288-7f9b-8687-915a5f0431d5',
+			'g50f23d2-d288-7f9b-8687-915a5f0431d5'
+		]) {
+			expect(parseLocalRef(wrong)).toBeNull();
+		}
 	});
 });
 
