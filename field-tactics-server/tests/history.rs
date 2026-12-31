@@ -527,6 +527,8 @@ async fn local_submissions_are_rate_limited_per_account() {
 }
 
 // Public links to replays (`docs/replay-links.md` in game-accounts).
+// These play on while the last game is still being reported. Writing a move waits
+// for the database on its own thread, so the report needs another one to finish.
 
 struct Answer {
     status: u16,
@@ -582,7 +584,7 @@ fn hyphenated(local_ref: &str) -> String {
     local_ref.parse::<Uuid>().unwrap().hyphenated().to_string()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn players_share_a_replay_with_links_of_their_own() {
     for variant in ["stratego", "field_tactics"] {
         let dir = tempfile::tempdir().unwrap();
@@ -710,7 +712,7 @@ async fn players_share_a_replay_with_links_of_their_own() {
 
 /// Every way to a public copy asks again whether the game is over, so even a
 /// link and a replay that should not be there show nothing.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_game_is_never_public() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -766,7 +768,7 @@ async fn a_live_game_is_never_public() {
     share(&server, "POST", &second, &ann.token).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn links_and_games_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -805,7 +807,7 @@ async fn links_and_games_survive_a_restart() {
     assert_eq!(answer.status, 404);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replay_against_a_bot_keeps_the_bots_name() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -833,7 +835,7 @@ async fn a_replay_against_a_bot_keeps_the_bots_name() {
     assert!(!text.contains(&Uuid::from_u128(0xB0).to_string()));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn games_without_an_account_or_from_one_device_are_not_shared() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -861,7 +863,7 @@ async fn games_without_an_account_or_from_one_device_are_not_shared() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_replay_is_not_shared_but_its_link_can_be_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -894,7 +896,7 @@ async fn an_unreadable_replay_is_not_shared_but_its_link_can_be_stopped() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replay_links_are_rate_limited() {
     use field_tactics_server::limits::{MAX_SHARED_VIEWS, MAX_SHARES};
     let dir = tempfile::tempdir().unwrap();
@@ -921,7 +923,7 @@ async fn replay_links_are_rate_limited() {
     assert_eq!(from("POST", &change, "192.0.2.1").await, 429);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_without_accounts_cannot_share() {
     let server = TestServer::start(fast_config()).await;
     for path in ["/api/shares", &share_path(&"0".repeat(32))] {
