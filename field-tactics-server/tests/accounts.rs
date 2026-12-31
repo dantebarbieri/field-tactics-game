@@ -8,14 +8,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Client, Rng, TestServer, fast_config, play_against_bot, start_game};
+use common::{
+    Client, Rng, StrictAccounts, TestServer, fast_config, play_against_bot, play_out, start_game,
+};
 use field_tactics_server::Config;
 use field_tactics_server::accounts::Accounts;
 use game_accounts::client::{AccountsClient, unix_now};
 use game_accounts::fake::{FakeAccounts, FakeIssuer, FakeMatch};
 use game_accounts::protocol::{
-    AccessClaims, AccountKind, AccountsEvent, BotProfile, EventEnvelope, MatchSource, RoomStart,
-    Seat, Terminal, TimeControl,
+    AccessClaims, AccountKind, AccountsEvent, BotProfile, EventEnvelope, MatchSource, OutcomeKind,
+    RoomStart, Seat, Terminal, TimeControl,
 };
 use game_accounts::store::Store;
 use serde_json::{Value, json};
@@ -67,10 +69,10 @@ async fn start_configured(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -
     .await;
     let url = format!("sqlite:{}?mode=rwc", dir.join("game.db").display());
     let store = Store::connect(&url).await.unwrap();
-    let client =
-        AccountsClient::with_transport(ISSUER, "stratego", store, fake.clone(), unix_now())
-            .await
-            .unwrap();
+    let transport = Arc::new(StrictAccounts(fake.clone()));
+    let client = AccountsClient::with_transport(ISSUER, "stratego", store, transport, unix_now())
+        .await
+        .unwrap();
     client
         .apply_event(
             EventEnvelope {
@@ -541,6 +543,61 @@ async fn casual_game_is_opened_and_reported() {
     };
     assert_eq!(place(seat_of(bob.id)), 1);
     assert_eq!(place(seat_of(ann.id)), 2);
+    let [outcome] = &game.outcomes[..] else {
+        panic!("expected one seat outcome, got {:?}", game.outcomes);
+    };
+    assert_eq!(outcome.kind, OutcomeKind::Resign);
+    assert_eq!(outcome.seat, seat_of(ann.id));
+}
+
+/// Checks the report of a game played to its end, with `over` its last frame.
+/// Accounts takes no seat outcome for a player who saw the game through, and
+/// a refused one would hold the result back.
+async fn check_played_out(fake: &FakeAccounts, code: &str, over: &Value, south: Uuid, north: Uuid) {
+    let mut game = opened_match(fake, code).await;
+    eventually("the result to reach accounts", || {
+        game = fake.match_state(game.open.local_ref).unwrap();
+        game.terminal.is_some()
+    })
+    .await;
+    assert!(game.outcomes.is_empty(), "{:?}", game.outcomes);
+    let Some(Terminal::Result(result)) = game.terminal else {
+        panic!("expected a result, got {:?}", game.terminal);
+    };
+    let loser = match over["result"]["winner"].as_str() {
+        Some("south") => Some(north),
+        Some(_) => Some(south),
+        None => None,
+    };
+    assert_eq!(result.placements.len(), 2);
+    for seat in &game.open.seats {
+        let placement = result.placements.iter().find(|p| p.seat == seat.seat);
+        let place = if loser == Some(seat.account_id) { 2 } else { 1 };
+        assert_eq!(placement.unwrap().place, place, "{over}");
+    }
+}
+
+// More than one worker, here and in the queue test below: a move's commit blocks
+// its thread, and would wait on the ledger's own writes if both shared one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn games_played_to_the_end_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, fake) = start(dir.path()).await;
+    let ann = sign_in(&fake, "Ann");
+    let bob = sign_in(&fake, "Bob");
+    for (body, draw) in [
+        (json!({ "seat": "south" }), false),
+        (
+            json!({ "seat": "south", "rules": { "idle_plies_draw": 1 } }),
+            true,
+        ),
+    ] {
+        let (code, mut south, mut north) = signed_in_table(&server, &ann, &bob, body).await;
+        let views = start_game(&mut south, &mut north).await;
+        let over = play_out(&mut south, &mut north, &mut [], views, &mut Rng::new(7)).await;
+        assert_eq!(over["result"]["winner"].is_null(), draw, "{over}");
+        check_played_out(&fake, &code, &over, ann.id, bob.id).await;
+    }
 }
 
 #[tokio::test]
@@ -800,6 +857,7 @@ async fn a_party_game_is_never_rated() {
         client.send(json!({ "type": "rematch" })).await;
     }
     first.view_where("game 2", |f| f["game"] == 2).await;
+    eventually("the party result", || fake.result_count() == 1).await;
     let opened = || {
         fake.calls()
             .iter()
@@ -845,7 +903,7 @@ async fn revoked_session_is_closed() {
     assert_eq!(north.closed, None);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_room_opens_when_both_players_arrive() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -917,10 +975,11 @@ async fn queue_room_opens_when_both_players_arrive() {
             .iter()
             .any(|(method, path, _)| method == "PUT" && path.starts_with("/internal/v1/matches/"))
     );
-    start_game(&mut south, &mut north).await;
-    north.send(json!({ "type": "resign" })).await;
-    south.until("game_over").await;
-    eventually("the rated result", || fake.result_count() == 1).await;
+    assert!(opened_match(&fake, &code).await.open.rated);
+    let views = start_game(&mut south, &mut north).await;
+    let over = play_out(&mut south, &mut north, &mut [], views, &mut Rng::new(7)).await;
+    assert!(over["result"]["winner"].is_string(), "{over}");
+    check_played_out(&fake, &code, &over, ann.id, bob.id).await;
 }
 
 #[tokio::test]
@@ -1190,6 +1249,9 @@ async fn forfeits_are_withheld_while_accounts_is_unreachable() {
     assert_eq!(over["result"]["winner"], "north");
     assert_eq!(over["result"]["reason"], "timeout");
     eventually("the forfeit result", || fake.result_count() == 1).await;
+    let game = opened_match(&fake, &code).await;
+    let kinds: Vec<_> = game.outcomes.iter().map(|o| o.kind.clone()).collect();
+    assert_eq!(kinds, [OutcomeKind::Timeout]);
 }
 
 /// Forward-compatible: should the accounts queue seat a bot, the room seats

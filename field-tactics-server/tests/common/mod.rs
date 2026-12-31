@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use field_tactics_server::{AppState, Config, app_with_state};
 use futures_util::{SinkExt, StreamExt};
+use game_accounts::client::{EventStream, Transport, WireResponse};
+use game_accounts::fake::FakeAccounts;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -504,4 +506,79 @@ pub async fn play_out(
         }
     }
     panic!("the game did not end within 5000 plies");
+}
+
+/// The fake accounts service, with the checks the real one makes on seat
+/// outcomes and results (`server/src/matches.rs` in game-accounts) that the
+/// fake leaves out.
+pub struct StrictAccounts(pub Arc<FakeAccounts>);
+
+impl StrictAccounts {
+    fn refusal(&self, path: &str, body: &Value) -> Option<&'static str> {
+        let (id, operation) = path
+            .strip_prefix("/internal/v1/matches/")?
+            .split_once('/')?;
+        let game = self.0.match_state(id.parse().ok()?)?;
+        if operation == "seat-outcomes" {
+            let finished = body["kind"] == "finished";
+            return if finished != body["place"].is_u64() {
+                Some("invalid_outcome")
+            } else if game.terminal.is_some() {
+                Some("match_not_open")
+            } else if finished && game.open.pool != "sorry:ffa4-playout" {
+                Some("outcome_not_supported")
+            } else {
+                None
+            };
+        }
+        if operation != "result" {
+            return None;
+        }
+        let placements = body["payload"]["placements"].as_array()?;
+        let place = |seat: u16| {
+            placements
+                .iter()
+                .find(|p| p["seat"] == seat)
+                .and_then(|p| p["place"].as_u64())
+        };
+        let seats: Vec<u16> = game.open.seats.iter().map(|s| s.seat).collect();
+        if placements.len() != seats.len() || seats.iter().any(|s| place(*s).is_none()) {
+            return Some("invalid_placements");
+        }
+        let forfeited = |seat: &u16| game.outcomes.iter().any(|o| o.seat == *seat);
+        let (out, stayed): (Vec<u16>, Vec<u16>) = seats.iter().partition(|s| forfeited(s));
+        if out
+            .iter()
+            .any(|f| stayed.iter().any(|s| place(*f) <= place(*s)))
+        {
+            return Some("forfeiter_above_finisher");
+        }
+        let mut ranked: Vec<u64> = seats.iter().filter_map(|s| place(*s)).collect();
+        ranked.sort_unstable();
+        let gap = (0..ranked.len())
+            .any(|i| (i == 0 || ranked[i - 1] != ranked[i]) && ranked[i] != i as u64 + 1);
+        gap.then_some("invalid_rank_sequence")
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for StrictAccounts {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<WireResponse, String> {
+        if let Some(error) = body.as_ref().and_then(|body| self.refusal(path, body)) {
+            return Ok(WireResponse {
+                status: if error == "match_not_open" { 409 } else { 422 },
+                body: json!({ "error": error }),
+            });
+        }
+        self.0.request(method, path, body).await
+    }
+
+    async fn events(&self, cursor: Option<u64>) -> Result<EventStream, String> {
+        self.0.events(cursor).await
+    }
 }

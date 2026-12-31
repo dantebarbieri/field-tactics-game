@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Client, TestServer, fast_config, start_game};
+use common::{Client, StrictAccounts, TestServer, fast_config, start_game};
 use field_tactics_server::Config;
 use field_tactics_server::accounts::Accounts;
 use game_accounts::client::{AccountsClient, unix_now};
@@ -63,10 +63,10 @@ async fn start(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -> TestServe
     .await;
     let url = format!("sqlite:{}?mode=rwc", dir.join("game.db").display());
     let store = Store::connect(&url).await.unwrap();
-    let client =
-        AccountsClient::with_transport(ISSUER, "stratego", store, fake.clone(), unix_now())
-            .await
-            .unwrap();
+    let transport = Arc::new(StrictAccounts(fake.clone()));
+    let client = AccountsClient::with_transport(ISSUER, "stratego", store, transport, unix_now())
+        .await
+        .unwrap();
     client
         .apply_event(
             EventEnvelope {
