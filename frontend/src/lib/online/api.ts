@@ -1,6 +1,7 @@
 // The REST side of the online protocol: meta, create, join, spectate and look up a room.
 
 import type { AnyRuleSet, Variant } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 import { REASONS, type Entered, type MyRoom, type RoomSummary, type ServerMeta } from './protocol';
 
 export class ApiError extends Error {
@@ -23,7 +24,7 @@ async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fet
 	const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 	let response: Response;
 	try {
-		response = await fetcher(`/api${path}`, {
+		response = await fetcher(`${API}${path}`, {
 			...init,
 			signal: controller.signal,
 			headers: {

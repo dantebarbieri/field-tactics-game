@@ -104,7 +104,7 @@ describe('loading a replay', () => {
 	it('matches the engine rules revision and links replays by id', () => {
 		const core = readFileSync(fileURLToPath(new URL('../../../../field-tactics-core/src/lib.rs', import.meta.url)), 'utf8');
 		expect(core).toContain(`pub const RULES_REV: u32 = ${RULES_REV};`);
-		expect(replayPageHref('ab'.repeat(16))).toBe(`/replay/${'ab'.repeat(16)}`);
+		expect(replayPageHref('ab'.repeat(16))).toBe(`/stratego/replay/${'ab'.repeat(16)}`);
 	});
 
 	it('keeps a finished game on this device for the replay page', () => {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { botsFromNames, NO_BOTS, shownName, type BotSeats } from '#lib/bots.ts';
 	import BotBadge from '#lib/components/BotBadge.svelte';
@@ -340,7 +341,7 @@
 {/snippet}
 
 <main class="replay">
-	<a class="back" href="/">← Menu</a>
+	<a class="back" href={resolve('/')}>← Menu</a>
 	<h1>Replay</h1>
 
 	{#if engine === 'failed'}

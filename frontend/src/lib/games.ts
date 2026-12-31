@@ -4,8 +4,8 @@
 
 import { VARIANTS, type Variant } from './engine/types';
 
-/** The portal that lists every game. */
-export const ALL_GAMES_URL = 'https://accounts.danteb.com/';
+/** The portal that lists every game, at the root of the shared host. */
+export const ALL_GAMES_URL = '/';
 
 export interface GameInfo {
 	id: Variant;

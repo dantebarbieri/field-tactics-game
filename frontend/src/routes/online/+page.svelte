@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { NO_BOTS, shownNames } from '#lib/bots.ts';
 	import GamePicker from '#lib/components/GamePicker.svelte';
@@ -76,7 +77,7 @@
 	const offer = $derived(viewer ? rematchOffer(room, viewer, names) : null);
 	/** A party's own link needs no account, so it is the one to pass on. */
 	const link = $derived(
-		session ? (saved?.party ? `${location.origin}/party/${saved.party}` : inviteLink(location.origin, session.code)) : ''
+		session ? (saved?.party ? `${location.origin}${resolve('/party/[id]', { id: saved.party })}` : inviteLink(location.origin, session.code)) : ''
 	);
 	const roomGame = $derived(gameInfo(room?.variant ?? 'field_tactics'));
 	const absent = $derived.by(() => {
@@ -149,7 +150,8 @@
 		lost = () => {
 			lost = null;
 			forgetRoom();
-			void goto(`/party/${seat.party}${seat.game ? `?game=${seat.game}` : ''}`, {
+			const party = resolve('/party/[id]', { id: seat.party! });
+			void goto(seat.game ? `${party}?game=${seat.game}` : party, {
 				replaceState: true,
 				state: { back: { name: seat.name, how, account: reason === 'invalid' && seat.account === true } }
 			});
@@ -295,7 +297,7 @@
 		if (finished) forgetRoom();
 		session?.dispose();
 		session = null;
-		void goto('/');
+		void goto(resolve('/'));
 	}
 
 	async function copy(text: string, what: 'code' | 'link') {
@@ -472,7 +474,7 @@
 	</main>
 {:else}
 	<main class="new">
-		<a class="back" href="/">← Menu</a>
+		<a class="back" href={resolve('/')}>← Menu</a>
 		<h1>Play with a friend</h1>
 		{#if accounts}
 			<p class="lede">Make a private room, then send your friend the code or the link. These games are not rated.</p>

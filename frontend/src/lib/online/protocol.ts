@@ -1,6 +1,7 @@
 // The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
 // description; the Rust server types are the source of truth.
 
+import { resolve } from '$app/paths';
 import type {
 	AnyRuleSet,
 	Difficulty,
@@ -13,6 +14,7 @@ import type {
 	PlayerView,
 	Variant
 } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 
 export type Role = Player | 'spectator';
 export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
@@ -136,12 +138,12 @@ export function parseInvite(input: string): string | null {
 }
 
 export function inviteLink(origin: string, code: string): string {
-	return `${origin}/online?code=${encodeURIComponent(code)}`;
+	return `${origin}${resolve(`/online?code=${encodeURIComponent(code)}`)}`;
 }
 
 export function socketUrl(location: { protocol: string; host: string }, code: string, token: string): string {
 	const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-	const base = `${scheme}://${location.host}/api/rooms/${encodeURIComponent(code)}/ws`;
+	const base = `${scheme}://${location.host}${API}/rooms/${encodeURIComponent(code)}/ws`;
 	// A signed-in seat has no room token; it sends a Hello frame instead.
 	return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }

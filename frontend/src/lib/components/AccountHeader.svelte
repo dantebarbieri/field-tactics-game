@@ -15,7 +15,7 @@
 	let height = $state(0);
 	// A game on this device is not saved, so nothing here may take its player away by accident. An
 	// online seat is kept, and /online offers to rejoin it.
-	const allGames = $derived(page.url.pathname !== '/play');
+	const allGames = $derived(page.route.id !== '/play');
 	const shown = $derived(allGames || accountStore.client !== null);
 
 	onMount(() => {

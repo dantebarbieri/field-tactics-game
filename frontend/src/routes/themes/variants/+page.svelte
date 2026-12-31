@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import Board from '#lib/components/Board.svelte';
 	import PieceToken from '#lib/components/PieceToken.svelte';
 	import { motion } from '#lib/motion.svelte.ts';
@@ -36,7 +37,7 @@
 				original <strong>placeholder art</strong>, still in progress.
 			</p>
 		</div>
-		<a class="back" href="/themes">← Back to the preview</a>
+		<a class="back" href={resolve('/themes')}>← Back to the preview</a>
 	</header>
 
 	{#each flat as theme (theme.id)}
@@ -109,13 +110,13 @@
 			<h2 id="h-3d">3D</h2>
 			<p class="blurb">
 				Three model families to choose from, all low-poly and generated in code. Open a sheet to see every piece up
-				close, or pick one on the <a href="/themes?theme=3d">preview page</a>.
+				close, or pick one on the <a href={resolve('/themes?theme=3d')}>preview page</a>.
 			</p>
 			<ul class="links">
 				{#each MODEL_LINKS as model (model.id)}
 					<li>
-						<a href={`/themes/models?set=${model.id}`}>{model.label}</a>
-						<span class="small">· <a href={`/themes?theme=3d&piece=${model.id}`}>on the board</a></span>
+						<a href={resolve(`/themes/models?set=${model.id}`)}>{model.label}</a>
+						<span class="small">· <a href={resolve(`/themes?theme=3d&piece=${model.id}`)}>on the board</a></span>
 					</li>
 				{/each}
 			</ul>

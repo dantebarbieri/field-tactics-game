@@ -134,15 +134,15 @@ describe('room codes and links', () => {
 		expect(normalizeCode(' k7qxd ')).toBe('K7QXD');
 		expect(normalizeCode('K7QX')).toBeNull();
 		expect(normalizeCode('K7QXO')).toBeNull();
-		expect(parseInvite('https://games.example/online?code=k7qxd')).toBe('K7QXD');
+		expect(parseInvite('https://games.example/stratego/online?code=k7qxd')).toBe('K7QXD');
 		expect(parseInvite('/online?code=K7QXD&x=1')).toBe('K7QXD');
 		expect(parseInvite('hello world')).toBeNull();
 		expect(parseInvite('')).toBeNull();
 	});
 
 	it('builds the invitation link and the socket address', () => {
-		expect(inviteLink('https://games.example', 'K7QXD')).toBe('https://games.example/online?code=K7QXD');
-		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', 'tok')).toBe('wss://a.test/api/rooms/K7QXD/ws?token=tok');
+		expect(inviteLink('https://games.example', 'K7QXD')).toBe('https://games.example/stratego/online?code=K7QXD');
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', 'tok')).toBe('wss://a.test/stratego/api/rooms/K7QXD/ws?token=tok');
 		expect(socketUrl({ protocol: 'http:', host: 'localhost:5173' }, 'K7QXD', 'tok')).toMatch(/^ws:\/\/localhost:5173\//);
 	});
 
@@ -181,7 +181,7 @@ describe('reconnect policy', () => {
 describe('OnlineSession', () => {
 	it('is not live until the server has sent a welcome', () => {
 		const { session, socket } = start();
-		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws?token=secret-token');
+		expect(socket().url).toBe('wss://example.test/stratego/api/rooms/K7QXD/ws?token=secret-token');
 		socket().open();
 		expect(session.live).toBe(false);
 		expect(session.hasView).toBe(false);
@@ -577,9 +577,9 @@ describe('saved room', () => {
 		expect(loadSaved(store)).toBeNull();
 		saveRoom({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' }, store);
 		expect(loadSaved(store)).toEqual({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' });
-		data.set('field-tactics.online.room', '{"code":1}');
+		data.set('stratego.online.room', '{"code":1}');
 		expect(loadSaved(store)).toBeNull();
-		data.set('field-tactics.online.room', 'not json');
+		data.set('stratego.online.room', 'not json');
 		expect(loadSaved(store)).toBeNull();
 	});
 });
@@ -638,12 +638,12 @@ describe('signed-in play', () => {
 			return new Response(JSON.stringify({ rooms: [{ seat: 'south', room: room() }] }), { status: 200 });
 		}) as unknown as typeof fetch;
 		const rooms = await myRooms('jwt', fetcher);
-		expect(asked).toBe('/api/me/rooms Bearer jwt');
+		expect(asked).toBe('/stratego/api/me/rooms Bearer jwt');
 		expect(rooms.map((entry) => entry.room.code)).toEqual(['K7QXD']);
 	});
 
 	it('leaves the token off the socket URL of a signed-in seat', () => {
-		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', '')).toBe('wss://a.test/api/rooms/K7QXD/ws');
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', '')).toBe('wss://a.test/stratego/api/rooms/K7QXD/ws');
 	});
 
 	it('keeps the account flag of a saved seat', () => {
@@ -700,7 +700,7 @@ describe('signed-in play', () => {
 	it('signs in with a Hello frame on every connection', async () => {
 		let n = 0;
 		const { session, socket } = startSignedIn(async () => `jwt-${++n}`);
-		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws');
+		expect(socket().url).toBe('wss://example.test/stratego/api/rooms/K7QXD/ws');
 		socket().open();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(socket().frames()).toEqual([{ type: 'Hello', token: 'jwt-1' }]);

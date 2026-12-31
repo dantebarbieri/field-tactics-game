@@ -1,7 +1,7 @@
 # Local / standalone use.
 #
 #   docker compose up -d --build
-#   open http://localhost:${FIELD_TACTICS_FRONTEND_PORT:-8090}
+#   open http://localhost:${FIELD_TACTICS_FRONTEND_PORT:-8090}/stratego/
 #
 # The backend joins only an internal network: nothing outside the compose
 # project can reach it, and the frontend's nginx is the single way in. A

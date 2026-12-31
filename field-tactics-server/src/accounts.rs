@@ -1,4 +1,4 @@
-//! Shared accounts (accounts.danteb.com): sign-in, rated matches and the
+//! Shared accounts (games.danteb.com/accounts): sign-in, rated matches and the
 //! accounts queue. Everything here is off unless `ACCOUNTS_INTERNAL_URL` is
 //! set; without it the server behaves exactly as it did before accounts.
 

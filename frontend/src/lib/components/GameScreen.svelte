@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { replayPageHref, saveLastBots, saveNotes, stashReplay } from '#lib/replay/replay.ts';
 	import { shownNames } from '#lib/bots.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
@@ -71,7 +72,7 @@
 		if (replayRef) saveNotes(localStorage, replayRef, notes, mySeat);
 		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north }, notes, mySeat);
 		if (kept) saveLastBots(localStorage, session.bots);
-		const href = replayRef ? replayPageHref(replayRef) : kept ? '/replay?from=device' : null;
+		const href = replayRef ? replayPageHref(replayRef) : kept ? resolve('/replay?from=device') : null;
 		if (href) void goto(href);
 	}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { onMount, tick } from 'svelte';
 	import Board from '#lib/components/Board.svelte';
 	import CapturedBank from '#lib/components/CapturedBank.svelte';
@@ -27,12 +28,12 @@
 			return null;
 		}
 	}
-	const stored = read('ft.theme');
+	const stored = read('stratego.theme');
 	const wanted = params.get('theme') ?? stored;
 
 	function storedChoices(): Partial<Record<ThemeId, StyleChoice>> {
 		try {
-			return JSON.parse(read('ft.style') ?? '{}') ?? {};
+			return JSON.parse(read('stratego.style') ?? '{}') ?? {};
 		} catch {
 			return {};
 		}
@@ -151,7 +152,7 @@
 	function pickTheme(next: ThemeId) {
 		theme = next;
 		try {
-			localStorage.setItem('ft.theme', next);
+			localStorage.setItem('stratego.theme', next);
 		} catch {
 			/* storage may be unavailable */
 		}
@@ -160,7 +161,7 @@
 	function pickChoice(part: keyof StyleChoice, id: string) {
 		choices[theme][part] = id;
 		try {
-			localStorage.setItem('ft.style', JSON.stringify($state.snapshot(choices)));
+			localStorage.setItem('stratego.style', JSON.stringify($state.snapshot(choices)));
 		} catch {
 			/* storage may be unavailable */
 		}
@@ -195,7 +196,7 @@
 				<strong>placeholder art</strong>, still in progress.
 			</p>
 		</div>
-		<a class="back" href="/">Home</a>
+		<a class="back" href={resolve('/')}>Home</a>
 	</header>
 
 	<section class="controls" aria-label="Preview controls">
@@ -349,7 +350,7 @@
 					<li>The river is the main animation{theme === '2d' || theme === '8bit' ? ', with a very gentle grass sway' : ''}; the Regiment's banner ripples. All of it stops under reduced motion.</li>
 					<li>{theme === '3d' ? 'Fixed camera, no panning.' : 'Same layout and tap targets in every style.'}</li>
 				</ul>
-				<p class="small"><a href="/themes/variants">Compare every piece design and ground side by side →</a></p>
+				<p class="small"><a href={resolve('/themes/variants')}>Compare every piece design and ground side by side →</a></p>
 			</section>
 
 			{#if !revealed}

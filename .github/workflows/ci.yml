@@ -113,3 +113,8 @@ jobs:
       - name: Check the nginx configuration
         if: matrix.image == 'frontend'
         run: docker run --rm field-tactics-frontend:ci nginx -t
+      - name: Smoke test the frontend
+        if: matrix.image == 'frontend'
+        run: |
+          docker run -d --name frontend -p 8090:80 field-tactics-frontend:ci
+          bash scripts/smoke-frontend.sh http://127.0.0.1:8090

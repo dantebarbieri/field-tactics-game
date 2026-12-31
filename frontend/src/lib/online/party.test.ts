@@ -39,7 +39,7 @@ describe('opening a party', () => {
 		const entered = await openParty(PARTY, { name: 'Mom', variant: 'stratego', bearer: 'jwt' }, fetcher);
 		expect(entered).toMatchObject({ code: 'K7QXD', token: 'tok', seat: 'north', created: true });
 		const [url, init] = vi.mocked(fetcher).mock.calls[0];
-		expect(url).toBe(`/api/party/${PARTY}`);
+		expect(url).toBe(`/stratego/api/party/${PARTY}`);
 		expect(JSON.parse(init!.body as string)).toEqual({ player_name: 'Mom', variant: 'stratego' });
 		expect((init!.headers as Record<string, string>).authorization).toBe('Bearer jwt');
 	});

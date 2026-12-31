@@ -1,7 +1,7 @@
 # Stratego (field-tactics-game)
 
 A web game of hidden armies with two clearly separate modes, one codebase and
-one site (to be served at `stratego.danteb.com`):
+one site (to be served at `games.danteb.com/stratego/`):
 
 | Mode               | Rules                                                          | Board                                       |
 | ------------------ | -------------------------------------------------------------- | ------------------------------------------- |
@@ -38,7 +38,7 @@ WebSocket; the server owns the game and never sends a player the other side's
 hidden pieces. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the wire protocol
 and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for what a host must provide.
 
-Run the whole site locally with Docker (serves on http://localhost:8090):
+Run the whole site locally with Docker (serves on http://localhost:8090/stratego/):
 
 ```sh
 docker compose up -d --build
@@ -47,6 +47,11 @@ docker compose up -d --build
 Rust checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
 and `cargo test --workspace`. Frontend checks (Node 22.17 or newer), from `frontend/`: `pnpm build:wasm`,
 then `pnpm check`, `pnpm test` and `pnpm build`.
+
+The site is built for the base path `/stratego` (`frontend/vite.config.ts`), in
+development too: `pnpm dev` serves http://localhost:5173/stratego/. Write links
+with `resolve` from `$app/paths` and requests with `API` from `#lib/paths.ts`;
+`src/lib/paths.test.ts` fails on a path that starts at the root of the host.
 
 ### Shared accounts packages
 

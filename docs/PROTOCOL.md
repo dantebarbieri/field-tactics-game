@@ -10,8 +10,10 @@ original, `variant: "field_tactics"`, the default) or classic Stratego
 (`variant: "stratego"`). Both use the same messages; only the piece names, the
 board and the rules object differ. See [Variants](#variants).
 
-Everything is JSON. REST lives under `/api` on the same origin as the site
-(nginx proxies `/api/` to the backend, WebSockets included). All game types
+Everything is JSON. REST lives under `/api` below the site's own address
+(nginx proxies `/api/` to the backend, WebSockets included). Browsers ask for
+`/stratego/api/...`; the public proxy removes `/stratego`, so the routes here
+are the ones the server sees. All game types
 (`PlayerView`, `MoveReport`, `GameRecord`, `GameResult`, `RuleSet`, `Pos`, ...)
 are exactly the JSON the WASM session already produces; the TypeScript
 mirrors live in `frontend/src/lib/engine/types.ts` and are imported below.
@@ -146,7 +148,7 @@ export interface Meta {
 		room_unclaimed_secs: number; // nobody ever connected this long = room closed
 	};
 	/** Present only when the server signs players in (see Shared accounts below). */
-	accounts?: { public_url: string }; // e.g. "https://accounts.danteb.com"
+	accounts?: { public_url: string }; // e.g. "https://games.danteb.com"
 }
 ```
 
@@ -256,7 +258,7 @@ client may offer to spectate instead), `400 bad_request`.
 
 ### `POST /api/party/{party_id}` - open a party link
 
-A party link is `/party/{party_id}` on the site, with a random UUID as the id.
+A party link is `/stratego/party/{party_id}` on the site, with a random UUID as the id.
 The first caller gets a new room; everyone after that joins the same one.
 
 ```ts
@@ -326,7 +328,7 @@ or unknown one, and on a server without storage, so a replay never shows a game
 being played. When any human seat held an account (full or guest), the request
 needs `Authorization: Bearer <game token>` of one of those accounts; anyone else
 gets the same `404`. Games with only anonymous seats stay readable by id. The
-page `/replay/{local_ref}` (and the older `/replay?ref=`) shows it; accounts
+page `/stratego/replay/{local_ref}` (and the older `/replay?ref=`) shows it; accounts
 history links there.
 
 Finished games with a full-account seat are also reported to accounts history
@@ -552,9 +554,11 @@ anything is written with { type: 'paused', retry_after_ms, action }, where
 ction echoes the refused message. Every connection also gets one paused
 frame (without ction) when the pause starts. Show "Updating…", hold the
 refused action and any new ones, and send them again in order after
-etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
+
+etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
 Turn, abandon and room-expiry clocks stop for the pause and resume with the
-time they had left: when it ends every connection gets a fresh oom and
+time they had left: when it ends every connection gets a fresh 
+oom and
 iew with new deadline/bandon values, and the client sends what it
 held at once. Spectating and reconnecting still work during a pause.
 

@@ -4,10 +4,11 @@
 // kept for another try when the network or the server is not available.
 
 import type { Difficulty, GameRecord, Player } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 import { RULES_REV } from '#lib/replay/replay.ts';
 
-export const LOCAL_HISTORY_PATH = '/api/history/local';
-const STORAGE_PREFIX = 'local-history:';
+export const LOCAL_HISTORY_PATH = `${API}/history/local`;
+const STORAGE_PREFIX = 'stratego.local-history:';
 /** At most this many games wait to be sent; the oldest are dropped first. */
 export const MAX_QUEUED = 50;
 const BASE_BACKOFF_MS = 5_000;

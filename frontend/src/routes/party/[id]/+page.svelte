@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { ALL_GAMES_URL, isVariant } from '#lib/games.ts';
@@ -32,7 +33,7 @@
 		phase = 'failed';
 	}
 
-	const toRoom = (code: string) => goto(`/online?code=${encodeURIComponent(code)}`, { replaceState: true });
+	const toRoom = (code: string) => goto(resolve(`/online?code=${encodeURIComponent(code)}`), { replaceState: true });
 
 	function enter(entered: Entered, role: Role) {
 		saveEntered(entered, role, playingAs, { party, game: entered.room.variant, waiting: true, rejoined: back?.how === 'join' });
