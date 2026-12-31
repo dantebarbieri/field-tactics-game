@@ -1,3 +1,4 @@
+import type { BotSeats } from '#lib/bots.ts';
 import type { Difficulty, GameRecord, Move, MoveReport, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 
 /** One change to a private stamp: put on (or swapped) when `kind` is set, peeled off when null. */
@@ -31,6 +32,8 @@ export interface PlaySession {
 	/** What `viewer` may see. While a pass-and-play cover is up this is the public view only. */
 	readonly view: PlayerView;
 	readonly names: SessionNames;
+	/** The bot in each seat, if any. */
+	readonly bots: BotSeats;
 	/** The latest rejected action, in words; cleared by the next action that works. */
 	readonly notice: string | null;
 	/** A computer opponent is choosing its move. */

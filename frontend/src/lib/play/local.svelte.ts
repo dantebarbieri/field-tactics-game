@@ -1,6 +1,7 @@
 // A game that runs on this page: against a computer opponent in a worker, or pass-and-play.
 // The rules core owns the truth; this class only decides whose view to show and when.
 
+import { NO_BOTS, type BotSeats } from '#lib/bots.ts';
 import { EngineError, loadEngine } from '#lib/engine/wasm.ts';
 import { LocalGame, replayHistory } from '#lib/engine/game.ts';
 import { EngineWorker } from '#lib/engine/worker-client.ts';
@@ -50,6 +51,7 @@ export interface LocalOptions {
 export class LocalSession implements PlaySession {
 	readonly kind: Extract<SessionKind, 'bot' | 'hotseat'>;
 	readonly names: SessionNames;
+	readonly bots: BotSeats;
 	readonly difficulty: Difficulty | null;
 	/** A game on this page is always current. */
 	readonly live = true;
@@ -82,6 +84,7 @@ export class LocalSession implements PlaySession {
 		this.worker = worker;
 		this.botSeat = botSeat;
 		this.difficulty = botSeat ? (options.difficulty ?? 'commander') : null;
+		this.bots = botSeat ? { ...NO_BOTS, [botSeat]: this.difficulty } : NO_BOTS;
 		this.hints = options.hints ?? false;
 		const human = options.humanSeat ?? 'south';
 		this.humanSeat = human;

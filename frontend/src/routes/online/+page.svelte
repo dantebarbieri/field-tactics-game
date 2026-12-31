@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { NO_BOTS, shownNames } from '#lib/bots.ts';
 	import GamePicker from '#lib/components/GamePicker.svelte';
 	import GameScreen from '#lib/components/GameScreen.svelte';
 	import Modal from '#lib/components/Modal.svelte';
@@ -67,7 +68,7 @@
 
 	const room = $derived(session?.room ?? null);
 	const viewer = $derived(session?.viewer ?? null);
-	const names = $derived(session?.names ?? { south: 'Opponent', north: 'Opponent' });
+	const names = $derived(shownNames(session?.names ?? { south: 'Opponent', north: 'Opponent' }, session?.bots ?? NO_BOTS));
 	const spectating = $derived(session?.spectating ?? false);
 	const gameOver = $derived(session?.hasView ? session.view.phase === 'over' : false);
 	const inviting = $derived(!!session && !spectating && !session.opponentJoined && !gameOver);

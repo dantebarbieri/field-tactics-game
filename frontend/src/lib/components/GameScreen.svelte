@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { replayPageHref, saveNotes, stashReplay } from '#lib/replay/replay.ts';
+	import { replayPageHref, saveLastBots, saveNotes, stashReplay } from '#lib/replay/replay.ts';
+	import { shownNames } from '#lib/bots.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
 	import { paintFor } from '#lib/colors.ts';
 	import { colors } from '#lib/colors.svelte.ts';
@@ -18,6 +19,7 @@
 	import type { PlaySession } from '#lib/play/types.ts';
 	import { style } from '#lib/style.svelte.ts';
 	import { TEAM } from '#lib/themes.ts';
+	import BotBadge from './BotBadge.svelte';
 	import CapturedBank from './CapturedBank.svelte';
 	import Curtain from './Curtain.svelte';
 	import MatchupChart from './MatchupChart.svelte';
@@ -68,6 +70,7 @@
 		const mySeat = session.kind === 'hotseat' ? null : session.viewer;
 		if (replayRef) saveNotes(localStorage, replayRef, notes, mySeat);
 		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north }, notes, mySeat);
+		if (kept) saveLastBots(localStorage, session.bots);
 		const href = replayRef ? replayPageHref(replayRef) : kept ? '/replay?from=device' : null;
 		if (href) void goto(href);
 	}
@@ -80,6 +83,7 @@
 	});
 
 	const view = $derived(session.view);
+	const names = $derived(shownNames(session.names, session.bots));
 	const game = $derived(view.variant);
 	const geometry = $derived(geometryFor(game));
 	const chart = $derived(combatChart(game));
@@ -447,25 +451,25 @@
 	}
 
 	const named = $derived(session.kind === 'hotseat' || spectating);
-	const you = $derived(named ? session.names[seat] : 'you');
+	const you = $derived(named ? names[seat] : 'you');
 	const status = $derived.by(() => {
 		if (statusText) return statusText;
 		if (phase === 'over') return 'Game over';
 		if (spectating) {
 			if (phase === 'setup') return 'The players are placing their pieces';
-			return view.turn ? `${session.names[view.turn]} to move` : '';
+			return view.turn ? `${names[view.turn]} to move` : '';
 		}
 		if (phase === 'setup') {
 			if (!ready) return 'Place your pieces';
-			return session.kind === 'online' ? `Waiting for ${session.names[enemy]} to finish placing` : 'Ready';
+			return session.kind === 'online' ? `Waiting for ${names[enemy]} to finish placing` : 'Ready';
 		}
-		if (session.thinking) return `${session.names[enemy]} is thinking…`;
-		if (myTurn) return session.kind === 'hotseat' ? `${session.names[seat]}, your move` : 'Your move';
+		if (session.thinking) return `${names[enemy]} is thinking…`;
+		if (myTurn) return session.kind === 'hotseat' ? `${names[seat]}, your move` : 'Your move';
 		const next = view.turn;
-		return next ? `Waiting for ${session.names[next]}` : '';
+		return next ? `Waiting for ${names[next]}` : '';
 	});
 
-	const result = $derived(view.result ? resultText(view.result, session.viewer, session.names, session.kind) : null);
+	const result = $derived(view.result ? resultText(view.result, session.viewer, names, session.kind) : null);
 	const flatVariant = $derived(style.theme === '3d' ? style.choices['2d'].piece : style.choice.piece);
 	const model = $derived(style.theme === '3d' ? style.choice.piece : null);
 	const ownPaint = $derived(paintFor(seat, session.viewer, colors.mode, game));
@@ -490,7 +494,8 @@
 	{@const paint = paintFor(player, session.viewer, colors.mode, game)}
 	<div class="strip" class:turn={phase === 'play' && view.turn === player} data-player={player}>
 		<span class="dot" style={`background: ${TEAM[paint].main}`} aria-hidden="true"></span>
-		<span class="name">{session.names[player]}</span>
+		<span class="name">{names[player]}</span>
+		{#if session.bots[player]}<BotBadge name={names[player]} bot={session.bots[player]} {game} />{/if}
 		{#if phase === 'setup'}
 			<span class="tag">{setup?.ready[player] ? 'Ready' : `Placing ${placedCount(player)}/${armySize(game)}`}</span>
 		{:else if phase === 'play' && view.turn === player}
@@ -692,7 +697,7 @@
 {/each}
 
 {#if session.curtain}
-	<Curtain next={session.curtain} name={session.names[session.curtain]} ondone={() => session.dismissCurtain()} />
+	<Curtain next={session.curtain} name={names[session.curtain]} ondone={() => session.dismissCurtain()} />
 {/if}
 
 <Modal open={showRules} title="How to play" onclose={() => (showRules = false)}>
@@ -731,6 +736,10 @@
 	<ResultDialog
 		open={showResult}
 		text={result}
+		{names}
+		bots={session.bots}
+		viewer={session.viewer}
+		{game}
 		onreview={() => (showResult = false)}
 		onrematch={onrematch
 			? () => {
@@ -863,6 +872,8 @@
 	}
 
 	.name {
+		min-width: 0;
+		overflow-wrap: anywhere;
 		font-weight: 650;
 	}
 

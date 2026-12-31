@@ -3,6 +3,7 @@
 
 import type {
 	AnyRuleSet,
+	Difficulty,
 	GameRecord,
 	GameResult,
 	MoveReport,
@@ -32,6 +33,8 @@ export interface RoomSummary {
 	abandon: { player: Player; remaining_ms: number } | null;
 	/** Present and true when the room was created with beginner hints (never rated). */
 	hints?: boolean;
+	/** Seats held by a server bot, with its difficulty. Absent when the room has none. */
+	bots?: PerPlayer<Difficulty | null>;
 }
 
 export interface Deadline {

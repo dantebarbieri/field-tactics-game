@@ -8,6 +8,7 @@
 // The one exception is a deploy's brief pause (a `paused` frame): the server refused the action
 // without playing it, so it is held and sent again in order once the pause should be over.
 
+import { NO_BOTS, type BotSeats } from '#lib/bots.ts';
 import type { GameRecord, Move, MoveReport, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 import { REASONS } from '#lib/play/reasons.ts';
 import { planRearrange } from '#lib/play/setup.ts';
@@ -154,6 +155,10 @@ export class OnlineSession implements PlaySession {
 	get names(): SessionNames {
 		const names = this.room?.names;
 		return { south: names?.south ?? 'Opponent', north: names?.north ?? 'Opponent' };
+	}
+
+	get bots(): BotSeats {
+		return this.room?.bots ?? NO_BOTS;
 	}
 
 	/** True once both seats are filled. */

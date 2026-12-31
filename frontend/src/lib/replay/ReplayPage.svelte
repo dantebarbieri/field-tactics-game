@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { botsFromNames, NO_BOTS, shownName, type BotSeats } from '#lib/bots.ts';
+	import BotBadge from '#lib/components/BotBadge.svelte';
 	import PlayBoard from '#lib/components/PlayBoard.svelte';
 	import RankIcon from '#lib/components/RankIcon.svelte';
 	import { pieceHints, replayHistory, replayLabels, replayViewAs } from '#lib/engine/game.ts';
-	import type { MoveReport, PieceKind, Player, PlayerView, Pos, Viewer } from '#lib/engine/types.ts';
+	import type { MoveReport, PieceKind, Player, PlayerView, Pos, Variant, Viewer } from '#lib/engine/types.ts';
 	import { geometryFor } from '#lib/geometry.ts';
 	import { pieceName } from '#lib/pieces.ts';
 	import { accuracy, judge, stampsAt, VERDICT_TEXT, type Verdict } from '#lib/replay/stamps.ts';
@@ -18,6 +20,7 @@
 		exportFileName,
 		exportJson,
 		isLocalRef,
+		loadLastBots,
 		loadNotes,
 		loadStashed,
 		parseReplay,
@@ -34,6 +37,7 @@
 
 	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
 	let loaded = $state.raw<Loaded | null>(null);
+	let bots = $state.raw<BotSeats>(NO_BOTS);
 	let problem = $state<string | null>(null);
 	// The server wants a signed-in player of this game before it shows the replay.
 	let needsSignIn = $state<string | null>(null);
@@ -174,11 +178,12 @@
 	const unreadable = $derived((frozen || engine === 'ready') && !!record && !view);
 
 	function nameOf(seat: Player): string {
-		return loaded?.names[seat] ?? (seat === 'south' ? 'South' : 'North');
+		return shownName(loaded?.names[seat] ?? (seat === 'south' ? 'South' : 'North'), bots[seat]);
 	}
 
-	function show(next: Loaded) {
+	function show(next: Loaded, seated: BotSeats | null = null) {
 		loaded = next;
+		bots = seated ?? botsFromNames(next.names);
 		step = 0;
 		problem = null;
 		unsupported = null;
@@ -315,7 +320,7 @@
 		else if (localRef !== null) problem = 'Replay unavailable.';
 		else if (page.url.searchParams.get('from') === 'device') {
 			const stashed = loadStashed(localStorage);
-			if (stashed) show(stashed);
+			if (stashed) show(stashed, loadLastBots(localStorage));
 			else problem = 'There is no finished game saved on this device.';
 		}
 	});
@@ -328,6 +333,11 @@
 </svelte:head>
 
 <svelte:window onkeydown={key} />
+
+{#snippet who(seat: Player, game: Variant)}
+	{@const bot = bots[seat]}
+	<span class="who"><strong>{nameOf(seat)}</strong>{#if bot}<BotBadge name={nameOf(seat)} {bot} {game} />{/if}</span>
+{/snippet}
 
 <main class="replay">
 	<a class="back" href="/">← Menu</a>
@@ -358,7 +368,7 @@
 			<p class="muted small">Recorded by another version of the rules: shown as stored, with every piece face-up.</p>
 		{/if}
 		<p class="title">
-			{gameInfo(view.variant).label}: <strong>{nameOf('south')}</strong> vs <strong>{nameOf('north')}</strong>
+			{gameInfo(view.variant).label}: {@render who('south', view.variant)} vs {@render who('north', view.variant)}
 		</p>
 
 		<div class="options">
@@ -532,7 +542,13 @@
 	}
 
 	.title {
-		margin: 0 0 0.6rem;
+		margin: 0 0 0.75rem;
+	}
+
+	.who {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
 	}
 
 	.options {
