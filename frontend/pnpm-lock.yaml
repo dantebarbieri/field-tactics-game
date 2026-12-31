@@ -182,18 +182,18 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.1.0.tgz
+  '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.1.tgz
 
 importers:
 
   .:
     dependencies:
       '@danteb/accounts-client':
-        specifier: file:vendor/danteb-accounts-client-0.1.0.tgz
-        version: file:vendor/danteb-accounts-client-0.1.0.tgz
+        specifier: file:vendor/danteb-accounts-client-0.3.1.tgz
+        version: file:vendor/danteb-accounts-client-0.3.1.tgz
       '@danteb/accounts-svelte':
-        specifier: file:vendor/danteb-accounts-svelte-0.1.0.tgz
-        version: file:vendor/danteb-accounts-svelte-0.1.0.tgz(svelte@5.60.2)
+        specifier: file:vendor/danteb-accounts-svelte-0.2.1.tgz
+        version: file:vendor/danteb-accounts-svelte-0.2.1.tgz(svelte@5.60.2)
       three:
         specifier: ^0.187.0
         version: 0.187.0
@@ -213,6 +213,9 @@ importers:
       '@types/three':
         specifier: ^0.187.0
         version: 0.187.0
+      playwright:
+        specifier: ^1.66.1
+        version: 1.66.1
       svelte:
         specifier: ^5.57.2
         version: 5.60.2
@@ -231,13 +234,13 @@ importers:
 
 packages:
 
-  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.1.0.tgz':
-    resolution: {integrity: sha512-9Daq0p3LCHfj3Q31AgQ4F2ZHw4OU7RA8T2TaX1Mr5UyvebM8z0OkOBD7ku6xF0/7qt4+rmbTNK9D+4onkwdz5g==, tarball: file:vendor/danteb-accounts-client-0.1.0.tgz}
-    version: 0.1.0
+  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.1.tgz':
+    resolution: {integrity: sha512-gINe38FS0JxHOJS6b7FTvjmVdREx7hhOSasqH7dlR2aFfBSaHP29+yuYnOJRgdQXoygXmyuFo/EvUVMKcr5tLQ==, tarball: file:vendor/danteb-accounts-client-0.3.1.tgz}
+    version: 0.3.1
 
-  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.1.0.tgz':
-    resolution: {integrity: sha512-A3iaV7dKuchL5CY4oR6nRoPZ+Yn/ulg+VdR3elkUsumvaG8AnBdL+ttsJgVN64J0gtvNqzLOp9HYiBJ+tmhULw==, tarball: file:vendor/danteb-accounts-svelte-0.1.0.tgz}
-    version: 0.1.0
+  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.1.tgz':
+    resolution: {integrity: sha512-4JC+gz68SE39YUZ+IUjQGVSn3qSOsGKu4b1kWNqUAAYgrtQMaEc7AVcRByx+Mje0Tsd0yCH7vt7yXiEcGmXr+g==, tarball: file:vendor/danteb-accounts-svelte-0.2.1.tgz}
+    version: 0.2.1
     peerDependencies:
       svelte: '>=5'
 
@@ -671,6 +674,16 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
+  playwright-core@1.66.1:
+    resolution: {integrity: sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  playwright@1.66.1:
+    resolution: {integrity: sha512-dc9JMi1mUPTn0lNKkxLZQBFbFV3pU2xJjjCKx6mNi20ipII36WjWGsf+Yh/J7HrL5dxl4QtR3G892K/FLabMPw==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
     engines: {node: ^10 || ^12 || >=14}
@@ -849,11 +862,11 @@ packages:
 
 snapshots:
 
-  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.1.0.tgz': {}
+  '@danteb/accounts-client@file:vendor/danteb-accounts-client-0.3.1.tgz': {}
 
-  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.1.0.tgz(svelte@5.60.2)':
+  '@danteb/accounts-svelte@file:vendor/danteb-accounts-svelte-0.2.1.tgz(svelte@5.60.2)':
     dependencies:
-      '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.1.0.tgz
+      '@danteb/accounts-client': file:vendor/danteb-accounts-client-0.3.1.tgz
       svelte: 5.60.2
 
   '@dimforge/rapier3d-compat@0.12.0': {}
@@ -1168,6 +1181,12 @@ snapshots:
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
+
+  playwright-core@1.66.1: {}
+
+  playwright@1.66.1:
+    dependencies:
+      playwright-core: 1.66.1
 
   postcss@8.5.34:
     dependencies:

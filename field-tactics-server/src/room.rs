@@ -37,7 +37,7 @@ use crate::store::{
     GameConfig, GameOp, GameRow, LoggedAction, Matching, Status, Store, StoredSeat,
 };
 use crate::{bots, ledger, replay, store, util};
-use field_tactics_core::{EndReason, Variant};
+use field_tactics_core::{EndReason, GameResult, Variant};
 use game_accounts::protocol::{
     AbandonReason, HISTORY_SCHEMA, HistoryBot, HistoryEnd, HistoryReport, HistorySeat,
     HistorySeatKind, MatchResult, MatchSource, OpenMatch, Opened, OutcomeKind, Placement,
@@ -930,33 +930,7 @@ impl Room {
             return LedgerOps::default();
         };
         let at = unix_now();
-        let mut outcomes = Vec::with_capacity(2);
-        let mut placements = Vec::with_capacity(2);
-        for player in Player::BOTH {
-            let place = match result.winner {
-                Some(winner) if winner != player => 2,
-                _ => 1,
-            };
-            let kind = if place == 1 {
-                OutcomeKind::Finished
-            } else {
-                match result.reason {
-                    EndReason::Resigned => OutcomeKind::Resign,
-                    EndReason::Timeout => self.forfeit_kind.clone(),
-                    _ => OutcomeKind::Finished,
-                }
-            };
-            outcomes.push(SeatOutcome {
-                seat: seat_number(player),
-                place: (kind == OutcomeKind::Finished).then_some(place),
-                kind,
-                at,
-            });
-            placements.push(Placement {
-                seat: seat_number(player),
-                place,
-            });
-        }
+        let (outcomes, placements) = standings(&result, &self.forfeit_kind, at);
         LedgerOps {
             open: None,
             outcomes,
@@ -2152,6 +2126,10 @@ impl Room {
     }
 
     fn send_welcome(&mut self, who: Who, now: Instant) {
+        let local_ref = self
+            .local_ref()
+            .filter(|_| self.replay_readers()(who))
+            .map(str::to_string);
         let summary = self.summary(now);
         let view = view_for(&self.game, who);
         let record = record_if_over(&self.game);
@@ -2166,13 +2144,31 @@ impl Room {
             view: &view,
             history: &history,
             deadline: self.deadline(now),
-            local_ref: record.as_ref().and(self.local_ref()),
+            local_ref: record.as_ref().and(local_ref.as_deref()),
             record: record.as_ref(),
         }
         .to_json()
         .into();
         if let Some(member) = self.member_mut(who) {
             deliver(member, &frame, now);
+        }
+    }
+
+    /// Who the server will show this game's replay to, by the rule of
+    /// `AppState::replay`: once a human seat holds an account, only the seats
+    /// that do. Nobody else is given its id, which would lead them nowhere.
+    fn replay_readers(&self) -> impl Fn(Who) -> bool + use<> {
+        let holds = |p: Player| {
+            self.seats[p]
+                .as_ref()
+                .is_some_and(|m| m.account.is_some() && m.bot.is_none())
+        };
+        let (south, north) = (holds(Player::South), holds(Player::North));
+        move |who| match who {
+            _ if !south && !north => true,
+            Who::Seat(Player::South) => south,
+            Who::Seat(Player::North) => north,
+            Who::Spectator(_) => false,
         }
     }
 
@@ -2188,6 +2184,7 @@ impl Room {
         };
         let result = self.game.result();
         let local_ref = self.persist.as_ref().map(|p| p.local_ref.clone());
+        let may_read = self.replay_readers();
         let game = &self.game;
         for (who, member) in members(&mut self.seats, &mut self.spectators) {
             if member.conn.is_none() {
@@ -2209,7 +2206,7 @@ impl Room {
                     view: &view,
                     record,
                     result,
-                    local_ref: local_ref.as_deref(),
+                    local_ref: local_ref.as_deref().filter(|_| may_read(who)),
                 }
                 .to_json()
                 .into();
@@ -2221,6 +2218,44 @@ impl Room {
 
 fn millis_until(at: Instant, now: Instant) -> u64 {
     u64::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How a finished game is reported: a seat outcome for a player who resigned
+/// or forfeited, and both placements. Accounts refuses a "finished" outcome in
+/// two-player pools, and a refused outcome holds back the result behind it.
+fn standings(
+    result: &GameResult,
+    forfeit: &OutcomeKind,
+    at: i64,
+) -> (Vec<SeatOutcome>, Vec<Placement>) {
+    let loser = result.winner.map(Player::opponent);
+    let kind = match result.reason {
+        EndReason::Resigned => Some(OutcomeKind::Resign),
+        EndReason::Timeout => Some(forfeit.clone()),
+        EndReason::HeadquartersEntered
+        | EndReason::NoPieces
+        | EndReason::NoMoves
+        | EndReason::IdleLimit
+        | EndReason::MutualAnnihilation
+        | EndReason::FlagCaptured => None,
+    };
+    let outcomes = loser
+        .zip(kind)
+        .map(|(player, kind)| SeatOutcome {
+            seat: seat_number(player),
+            kind,
+            place: None,
+            at,
+        })
+        .into_iter()
+        .collect();
+    let placements = Player::BOTH
+        .map(|player| Placement {
+            seat: seat_number(player),
+            place: if loser == Some(player) { 2 } else { 1 },
+        })
+        .into();
+    (outcomes, placements)
 }
 
 #[cfg(test)]
@@ -3031,5 +3066,42 @@ mod tests {
         let job = room.bot_job().unwrap();
         room.bot_done(job.run(), t0);
         assert_eq!(room.game.ply(), ply + 1);
+    }
+
+    #[test]
+    fn only_resignations_and_forfeits_are_seat_outcomes() {
+        use EndReason::*;
+        let (south, north) = (Some(Player::South), Some(Player::North));
+        for (reason, winners, kind) in [
+            (HeadquartersEntered, vec![south, north], None),
+            (NoPieces, vec![south, north], None),
+            (NoMoves, vec![south, north, None], None),
+            (FlagCaptured, vec![south, north], None),
+            (IdleLimit, vec![None], None),
+            (MutualAnnihilation, vec![None], None),
+            (Resigned, vec![south, north], Some(OutcomeKind::Resign)),
+            (Timeout, vec![south, north], Some(OutcomeKind::Disconnect)),
+        ] {
+            for winner in winners {
+                let (outcomes, placements) =
+                    standings(&GameResult { winner, reason }, &OutcomeKind::Disconnect, 7);
+                let place = |player| {
+                    let seat = seat_number(player);
+                    placements.iter().find(|p| p.seat == seat).unwrap().place
+                };
+                assert_eq!(placements.len(), 2);
+                for player in Player::BOTH {
+                    let lost = winner == Some(player.opponent());
+                    assert_eq!(place(player), if lost { 2 } else { 1 }, "{reason:?}");
+                }
+                let expected = kind.clone().map(|kind| SeatOutcome {
+                    seat: seat_number(winner.unwrap().opponent()),
+                    kind,
+                    place: None,
+                    at: 7,
+                });
+                assert_eq!(outcomes, Vec::from_iter(expected), "{reason:?}");
+            }
+        }
     }
 }

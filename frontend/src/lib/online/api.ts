@@ -1,6 +1,7 @@
 // The REST side of the online protocol: meta, create, join, spectate and look up a room.
 
 import type { AnyRuleSet, Variant } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 import { REASONS, type Entered, type MyRoom, type RoomSummary, type ServerMeta } from './protocol';
 
 export class ApiError extends Error {
@@ -18,25 +19,41 @@ export class ApiError extends Error {
 
 const TIMEOUT_MS = 10_000;
 
-async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-	let response: Response;
-	try {
-		response = await fetcher(`/api${path}`, {
-			...init,
-			signal: controller.signal,
-			headers: {
-				accept: 'application/json',
-				...(init.body ? { 'content-type': 'application/json' } : {}),
-				...(init.headers as Record<string, string> | undefined)
-			}
-		});
-	} catch {
-		throw new ApiError('network', 'Could not reach the game server. Check your connection and try again.', 0);
-	} finally {
-		clearTimeout(timer);
+const ACCOUNTS_RETRY_MS = [1000, 2000, 4000];
+
+/** Asks again, for a few seconds, while the server cannot check a sign-in. Nothing was done with the request then. */
+export async function askWithAccounts(send: () => Promise<Response>): Promise<Response> {
+	for (const ms of ACCOUNTS_RETRY_MS) {
+		const response = await send();
+		if (response.status !== 503) return response;
+		const body = (await response.clone().json().catch(() => null)) as { code?: string } | null;
+		if (body?.code !== 'accounts_unavailable') return response;
+		await new Promise((resolve) => setTimeout(resolve, ms));
 	}
+	return send();
+}
+
+async function call<T>(path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
+	const send = async () => {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+		try {
+			return await fetcher(`${API}${path}`, {
+				...init,
+				signal: controller.signal,
+				headers: {
+					accept: 'application/json',
+					...(init.body ? { 'content-type': 'application/json' } : {}),
+					...(init.headers as Record<string, string> | undefined)
+				}
+			});
+		} catch {
+			throw new ApiError('network', 'Could not reach the game server. Check your connection and try again.', 0);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	const response = await askWithAccounts(send);
 	if (!response.ok) {
 		let code = 'http_error';
 		let roomCode: string | null = null;

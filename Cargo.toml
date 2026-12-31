@@ -2,6 +2,12 @@
 members = ["field-tactics-core", "field-tactics-wasm", "field-tactics-server"]
 resolver = "3"
 
+# The one pin for shared accounts: the browser packages in frontend/vendor/ are
+# built from this commit too (frontend/scripts/vendor-accounts.mjs).
+[workspace.dependencies]
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "d97f3ce071161dc62f10f80a50935b3b5b994c54" }
+game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "d97f3ce071161dc62f10f80a50935b3b5b994c54" }
+
 [profile.release]
 opt-level = "s"
 lto = true

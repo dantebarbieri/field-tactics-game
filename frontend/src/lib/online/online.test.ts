@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerView, RuleSet } from '../engine/types';
-import type { AccountsClient } from '@danteb/accounts-client';
+import { AccountsError, type AccountsClient } from '@danteb/accounts-client';
 import { accountStore } from './account.svelte';
-import { accountsFor } from './accounts';
+import { accountsFor, isSignedOut, seatToken } from './accounts';
 import { createRoom, joinRoom, myRooms } from './api';
 import { backoffMs, closePolicy, formatClock, inviteLink, normalizeCode, parseInvite, socketUrl, timerLabel } from './protocol';
 import type { RoomSummary } from './protocol';
@@ -134,15 +134,15 @@ describe('room codes and links', () => {
 		expect(normalizeCode(' k7qxd ')).toBe('K7QXD');
 		expect(normalizeCode('K7QX')).toBeNull();
 		expect(normalizeCode('K7QXO')).toBeNull();
-		expect(parseInvite('https://games.example/online?code=k7qxd')).toBe('K7QXD');
+		expect(parseInvite('https://games.example/stratego/online?code=k7qxd')).toBe('K7QXD');
 		expect(parseInvite('/online?code=K7QXD&x=1')).toBe('K7QXD');
 		expect(parseInvite('hello world')).toBeNull();
 		expect(parseInvite('')).toBeNull();
 	});
 
 	it('builds the invitation link and the socket address', () => {
-		expect(inviteLink('https://games.example', 'K7QXD')).toBe('https://games.example/online?code=K7QXD');
-		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', 'tok')).toBe('wss://a.test/api/rooms/K7QXD/ws?token=tok');
+		expect(inviteLink('https://games.example', 'K7QXD')).toBe('https://games.example/stratego/online?code=K7QXD');
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', 'tok')).toBe('wss://a.test/stratego/api/rooms/K7QXD/ws?token=tok');
 		expect(socketUrl({ protocol: 'http:', host: 'localhost:5173' }, 'K7QXD', 'tok')).toMatch(/^ws:\/\/localhost:5173\//);
 	});
 
@@ -181,7 +181,7 @@ describe('reconnect policy', () => {
 describe('OnlineSession', () => {
 	it('is not live until the server has sent a welcome', () => {
 		const { session, socket } = start();
-		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws?token=secret-token');
+		expect(socket().url).toBe('wss://example.test/stratego/api/rooms/K7QXD/ws?token=secret-token');
 		socket().open();
 		expect(session.live).toBe(false);
 		expect(session.hasView).toBe(false);
@@ -577,9 +577,9 @@ describe('saved room', () => {
 		expect(loadSaved(store)).toBeNull();
 		saveRoom({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' }, store);
 		expect(loadSaved(store)).toEqual({ code: 'K7QXD', token: 'abc', role: 'north', name: 'Ben' });
-		data.set('field-tactics.online.room', '{"code":1}');
+		data.set('stratego.online.room', '{"code":1}');
 		expect(loadSaved(store)).toBeNull();
-		data.set('field-tactics.online.room', 'not json');
+		data.set('stratego.online.room', 'not json');
 		expect(loadSaved(store)).toBeNull();
 	});
 });
@@ -638,12 +638,12 @@ describe('signed-in play', () => {
 			return new Response(JSON.stringify({ rooms: [{ seat: 'south', room: room() }] }), { status: 200 });
 		}) as unknown as typeof fetch;
 		const rooms = await myRooms('jwt', fetcher);
-		expect(asked).toBe('/api/me/rooms Bearer jwt');
+		expect(asked).toBe('/stratego/api/me/rooms Bearer jwt');
 		expect(rooms.map((entry) => entry.room.code)).toEqual(['K7QXD']);
 	});
 
 	it('leaves the token off the socket URL of a signed-in seat', () => {
-		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', '')).toBe('wss://a.test/api/rooms/K7QXD/ws');
+		expect(socketUrl({ protocol: 'https:', host: 'a.test' }, 'K7QXD', '')).toBe('wss://a.test/stratego/api/rooms/K7QXD/ws');
 	});
 
 	it('keeps the account flag of a saved seat', () => {
@@ -658,19 +658,15 @@ describe('signed-in play', () => {
 	});
 
 	it('only makes an accounts client when the server names one', () => {
-		const made: string[] = [];
-		const make = (origin: string) => {
-			made.push(origin);
-			return { origin, destroy() {} } as unknown as AccountsClient;
-		};
+		const make = vi.fn(() => ({}) as AccountsClient);
 		const meta = { name: 's', version: '1', online: true, timer_options: [], limits: {} } as never;
 		expect(accountsFor(null, make)).toBeNull();
 		expect(accountsFor(meta, make)).toBeNull();
 		const withAccounts = { ...(meta as object), accounts: { public_url: 'https://accounts.example.test/' } } as never;
 		const client = accountsFor(withAccounts, make);
-		expect(client?.origin).toBe('https://accounts.example.test');
+		expect(client).not.toBeNull();
 		expect(accountsFor(withAccounts, make)).toBe(client);
-		expect(made).toEqual(['https://accounts.example.test']);
+		expect(make).toHaveBeenCalledOnce();
 	});
 
 	it('plays under the account name only for saved accounts', () => {
@@ -683,7 +679,7 @@ describe('signed-in play', () => {
 		accountStore.account = null;
 	});
 
-	function startSignedIn(signIn: () => Promise<string>) {
+	function startSignedIn(signIn: () => Promise<string>, extra: { onForget?: () => void; persistent?: boolean } = {}) {
 		const session = new OnlineSession({
 			code: 'K7QXD',
 			token: '',
@@ -692,7 +688,8 @@ describe('signed-in play', () => {
 			createSocket: (url) => new FakeSocket(url),
 			location: { protocol: 'https:', host: 'example.test' },
 			now: () => clockNow,
-			random: () => 0.5
+			random: () => 0.5,
+			...extra
 		});
 		return { session, socket: () => FakeSocket.all[FakeSocket.all.length - 1] };
 	}
@@ -700,7 +697,7 @@ describe('signed-in play', () => {
 	it('signs in with a Hello frame on every connection', async () => {
 		let n = 0;
 		const { session, socket } = startSignedIn(async () => `jwt-${++n}`);
-		expect(socket().url).toBe('wss://example.test/api/rooms/K7QXD/ws');
+		expect(socket().url).toBe('wss://example.test/stratego/api/rooms/K7QXD/ws');
 		socket().open();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(socket().frames()).toEqual([{ type: 'Hello', token: 'jwt-1' }]);
@@ -715,16 +712,128 @@ describe('signed-in play', () => {
 		session.dispose();
 	});
 
-	it('stops with a sign-in message when there is no token', async () => {
-		const { session, socket } = startSignedIn(async () => {
-			throw new Error('signed out');
-		});
+	const signedOut = () => new AccountsError('signed_out');
+
+	it('keeps an account seat and asks for a sign-in when nobody is signed in', async () => {
+		for (const persistent of [false, true]) {
+			const forget = vi.fn();
+			const { session, socket } = startSignedIn(() => Promise.reject(signedOut()), { onForget: forget, persistent });
+			const sockets = FakeSocket.all.length;
+			socket().open();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(socket().sent).toEqual([]);
+			expect(session.connection).toBe('closed');
+			expect(session.closed).toMatchObject({ reason: 'sign_in', forget: false });
+			expect(session.closed?.message).toMatch(/signed out/i);
+			// Being signed out is an answer, not a slow start: nothing is retried.
+			expect(FakeSocket.all).toHaveLength(sockets);
+			expect(forget).not.toHaveBeenCalled();
+			session.dispose();
+		}
+	});
+
+	it('keeps an account seat when accounts cannot be reached', async () => {
+		const forget = vi.fn();
+		const { session, socket } = startSignedIn(() => Promise.reject(new Error('unavailable')), { onForget: forget });
 		socket().open();
 		await vi.advanceTimersByTimeAsync(0);
-		expect(socket().sent).toEqual([]);
-		expect(session.connection).toBe('closed');
-		expect(session.closed?.message).toMatch(/sign in/i);
+		expect(session.closed).toMatchObject({ reason: 'sign_in', forget: false });
+		expect(session.closed?.message).not.toMatch(/signed out/i);
+		expect(forget).not.toHaveBeenCalled();
 		session.dispose();
+	});
+
+	it('keeps an account seat when the session is revoked, and forgets one the server denies', async () => {
+		const forget = vi.fn();
+		const { session, socket } = startSignedIn(async () => 'jwt', { onForget: forget });
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		socket().push(welcome());
+		socket().drop(4401);
+		expect(session.closed?.reason).toBe('sign_in');
+		expect(forget).not.toHaveBeenCalled();
+		session.dispose();
+
+		const other = startSignedIn(async () => 'jwt', { onForget: forget });
+		other.socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		other.socket().push({ type: 'error', code: 'bad_token', message: 'x' });
+		other.socket().drop(4401);
+		expect(other.session.closed?.reason).toBe('invalid');
+		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');
+	});
+
+	it('keeps trying while the server or the page cannot reach accounts', async () => {
+		const forget = vi.fn();
+		let down = false;
+		const { session, socket } = startSignedIn(async () => (down ? Promise.reject(new Error('unavailable')) : 'jwt'), { onForget: forget });
+		const reopen = async () => {
+			const before = FakeSocket.all.length;
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(FakeSocket.all).toHaveLength(before + 1);
+			socket().open();
+			await vi.advanceTimersByTimeAsync(0);
+		};
+		socket().open();
+		await vi.advanceTimersByTimeAsync(0);
+		for (let i = 0; i < 6; i++) {
+			socket().push({ type: 'error', code: 'accounts_unavailable', message: 'x' });
+			socket().drop(1013);
+			expect(session.connection).toBe('connecting');
+			expect(session.notice).toBeNull();
+			await reopen();
+		}
+		// The page's own token has run out, and accounts are still away.
+		down = true;
+		socket().drop(1013);
+		for (let i = 0; i < 6; i++) await reopen();
+		expect(session.closed).toBeNull();
+		down = false;
+		await reopen();
+		socket().push(welcome());
+		expect(session.live).toBe(true);
+		expect(forget).not.toHaveBeenCalled();
+		session.dispose();
+	});
+
+	it('asks again while the server cannot check a sign-in', async () => {
+		const answers = [503, 503, 200];
+		const fetcher = vi.fn(async () => {
+			const status = answers.shift()!;
+			return new Response(JSON.stringify(status === 200 ? { rooms: [] } : { code: 'accounts_unavailable', message: 'x' }), { status });
+		});
+		const rooms = myRooms('jwt', fetcher as unknown as typeof fetch);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(await rooms).toEqual([]);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+
+		const away = vi.fn(async () => new Response(JSON.stringify({ code: 'accounts_unavailable', message: 'x' }), { status: 503 }));
+		const refused = expect(myRooms('jwt', away as unknown as typeof fetch)).rejects.toMatchObject({ code: 'accounts_unavailable' });
+		await vi.advanceTimersByTimeAsync(10_000);
+		await refused;
+		expect(away).toHaveBeenCalledTimes(4);
+
+		const full = vi.fn(async () => new Response(JSON.stringify({ code: 'server_full', message: 'x' }), { status: 503 }));
+		await expect(myRooms('jwt', full as unknown as typeof fetch)).rejects.toMatchObject({ code: 'server_full' });
+		expect(full).toHaveBeenCalledOnce();
+	});
+
+	it('takes a seat by name unless there is an account to lose', async () => {
+		const client = (account: object | null, status: string, getToken: () => Promise<string>) =>
+			({ getState: () => ({ account, status }), getToken }) as unknown as AccountsClient;
+		const refuse = () => Promise.reject(signedOut());
+		const ann = { id: 'a', name: 'Ann', kind: 'full' };
+		expect(await seatToken(client(ann, 'ready', async () => 'jwt'))).toBe('jwt');
+		expect(await seatToken(client(null, 'connecting', async () => 'jwt'))).toBe('jwt');
+		expect(await seatToken(client(null, 'ready', refuse))).toBeNull();
+		const unasked = vi.fn(refuse);
+		expect(await seatToken(client(null, 'unavailable', unasked))).toBeNull();
+		expect(unasked).not.toHaveBeenCalled();
+		// Never quietly by name for someone who was shown as signed in.
+		await expect(seatToken(client(ann, 'ready', refuse))).rejects.toSatisfy(isSignedOut);
+		await expect(seatToken(client(ann, 'unavailable', () => Promise.reject(new Error('down'))))).rejects.toThrow('down');
+		expect(isSignedOut(new Error('down'))).toBe(false);
+		expect(isSignedOut(null)).toBe(false);
 	});
 
 	it('gives a party seat a few tries when the account is slow to wake up', async () => {
@@ -756,6 +865,7 @@ describe('signed-in play', () => {
 		last().push(welcome());
 		expect(session.live).toBe(true);
 		// A refusal after signing in is the server's answer, not a slow start.
+		last().push({ type: 'error', code: 'bad_token', message: 'x' });
 		last().drop(4401);
 		expect(session.connection).toBe('closed');
 		expect(forget).toHaveBeenCalledExactlyOnceWith('invalid');

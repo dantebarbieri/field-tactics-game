@@ -22,8 +22,8 @@ export interface SavedRoom {
 	rejoined?: boolean;
 }
 
-const ROOM_KEY = 'field-tactics.online.room';
-const NAME_KEY = 'field-tactics.online.name';
+const ROOM_KEY = 'stratego.online.room';
+const NAME_KEY = 'stratego.online.name';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 

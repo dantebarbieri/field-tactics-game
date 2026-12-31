@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { botsFromNames, NO_BOTS, shownName, type BotSeats } from '#lib/bots.ts';
 	import BotBadge from '#lib/components/BotBadge.svelte';
@@ -12,6 +13,7 @@
 	import { accuracy, judge, stampsAt, VERDICT_TEXT, type Verdict } from '#lib/replay/stamps.ts';
 	import { loadEngine } from '#lib/engine/wasm.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
+	import { askWithAccounts } from '#lib/online/api.ts';
 	import { gameInfo } from '#lib/games.ts';
 	import { boardPieces, replayPlan } from '#lib/play/frames.ts';
 	import { inspectCell } from '#lib/play/inspect.ts';
@@ -19,10 +21,10 @@
 		clampStep,
 		exportFileName,
 		exportJson,
-		isLocalRef,
 		loadLastBots,
 		loadNotes,
 		loadStashed,
+		parseLocalRef,
 		parseReplay,
 		replayUrl,
 		ReplayError,
@@ -41,6 +43,8 @@
 	let problem = $state<string | null>(null);
 	// The server wants a signed-in player of this game before it shows the replay.
 	let needsSignIn = $state<string | null>(null);
+	/** The account that was known when that replay was refused. */
+	let refusedFor: string | undefined;
 	// A replay this build cannot play, kept as JSON for download.
 	let unsupported = $state<string | null>(null);
 	let busy = $state(false);
@@ -214,9 +218,10 @@
 		unsupported = null;
 		try {
 			const { signIn, token } = await gameToken();
-			const response = await fetch(replayUrl(ref), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+			const response = await askWithAccounts(() => fetch(replayUrl(ref), token ? { headers: { Authorization: `Bearer ${token}` } } : {}));
 			if (response.status === 404) {
 				if (signIn && !token) {
+					refusedFor = accountStore.account?.id;
 					needsSignIn = ref;
 					return;
 				}
@@ -292,7 +297,8 @@
 
 	// Signing in from the header retries a replay that needed it.
 	$effect(() => {
-		if (needsSignIn && accountStore.account && !busy) void fetchReplay(needsSignIn);
+		const id = accountStore.account?.id;
+		if (needsSignIn && id && id !== refusedFor && !busy) void fetchReplay(needsSignIn);
 	});
 
 	function go(to: number) {
@@ -315,8 +321,8 @@
 			() => (engine = 'ready'),
 			() => (engine = 'failed')
 		);
-		const ref = localRef ?? page.url.searchParams.get('ref');
-		if (isLocalRef(ref)) void fetchReplay(ref);
+		const ref = parseLocalRef(localRef ?? page.url.searchParams.get('ref'));
+		if (ref) void fetchReplay(ref);
 		else if (localRef !== null) problem = 'Replay unavailable.';
 		else if (page.url.searchParams.get('from') === 'device') {
 			const stashed = loadStashed(localStorage);
@@ -340,7 +346,7 @@
 {/snippet}
 
 <main class="replay">
-	<a class="back" href="/">← Menu</a>
+	<a class="back" href={resolve('/')}>← Menu</a>
 	<h1>Replay</h1>
 
 	{#if engine === 'failed'}

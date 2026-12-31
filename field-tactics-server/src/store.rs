@@ -293,9 +293,12 @@ pub fn new_local_ref() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// True for strings shaped like a reference from [`new_local_ref`].
-pub fn is_local_ref(text: &str) -> bool {
-    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// The stored form of a reference that arrives from outside: written like one
+/// from [`new_local_ref`], or as the hyphenated UUID accounts links it with.
+pub fn parse_local_ref(text: &str) -> Option<String> {
+    let id = ledger::match_ref(text)?;
+    let stored = ledger::local_ref_of(id);
+    (text == stored || text == id.hyphenated().to_string()).then_some(stored)
 }
 
 /// A verified browser-played game, ready to store.
@@ -829,8 +832,29 @@ mod tests {
     #[test]
     fn local_refs_are_hex_and_checked() {
         let r = new_local_ref();
-        assert!(is_local_ref(&r));
-        assert!(!is_local_ref("../etc/passwd"));
-        assert!(!is_local_ref(&r.to_uppercase()));
+        assert_eq!(parse_local_ref(&r).as_ref(), Some(&r));
+        let linked = ledger::match_ref(&r).unwrap().to_string();
+        assert_eq!(linked.len(), 36);
+        assert_eq!(parse_local_ref(&linked), Some(r));
+
+        let r = "150f23d2d2887f9b8687915a5f0431d5";
+        let linked = "150f23d2-d288-7f9b-8687-915a5f0431d5";
+        assert_eq!(parse_local_ref(linked).as_deref(), Some(r));
+        for wrong in [
+            "",
+            "../etc/passwd",
+            &r.to_uppercase(),
+            &linked.to_uppercase(),
+            &r[1..],
+            &linked[1..],
+            &format!("{{{linked}}}"),
+            &format!("urn:uuid:{linked}"),
+            &format!("{linked} "),
+            "150f23d2d288-7f9b-8687-915a5f0431d5",
+            "150f23d-2d288-7f9b-8687-915a5f0431d5",
+            "g50f23d2-d288-7f9b-8687-915a5f0431d5",
+        ] {
+            assert_eq!(parse_local_ref(wrong), None, "{wrong}");
+        }
     }
 }

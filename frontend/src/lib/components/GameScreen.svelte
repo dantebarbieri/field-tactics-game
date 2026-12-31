@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { replayPageHref, saveLastBots, saveNotes, stashReplay } from '#lib/replay/replay.ts';
+	import { replayTarget, saveLastBots, saveNotes, stashReplay } from '#lib/replay/replay.ts';
 	import { shownNames } from '#lib/bots.ts';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
 	import { paintFor } from '#lib/colors.ts';
 	import { colors } from '#lib/colors.svelte.ts';
 	import { combatChart, pieceHints } from '#lib/engine/game.ts';
-	import { opponent, type MoveReport, type PieceKind, type Player, type PlayerView, type Pos } from '#lib/engine/types.ts';
+	import { opponent, type GameRecord, type MoveReport, type PieceKind, type Player, type PlayerView, type Pos } from '#lib/engine/types.ts';
 	import { destinationsFrom, geometryFor, posKey, samePos } from '#lib/geometry.ts';
 	import { motion } from '#lib/motion.svelte.ts';
 	import { armySize, capturedVisible, PIECES } from '#lib/pieces.ts';
@@ -58,22 +58,28 @@
 		banner?: Snippet;
 		/** Extra detail beside a player's name, such as a clock or whether they are connected. */
 		stripExtra?: Snippet<[Player]>;
-		/** The server's id for this finished game, when it kept a replay that can be shared. */
+		/** The server's id for this finished game, when it kept a replay this player may open. */
 		replayRef?: string | null;
 	} = $props();
 
-	/** Hands the finished game to the replay page: by its server id when there is one, else via this device. */
-	function openReplay() {
-		const record = session.record;
-		if (!record) return;
-		const notes = session.stampNotes();
+	/** This device has a copy of the finished game. */
+	let kept = $state(false);
+	const replayHref = $derived(replayTarget(replayRef, kept));
+
+	/** Keeps the finished game on this device for the replay page. False when it cannot be stored. */
+	function keep(record: GameRecord): boolean {
 		const mySeat = session.kind === 'hotseat' ? null : session.viewer;
-		if (replayRef) saveNotes(localStorage, replayRef, notes, mySeat);
-		const kept = stashReplay(localStorage, record, { south: session.names.south, north: session.names.north }, notes, mySeat);
-		if (kept) saveLastBots(localStorage, session.bots);
-		const href = replayRef ? replayPageHref(replayRef) : kept ? '/replay?from=device' : null;
-		if (href) void goto(href);
+		const names = { south: session.names.south, north: session.names.north };
+		const stored = stashReplay(localStorage, record, names, session.stampNotes(), mySeat);
+		if (stored) saveLastBots(localStorage, session.bots);
+		return stored;
 	}
+
+	// Kept as soon as the game ends, so the replay is offered only when there is one to open.
+	$effect(() => {
+		const record = session.record;
+		untrack(() => (kept = record !== null && keep(record)));
+	});
 
 	// The server's replay is public; your seat and stamps stay on this device beside its id.
 	$effect(() => {
@@ -749,7 +755,7 @@
 			: null}
 		{rematchLabel}
 		note={rematchNote}
-		onreplay={session.record ? openReplay : null}
+		onreplay={session.record && replayHref ? () => void goto(replayHref) : null}
 		{onexit}
 	/>
 {/if}

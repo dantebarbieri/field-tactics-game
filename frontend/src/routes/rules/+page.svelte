@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import RulesContent from '#lib/components/RulesContent.svelte';
 	import type { Variant } from '#lib/engine/types.ts';
@@ -14,7 +15,7 @@
 </svelte:head>
 
 <main class="rules">
-	<a class="back" href="/">← Menu</a>
+	<a class="back" href={resolve('/')}>← Menu</a>
 	<h1>How to play</h1>
 	<div class="tabs" role="group" aria-label="Game">
 		<button type="button" aria-pressed={game === 'field_tactics'} onclick={() => (game = 'field_tactics')}>Field Tactics</button>

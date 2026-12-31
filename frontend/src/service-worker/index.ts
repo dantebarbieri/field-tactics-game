@@ -5,30 +5,29 @@
 
 import { version } from '$app/env';
 import { assets as files, immutable } from '$app/manifest';
-import { resolve } from '$app/paths';
 import { self as worker } from '$app/service-worker';
+import { BASE } from '#lib/paths.ts';
 import { staleCaches, strategyFor, usableNavigation } from '#lib/pwa/policy.ts';
 
-const CACHE_PREFIX = 'field-tactics-';
+// Every game on the host shares one cache storage; only names with this prefix are ours.
+const CACHE_PREFIX = 'stratego-';
 const CACHE = `${CACHE_PREFIX}${version}`;
-const SHELL = resolve('/');
-// The base path ('' at the site root); `$app/manifest` paths are relative to it.
-const base = SHELL.slice(0, -1);
+const SHELL = `${BASE}/`;
 const NAVIGATION_TIMEOUT_MS = 5000;
 
 const assets = [...immutable, ...files]
-	.map(({ path }) => `${base}/${path}`)
+	.map(({ path }) => `${BASE}/${path}`)
 	.filter((path) => !path.endsWith('/version.json'));
 const precached = new Set(assets);
 
 /** Files the client build list misses (the bot worker bundle); written by scripts/list-worker-assets.mjs. */
 async function extraAssets(): Promise<string[]> {
-	const response = await fetch(`${base}/precache-extra.json`, { cache: 'reload' });
+	const response = await fetch(`${BASE}/precache-extra.json`, { cache: 'reload' });
 	// Only the dev server lacks the list, and it never registers this worker.
 	if (response.status === 404) return [];
 	if (!response.ok) throw new Error(`precache list: HTTP ${response.status}`);
 	const urls = (await response.json()) as string[];
-	return urls.map((path) => `${base}${path}`);
+	return urls.map((path) => `${BASE}${path}`);
 }
 
 worker.addEventListener('install', (event) => {

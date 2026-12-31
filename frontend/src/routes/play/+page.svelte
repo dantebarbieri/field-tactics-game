@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onDestroy, onMount } from 'svelte';
 	import { LEVELS } from '#lib/bots.ts';
 	import GamePicker from '#lib/components/GamePicker.svelte';
@@ -9,6 +10,7 @@
 	import { LocalSession, reasonFor, type LocalOptions } from '#lib/play/local.svelte.ts';
 	import { localHistory } from '#lib/play/localHistory.svelte.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
+	import { replayPageHref } from '#lib/replay/replay.ts';
 
 	type Mode = LocalOptions['kind'];
 
@@ -50,7 +52,7 @@
 	function leave() {
 		session?.dispose();
 		session = null;
-		void goto('/');
+		void goto(resolve('/'));
 	}
 
 	onDestroy(() => session?.dispose());
@@ -85,11 +87,11 @@
 {#if session}
 	<GameScreen {session} onexit={leave} onrematch={() => void start()} />
 	{#if saved && session.view.phase === 'over'}
-		<a class="saved" href={saved.replay_url}>Saved to your history</a>
+		<a class="saved" href={replayPageHref(saved.local_ref)}>Saved to your history</a>
 	{/if}
 {:else}
 	<main class="new">
-		<a class="back" href="/">← Menu</a>
+		<a class="back" href={resolve('/')}>← Menu</a>
 		<h1>New game</h1>
 
 		<form

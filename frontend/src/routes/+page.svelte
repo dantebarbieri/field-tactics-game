@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import GamePicker from '#lib/components/GamePicker.svelte';
 	import StylePicker from '#lib/components/StylePicker.svelte';
 	import { gameChoice } from '#lib/game.svelte.ts';
@@ -28,33 +29,33 @@
 
 	<nav class="menu" aria-label="Game menu">
 		{#if saved}
-			<a class="card resume" href="/online">
+			<a class="card resume" href={resolve('/online')}>
 				<strong>Rejoin your game</strong>
 				<span>Room {saved.code}. Pick up where you left off.</span>
 			</a>
 		{/if}
-		<a class="card primary" href="/play">
+		<a class="card primary" href={resolve('/play')}>
 			<strong>Play the computer</strong>
 			<span>{info.computer}</span>
 		</a>
-		<a class="card" href="/online">
+		<a class="card" href={resolve('/online')}>
 			<strong>Play with a friend</strong>
 			<span>Make a private room and share a code or link. No account, not rated.</span>
 		</a>
-		<a class="card" href="/play?mode=hotseat">
+		<a class="card" href={resolve('/play?mode=hotseat')}>
 			<strong>Pass and play</strong>
 			<span>Two people, one device, with a screen between turns.</span>
 		</a>
-		<a class="card" href={`/rules?game=${game}`}>
+		<a class="card" href={resolve(`/rules?game=${game}`)}>
 			<strong>How to play</strong>
 			<span>Pieces, movement, battles and how a game is won.</span>
 		</a>
-		<a class="card" href="/replay">
+		<a class="card" href={resolve('/replay')}>
 			<strong>Watch a replay</strong>
 			<span>Step through a finished game, from either side or with every piece shown.</span>
 		</a>
 		{#if game === 'field_tactics'}
-			<a class="card" href="/themes">
+			<a class="card" href={resolve('/themes')}>
 				<strong>Board styles</strong>
 				<span>Minimal, 2D, 8-bit and 3D, with variants of each.</span>
 			</a>

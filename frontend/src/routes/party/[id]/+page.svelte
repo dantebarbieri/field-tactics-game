@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { ALL_GAMES_URL, isVariant } from '#lib/games.ts';
@@ -10,7 +11,7 @@
 	import { loadName, saveEntered, saveName } from '#lib/online/saved.ts';
 
 	const ACCOUNT_WAIT_MS = 2000;
-	const ACCOUNT_LOST = 'Your seat is kept for your account, which could not be reached. Connect it at the top of the page, then try again.';
+	const ACCOUNT_LOST = 'Your seat is kept for your account. Sign in at the top of the page, then try again.';
 
 	const party = (page.params.id ?? '').toLowerCase();
 	const asked = new URLSearchParams(location.search).get('game');
@@ -32,7 +33,7 @@
 		phase = 'failed';
 	}
 
-	const toRoom = (code: string) => goto(`/online?code=${encodeURIComponent(code)}`, { replaceState: true });
+	const toRoom = (code: string) => goto(resolve(`/online?code=${encodeURIComponent(code)}`), { replaceState: true });
 
 	function enter(entered: Entered, role: Role) {
 		saveEntered(entered, role, playingAs, { party, game: entered.room.variant, waiting: true, rejoined: back?.how === 'join' });

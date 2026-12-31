@@ -3,12 +3,16 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 
+const BASE = '/stratego';
+
 export default defineConfig({
 	plugins: [
 		// Pure SPA: every route is client-rendered and `index.html` is the shell that
 		// nginx serves for any unknown path so client-side routing can take over.
 		sveltekit({
 			preprocess: vitePreprocess(),
+			// The path on games.danteb.com. static/manifest.webmanifest repeats it.
+			paths: { base: BASE },
 			// src/service-worker/index.ts is registered by src/lib/pwa/pwa.svelte.ts, which also handles updates.
 			serviceWorker: { register: false },
 			adapter: adapter({
@@ -26,10 +30,11 @@ export default defineConfig({
 			allow: ['..']
 		},
 		proxy: {
-			// `pnpm dev` talks to a locally running field-tactics-server.
-			'/api': {
+			// `pnpm dev` talks to a locally running field-tactics-server, without the base path as in production.
+			[`${BASE}/api`]: {
 				target: 'http://127.0.0.1:8080',
-				ws: true
+				ws: true,
+				rewrite: (path) => path.slice(BASE.length)
 			}
 		}
 	},

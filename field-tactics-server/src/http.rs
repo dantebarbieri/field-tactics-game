@@ -172,12 +172,26 @@ fn signed_in(
         .transpose()
 }
 
+/// Who takes a seat in a casual room: a signed-in player, or an anonymous
+/// one when there is no `Authorization` header at all. A header that does
+/// not check out is refused, never treated as anonymous.
+fn seat_taker(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<game_accounts::Player>, ApiError> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        signed_in(state, headers)
+    } else {
+        Ok(None)
+    }
+}
+
 async fn create_room(
     State(state): State<Shared>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<CreateRoomResponse>), ApiError> {
-    let player = signed_in(&state, &headers)?;
+    let player = seat_taker(&state, &headers)?;
     let request: CreateRoomRequest = parse_body(body)?;
     Ok((
         StatusCode::CREATED,
@@ -191,7 +205,7 @@ async fn join_room(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<JoinResponse>, ApiError> {
-    let player = signed_in(&state, &headers)?;
+    let player = seat_taker(&state, &headers)?;
     let request: NameRequest = parse_body(body)?;
     Ok(Json(state.join_room(
         &code,
@@ -201,20 +215,14 @@ async fn join_room(
 }
 
 /// Opens a party link: the first caller gets a new room, everyone after that
-/// joins it. Party rooms are the only ones that seat players without an
-/// account while accounts are on. Only a missing header means that; one that
-/// does not check out is refused.
+/// joins it.
 async fn open_party(
     State(state): State<Shared>,
     Path(party): Path<String>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PartyResponse>, ApiError> {
-    let player = if headers.contains_key(header::AUTHORIZATION) {
-        signed_in(&state, &headers)?
-    } else {
-        None
-    };
+    let player = seat_taker(&state, &headers)?;
     let party = util::parse_party_id(&party)
         .ok_or_else(|| ApiError::bad_request("bad_party", "that is not a party id"))?;
     let request: PartyRequest = parse_body(body)?;
@@ -262,16 +270,18 @@ async fn get_room(
 
 /// A finished game's replay bundle. Live, unknown and abandoned games all
 /// answer 404 so a replay never leaks a game in progress. A game with an
-/// account seat needs a game token of one of its players (else 404 too).
+/// account seat needs a game token of one of its players (else 404 too, or 503
+/// when the token cannot be checked now).
 async fn get_replay(
     State(state): State<Shared>,
     Path(local_ref): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let viewer = state
-        .accounts()
-        .and_then(|accounts| accounts.player(&headers).ok())
-        .map(|player| player.id);
+    let (viewer, unchecked) = match state.accounts().map(|a| a.player(&headers)) {
+        Some(Ok(player)) => (Some(player.id), None),
+        Some(Err(e)) if e.status == StatusCode::SERVICE_UNAVAILABLE => (None, Some(e)),
+        _ => (None, None),
+    };
     let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref, viewer)).await;
     match lookup {
         Ok(Ok(Some((bundle, restricted)))) => Ok((
@@ -289,11 +299,13 @@ async fn get_replay(
             bundle,
         )
             .into_response()),
-        Ok(Ok(None)) => Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "replay_not_found",
-            "there is no finished game with that id",
-        )),
+        Ok(Ok(None)) => Err(unchecked.unwrap_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "replay_not_found",
+                "there is no finished game with that id",
+            )
+        })),
         Ok(Err(error)) => {
             tracing::error!(%error, "replay lookup failed");
             Err(storage_error())

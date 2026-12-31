@@ -2,8 +2,7 @@
 
 import { DEFAULT_COLOR_MODE, isColorMode, type ColorMode } from './colors';
 
-// Kept as saved by earlier versions so existing settings still load.
-const KEY = 'ft.colours';
+const KEY = 'stratego.colors';
 
 class Colors {
 	mode = $state<ColorMode>(DEFAULT_COLOR_MODE);

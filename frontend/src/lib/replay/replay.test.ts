@@ -7,14 +7,15 @@ import { loadEngine } from '#lib/engine/wasm.ts';
 import {
 	clampStep,
 	exportJson,
-	isLocalRef,
 	loadNotes,
 	loadStashed,
+	parseLocalRef,
 	parseReplay,
 	saveNotes,
 	ReplayError,
 	ReplayUnsupported,
 	replayPageHref,
+	replayTarget,
 	RULES_REV,
 	stashReplay,
 	stepCount,
@@ -104,7 +105,7 @@ describe('loading a replay', () => {
 	it('matches the engine rules revision and links replays by id', () => {
 		const core = readFileSync(fileURLToPath(new URL('../../../../field-tactics-core/src/lib.rs', import.meta.url)), 'utf8');
 		expect(core).toContain(`pub const RULES_REV: u32 = ${RULES_REV};`);
-		expect(replayPageHref('ab'.repeat(16))).toBe(`/replay/${'ab'.repeat(16)}`);
+		expect(replayPageHref('ab'.repeat(16))).toBe(`/stratego/replay/${'ab'.repeat(16)}`);
 	});
 
 	it('keeps a finished game on this device for the replay page', () => {
@@ -114,6 +115,19 @@ describe('loading a replay', () => {
 		const record = finished();
 		expect(stashReplay(storage, record, { south: 'Ann', north: 'Bo' })).toBe(true);
 		expect(loadStashed(storage)).toMatchObject({ record, names: { south: 'Ann', north: 'Bo' } });
+	});
+
+	it('opens the server replay when it may, else the copy on this device, else nothing', () => {
+		const ref = 'ab'.repeat(16);
+		expect(replayTarget(ref, true)).toBe(`/stratego/replay/${ref}`);
+		expect(replayTarget(ref, false)).toBe(`/stratego/replay/${ref}`);
+		expect(replayTarget(null, true)).toBe('/stratego/replay?from=device');
+		const full = {
+			setItem: () => {
+				throw new Error('quota');
+			}
+		};
+		expect(replayTarget(null, stashReplay(full, finished(), { south: 'Ann', north: 'Bo' }))).toBeNull();
 	});
 
 	it('carries private stamps only when asked, and still loads replays without them', () => {
@@ -149,9 +163,29 @@ describe('loading a replay', () => {
 		expect(clampStep(-3, record)).toBe(0);
 		expect(clampStep(last + 5, record)).toBe(last);
 		expect(clampStep(Number.NaN, record)).toBe(0);
-		expect(isLocalRef('0123456789abcdef0123456789abcdef')).toBe(true);
-		expect(isLocalRef('../etc/passwd')).toBe(false);
-		expect(isLocalRef(null)).toBe(false);
+	});
+
+	it('opens a replay by its stored id or by the UUID accounts history links', () => {
+		const stored = '150f23d2d2887f9b8687915a5f0431d5';
+		const linked = '150f23d2-d288-7f9b-8687-915a5f0431d5';
+		expect(parseLocalRef(stored)).toBe(stored);
+		expect(parseLocalRef(linked)).toBe(stored);
+		for (const wrong of [
+			null,
+			'',
+			'../etc/passwd',
+			stored.toUpperCase(),
+			linked.toUpperCase(),
+			stored.slice(1),
+			linked.slice(1),
+			`{${linked}}`,
+			`${linked}\n`,
+			'150f23d2d288-7f9b-8687-915a5f0431d5',
+			'150f23d-2d288-7f9b-8687-915a5f0431d5',
+			'g50f23d2-d288-7f9b-8687-915a5f0431d5'
+		]) {
+			expect(parseLocalRef(wrong)).toBeNull();
+		}
 	});
 });
 

@@ -3,7 +3,7 @@
 import type { Variant } from './engine/types';
 import { isVariant } from './games';
 
-const KEY = 'ft.game';
+const KEY = 'stratego.game';
 
 class GameChoice {
 	variant = $state<Variant>('field_tactics');

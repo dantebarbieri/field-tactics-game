@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Client, TestServer, fast_config, start_game};
+use common::{Client, StrictAccounts, TestServer, fast_config, start_game};
 use field_tactics_server::Config;
 use field_tactics_server::accounts::Accounts;
 use game_accounts::client::{AccountsClient, unix_now};
@@ -20,7 +20,7 @@ use game_accounts::store::Store;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const ISSUER: &str = "https://accounts.danteb.com";
+const ISSUER: &str = "https://games.danteb.com";
 
 struct Signed {
     id: Uuid,
@@ -63,10 +63,10 @@ async fn start(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -> TestServe
     .await;
     let url = format!("sqlite:{}?mode=rwc", dir.join("game.db").display());
     let store = Store::connect(&url).await.unwrap();
-    let client =
-        AccountsClient::with_transport(ISSUER, "stratego", store, fake.clone(), unix_now())
-            .await
-            .unwrap();
+    let transport = Arc::new(StrictAccounts(fake.clone()));
+    let client = AccountsClient::with_transport(ISSUER, "stratego", store, transport, unix_now())
+        .await
+        .unwrap();
     client
         .apply_event(
             EventEnvelope {
@@ -84,7 +84,7 @@ async fn start(dir: &Path, fake: Arc<FakeAccounts>, config: Config) -> TestServe
     client.poll_health().await;
     server
         .state
-        .set_accounts(Accounts::new(client, "https://accounts.danteb.com/"))
+        .set_accounts(Accounts::new(client, "https://games.danteb.com/"))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -195,8 +195,45 @@ async fn an_anonymous_party_seat_is_reported_as_anonymous() {
     second.until("welcome").await;
     start_game(&mut first, &mut second).await;
     let local_ref = server.state.room_local_ref(code).unwrap();
+    let watcher = server.spectate(code, "Sis").await;
+    let mut watching = server.connect(&watcher).await;
+    watching.until("welcome").await;
     second.send(json!({ "type": "resign" })).await;
-    first.until("game_over").await;
+
+    // Only Ann may open the server's replay, so only she is told its id.
+    assert_eq!(
+        first.until("game_over").await["local_ref"],
+        local_ref.as_str()
+    );
+    for client in [&mut second, &mut watching] {
+        let over = client.until("game_over").await;
+        assert!(over["record"].is_object());
+        assert!(over.get("local_ref").is_none());
+    }
+    let token = mom["token"].as_str().unwrap();
+    let mut second = server.connect_raw(code, token).await;
+    let welcome = second.until("welcome").await;
+    assert!(welcome["record"].is_object());
+    assert!(welcome.get("local_ref").is_none());
+    let mut first = server.connect_signed_in(code, &ann.token).await;
+    assert_eq!(
+        first.until("welcome").await["local_ref"],
+        local_ref.as_str()
+    );
+    let path = format!("/api/replays/{local_ref}");
+    // Accounts knows the game by the same id as a UUID, and links it that way.
+    let id = local_ref.parse::<Uuid>().unwrap();
+    history_of(&fake, &id.to_string()).await;
+    let linked = format!("/api/replays/{}", id.hyphenated());
+    let other = full(&fake, "Eve");
+    for path in [&path, &linked] {
+        assert_eq!(server.get(path).await.0, 404);
+        assert_eq!(server.get_as(path, token).await.0, 404);
+        assert_eq!(server.get_as(path, &other.token).await.0, 404);
+        assert_eq!(server.get_as(path, &ann.token).await.0, 200, "{path}");
+    }
+    let (_, stored) = server.get_as(&path, &ann.token).await;
+    assert_eq!(server.get_as(&linked, &ann.token).await.1, stored);
 
     let report = history_of(&fake, &local_ref).await;
     assert!(!report.rated);
@@ -399,6 +436,9 @@ async fn a_local_game_is_verified_stored_and_reported() {
     assert_eq!(server.get(&path).await.0, 404);
     let bob = full(&fake, "Bob");
     assert_eq!(server.get_as(&path, &bob.token).await.0, 404);
+    let linked = format!("/api/replays/{}", expected.hyphenated());
+    assert_eq!(server.get_as(&linked, &ann.token).await, (200, bundle));
+    assert_eq!(server.get_as(&linked, &bob.token).await.0, 404);
 }
 
 #[tokio::test]

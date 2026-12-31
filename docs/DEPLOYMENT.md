@@ -10,19 +10,25 @@ one codebase: **Field Tactics** (the DS rules) and **Classic Stratego**
 volumes. The repository, crate names, `FIELD_TACTICS_*` variables and wire ids
 keep their original names.
 
-## Public hostnames
+## Public address
 
-| Host                         | Role                                                          |
-| ---------------------------- | ------------------------------------------------------------- |
-| `stratego.danteb.com`        | **Canonical host.** Serves the app; the PWA installs from here. |
-| `field-tactics.danteb.com`   | Permanent redirect (`301`) to the canonical host, keeping path and query. |
+| Address                              | Role                                                          |
+| ------------------------------------ | ------------------------------------------------------------- |
+| `https://games.danteb.com/stratego/` | **Canonical address.** Serves the app; the PWA installs from here. |
+| `stratego.danteb.com`, `field-tactics.danteb.com` | Old hosts. Permanent redirect (`301`) to the same path under the canonical address, keeping the query. |
 
-- Only the canonical host proxies to `frontend`. The redirect host needs no
-  upstream, no WebSocket support and no cache rules; room links and the PWA
-  never use it.
-- Invite links are built from the origin the page was loaded from, so they
-  always point at the canonical host.
-- The app must sit at the **root** of its host (service-worker scope `/`).
+- The host is shared with the accounts portal (`/`), accounts (`/accounts/`) and
+  the other games. The build has the base path `/stratego` baked in
+  (`frontend/vite.config.ts` and `frontend/static/manifest.webmanifest`) and
+  does not work under any other path.
+- The outer proxy sends `/stratego/...` to `frontend` with **`/stratego`
+  removed**, for pages, files, REST and WebSockets alike, and redirects
+  `/stratego` to `/stratego/`. The game server keeps its root routes.
+- Invite links are built from the origin the page was loaded from plus
+  `/stratego`, so they always point at the canonical address.
+- An old host must answer `/service-worker.js` with a worker that deletes its
+  caches and unregisters itself, not with a redirect: installed copies would
+  otherwise keep opening their cached version.
 
 | Service    | Image built from              | Listens | Role                                                    |
 | ---------- | ----------------------------- | ------- | ------------------------------------------------------- |
@@ -56,8 +62,8 @@ browser ──TLS──> public reverse proxy ──> frontend:80 (nginx) ──
                                               └── static files
 ```
 
-- The public reverse proxy forwards the site's hostname to `frontend` port 80.
-  That is the only way in.
+- The public reverse proxy forwards `/stratego/` on the shared hostname to
+  `frontend` port 80, without the prefix. That is the only way in.
 - nginx in `frontend` serves the static build and proxies everything under
   `/api/` (REST **and** WebSocket upgrades) to `backend:8080`. The proxy
   already handles the WebSocket `Upgrade` header and uses a 24 hour read
@@ -87,9 +93,10 @@ hostname must be served over HTTPS (localhost is exempt for local testing).
   `application/manifest+json`), `/precache-extra.json` and the HTML. A host proxy or CDN in front must not override these with long
   lifetimes, or installed copies will not notice a new deploy. Hashed files under
   `/_app/immutable/` stay `immutable`.
-- The worker is served at the site root (`/service-worker.js`) and controls
-  scope `/`, so the app must be hosted at the root of its own hostname, not
-  under a sub-path.
+- The worker is served at `/stratego/service-worker.js` and controls the scope
+  `/stratego/`, never the portal or another game. Cache storage is shared by
+  the whole host: the worker only touches caches named `stratego-*`, and
+  everything the app keeps in the browser is named `stratego.*`.
 - Offline, only games against the computer and pass-and-play work. `/api/`
   (rooms and WebSockets) is never cached and no online action is ever queued.
 - `precache-extra.json` is written by `pnpm build`
@@ -149,7 +156,7 @@ expected to be set; the limits have working defaults.
 | `FIELD_TACTICS_ADMIN_PORT`         | `9090`  | Admin listener on `127.0.0.1` inside the container (quiesce). `0` disables it. |
 | `STATE_DIR`                        | unset   | Directory for `game.db` (game log and replays). Unset = memory only, as before. In the image use `/var/lib/field-tactics` with a volume. |
 | `ACCOUNTS_INTERNAL_URL`            | unset   | Shared accounts service's internal API, e.g. `http://accounts:8081`. **Unset = no sign-in: the site behaves exactly as without accounts.** When set, the four below are needed too. |
-| `ACCOUNTS_PUBLIC_URL`              | -       | Required with accounts: the HTTPS origin browsers sign in at, `https://accounts.danteb.com`. Sent to browsers in `/api/meta`. |
+| `ACCOUNTS_PUBLIC_URL`              | -       | Required with accounts: the HTTPS origin browsers sign in at, `https://games.danteb.com`. Sent to browsers in `/api/meta`. |
 | `ACCOUNTS_CREDENTIAL_FILE`         | -       | Required with accounts: path of the game's internal-API credential, a mounted secret such as `/run/secrets/stratego_accounts_credential`. |
 | `ACCOUNTS_GAME_ID`                 | `stratego` | This game's id in the accounts service's games file.      |
 
@@ -186,7 +193,10 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
 - **Logs.** Both containers log to stdout/stderr: `docker logs <container>`.
   The backend writes structured `tracing` lines (room created/expired,
   socket closed, shutdown); it never logs participant tokens. The frontend
-  access log omits query strings because the WebSocket URL carries a token.
+  access log omits query strings because the WebSocket URL carries a token,
+  Referers, and what follows `/shared/`. nginx always quotes full addresses in
+  errors about a request, so those are not logged; the access log shows the
+  status sent and then the backend's (`-` when it was not asked).
   A reverse proxy in front may log full request lines; a leaked token only
   gives the holder one seat in one short-lived game.
 - **Health.** `GET /api/health` through the public hostname also works and
@@ -224,14 +234,14 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   mount must be `chown 65532:65532`. Finished games keep their replay bundle
   (zstd-compressed) in the same database, served at `/api/replays/{id}`.
 - **Shared accounts.** Optional; off unless `ACCOUNTS_INTERNAL_URL` is set.
-  When on, players take seats with their shared account (the lobby shows the
-  accounts chip and sign-in), games are reported to the accounts service, and
+  When on, players may take seats with their shared account (the lobby shows the
+  accounts chip and sign-in) or by name without one, games are reported to the accounts service, and
   the realtime ranked queue (pools `stratego:1v1` and `fieldtactics:1v1`,
   Glicko-2, time controls limited to the server's turn-timer options) can open
   rooms here. Spectating needs no account. Private rooms are casual
   (`stratego:casual`, `fieldtactics:casual`) and unrated. Setup:
   1. Register the game in the accounts service's `ACCOUNTS_GAMES_FILE` with
-     `"id": "stratego"`, `"origin": "https://stratego.danteb.com"` and a
+     `"id": "stratego"`, `"url": "https://games.danteb.com/stratego"` and a
      `credential_file`; the credential is a random value of at least 256 bits
      (`openssl rand -base64 48`), shared by both services.
   2. Mount the same value into the backend as a secret, readable by uid 65532
@@ -239,14 +249,14 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   3. Join the backend to the accounts service's internal network (for example
      `accounts_internal`) and set `ACCOUNTS_INTERNAL_URL` to its internal
      address. Never publish the internal port.
-  4. Set `ACCOUNTS_PUBLIC_URL=https://accounts.danteb.com` and keep
+  4. Set `ACCOUNTS_PUBLIC_URL=https://games.danteb.com` (a bare origin) and keep
      `STATE_DIR` on its volume: accounts require it (the match ledger, the
      outbox of results and the JWKS cache live in `game.db`). The backend
      refuses to start if accounts are configured without it or the credential
      cannot be read.
-  5. The frontend's Content-Security-Policy (`docker/nginx.conf`) allows
-     `https://accounts.danteb.com` for frames and fetches; change it there if
-     the accounts origin differs.
+  5. Accounts must be on the same origin as the game: the frontend's
+     Content-Security-Policy (`docker/nginx.conf`) allows requests to `'self'`
+     only, and no frames.
   6. Register the server bots once, and again whenever `bots.json` changes:
      `accounts-admin bots sync --manifest bots.json` (run in the accounts
      service; the manifest is at the root of this repo). It creates one bot
@@ -274,8 +284,10 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
      to recalibrate.
   If the accounts service is down, games already running continue, results
   wait in the outbox and are delivered later, and timeout forfeits are
-  withheld until it is back; creating or joining rooms needs a fresh token
-  and fails while sign-in is unavailable.
+  withheld until it is back; creating or joining rooms with an account needs
+  a fresh token and fails while sign-in is unavailable. A player with an
+  account who loses their connection then keeps the seat, and the page keeps
+  trying until the server can check tokens again. Playing by name still works.
 - **Backups.** Without `STATE_DIR`, nothing. With it, `game.db` (copy it with
   `sqlite3 game.db ".backup out.db"` or while the backend is stopped).
 - **Hidden information.** The server is authoritative and never sends a
@@ -316,21 +328,22 @@ server's own repository. None of it is done here.
 Something on the host has to check out the tested commit before
 `docker compose build` (the build context is this repository at that SHA).
 
-The hostnames are decided: see *Public hostnames* above (`stratego.danteb.com`
-canonical, `field-tactics.danteb.com` redirecting).
+The addresses are decided: see *Public address* above.
 
 ## Smoke test after a deploy
 
-Replace `$H` with the canonical origin (for local checks, `http://localhost:8090`).
+Replace `$H` with the canonical address without its last slash,
+`https://games.danteb.com/stratego` (for local checks,
+`http://localhost:8090/stratego`).
 
 1. `GET $H/healthz` returns `200 ok`; `GET $H/api/health` returns
    `{"status":"ok",...}`.
 2. `GET $H/api/meta` lists `"variants":["field_tactics","stratego"]`.
-3. Headers: `/`, `/service-worker.js`, `/manifest.webmanifest` and
+3. Headers, under `$H`: `/`, `/service-worker.js`, `/manifest.webmanifest` and
    `/precache-extra.json` are `Cache-Control: no-cache`; a file under
    `/_app/immutable/` is `public, max-age=31536000, immutable`.
-4. Redirect host: `GET https://field-tactics.danteb.com/online?x=1` returns
-   `301` with `Location: https://stratego.danteb.com/online?x=1`.
+4. Old hosts: `GET https://stratego.danteb.com/online?x=1` returns
+   `301` with `Location: https://games.danteb.com/stratego/online?x=1`.
 5. Open the site in two browsers (or one normal and one private window). In
    *Play with a friend*, create a room for **Field Tactics**, copy the invite
    link into the second window, join, and place pieces for both seats; make a

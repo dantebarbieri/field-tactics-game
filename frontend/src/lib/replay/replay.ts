@@ -1,8 +1,10 @@
 // What the replay page can load, and the small pure rules around stepping through it.
 // A replay is always a finished game's record; views are rebuilt from it by the engine.
 
+import { resolve } from '$app/paths';
 import type { BotSeats } from '#lib/bots.ts';
 import { DIFFICULTIES, type GameRecord, type GameResult, type PieceKind, type Player, type PlayerView, type Variant } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 import { PIECES } from '#lib/pieces.ts';
 import type { StampEvent, StampNotes } from '#lib/play/types.ts';
 
@@ -154,13 +156,26 @@ export function clampStep(step: number, record: GameRecord): number {
 	return Math.min(stepCount(record) - 1, Math.max(0, Math.trunc(step)));
 }
 
-/** The server's replay ids: 32 lowercase hex characters. */
-export function isLocalRef(text: string | null | undefined): text is string {
-	return typeof text === 'string' && /^[0-9a-f]{32}$/.test(text);
+/**
+ * The id a replay is kept under, from a link: written as this server writes it, or as the
+ * hyphenated UUID that accounts history links it with. Null for anything else.
+ */
+export function parseLocalRef(text: string | null | undefined): string | null {
+	return text && /^([0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(text) ? text.replaceAll('-', '') : null;
 }
 
-export const replayUrl = (localRef: string): string => `/api/replays/${encodeURIComponent(localRef)}`;
-export const replayPageHref = (localRef: string): string => `/replay/${encodeURIComponent(localRef)}`;
+export const replayUrl = (localRef: string): string => `${API}/replays/${encodeURIComponent(localRef)}`;
+export const replayPageHref = (localRef: string): string =>
+	resolve('/replay/[ref]', { ref: encodeURIComponent(localRef) });
+
+/**
+ * Where a finished game can be stepped through: the server's replay when this player may open it
+ * (`localRef`), else the copy `kept` on this device, else nowhere.
+ */
+export function replayTarget(localRef: string | null, kept: boolean): string | null {
+	if (localRef) return replayPageHref(localRef);
+	return kept ? resolve('/replay?from=device') : null;
+}
 
 /** A bundle's stored view of one step, for replays this engine cannot rebuild. */
 export function storedView(loaded: Loaded, step: number): PlayerView | null {
@@ -185,7 +200,7 @@ export function exportFileName(loaded: Loaded): string {
 }
 
 /** A finished game on this device, handed to the replay page in another tab. */
-export const LAST_REPLAY_KEY = 'replay:last';
+export const LAST_REPLAY_KEY = 'stratego.replay.last';
 
 export function stashReplay(
 	storage: Pick<Storage, 'setItem'>,
@@ -214,7 +229,7 @@ export function loadStashed(storage: Pick<Storage, 'getItem'>): Loaded | null {
 	}
 }
 
-const LAST_BOTS_KEY = 'replay:last:bots';
+const LAST_BOTS_KEY = 'stratego.replay.last.bots';
 
 /** Keeps which seats of the stashed game were bots beside it, so the replay itself stays as it was. */
 export function saveLastBots(storage: Pick<Storage, 'setItem'>, bots: BotSeats): void {
@@ -237,7 +252,7 @@ export function loadLastBots(storage: Pick<Storage, 'getItem'>): BotSeats | null
 	}
 }
 
-const notesKey = (localRef: string) => `stamps:${localRef}`;
+const notesKey = (localRef: string) => `stratego.stamps:${localRef}`;
 
 /** Keeps your seat and stamps from an online game on this device, next to the server's replay id. */
 export function saveNotes(storage: Pick<Storage, 'setItem'>, localRef: string, notes: StampNotes, seat: Player | null): void {

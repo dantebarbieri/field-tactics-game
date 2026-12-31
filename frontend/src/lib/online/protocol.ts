@@ -1,6 +1,7 @@
 // The online wire format and the small pure rules around it. docs/PROTOCOL.md is the
 // description; the Rust server types are the source of truth.
 
+import { resolve } from '$app/paths';
 import type {
 	AnyRuleSet,
 	Difficulty,
@@ -13,6 +14,7 @@ import type {
 	PlayerView,
 	Variant
 } from '#lib/engine/types.ts';
+import { API } from '#lib/paths.ts';
 
 export type Role = Player | 'spectator';
 export type RoomPhase = 'waiting' | 'setup' | 'play' | 'over';
@@ -90,7 +92,7 @@ export interface ServerMeta {
 	variants?: Variant[];
 	timer_options: number[];
 	limits: ServerLimits;
-	/** Present when this server signs players in: where the shared accounts live. */
+	/** Present when this server signs players in. */
 	accounts?: { public_url: string };
 }
 
@@ -136,12 +138,12 @@ export function parseInvite(input: string): string | null {
 }
 
 export function inviteLink(origin: string, code: string): string {
-	return `${origin}/online?code=${encodeURIComponent(code)}`;
+	return `${origin}${resolve(`/online?code=${encodeURIComponent(code)}`)}`;
 }
 
 export function socketUrl(location: { protocol: string; host: string }, code: string, token: string): string {
 	const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-	const base = `${scheme}://${location.host}/api/rooms/${encodeURIComponent(code)}/ws`;
+	const base = `${scheme}://${location.host}${API}/rooms/${encodeURIComponent(code)}/ws`;
 	// A signed-in seat has no room token; it sends a Hello frame instead.
 	return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
@@ -157,7 +159,7 @@ export function backoffMs(attempt: number, random: () => number = Math.random): 
 
 export type CloseAction =
 	| { retry: true; minDelayMs: number }
-	| { retry: false; forget: boolean; reason: 'invalid' | 'gone' | 'replaced' | 'refused'; message: string };
+	| { retry: false; forget: boolean; reason: 'invalid' | 'gone' | 'replaced' | 'refused' | 'sign_in'; message: string };
 
 /** What to do when the socket closes with `code`. */
 export function closePolicy(code: number): CloseAction {
@@ -190,9 +192,22 @@ export function closePolicy(code: number): CloseAction {
 	}
 }
 
+/** An account's seat that this page cannot sign in to now. The account still holds it. */
+export function awaitingSignIn(signedOut: boolean): Extract<CloseAction, { retry: false }> {
+	return {
+		retry: false,
+		forget: false,
+		reason: 'sign_in',
+		message: signedOut
+			? 'You are signed out. Sign in to get back to your seat; it is kept for your account.'
+			: 'Your account could not be confirmed. Your seat is kept for it. Sign in, then rejoin.'
+	};
+}
+
 export const REASONS: Record<string, string> = {
 	not_a_player: 'Spectators can watch but not play.',
-	sign_in_required: 'Sign in to play online.',
+	sign_in_required: 'Your sign-in could not be confirmed. Sign in again, or sign out to play by name.',
+	signed_out: 'You are signed out. Sign in again, or enter a name to play without an account.',
 	accounts_unavailable: 'Sign-in is briefly unavailable. Try again in a moment.',
 	match_starting: 'The game is starting. Try again in a moment.',
 	rate_limited: 'Slow down a little.',

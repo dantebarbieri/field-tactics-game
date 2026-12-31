@@ -12,6 +12,7 @@
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "vitest run",
 		"test:watch": "vitest",
+		"check:browser": "node scripts/browser-check.mjs",
 		"vendor:accounts": "node scripts/vendor-accounts.mjs"
 	},
 	"devDependencies": {
@@ -20,6 +21,7 @@
 		"@sveltejs/vite-plugin-svelte": "^7.3.3",
 		"@types/node": "^22.0.0",
 		"@types/three": "^0.187.0",
+		"playwright": "^1.66.1",
 		"svelte": "^5.57.2",
 		"svelte-check": "^4.7.9",
 		"typescript": "^6.0.3",
@@ -28,8 +30,8 @@
 	},
 	"packageManager": "pnpm@12.28.0",
 	"dependencies": {
-		"@danteb/accounts-client": "file:vendor/danteb-accounts-client-0.1.0.tgz",
-		"@danteb/accounts-svelte": "file:vendor/danteb-accounts-svelte-0.1.0.tgz",
+		"@danteb/accounts-client": "file:vendor/danteb-accounts-client-0.3.1.tgz",
+		"@danteb/accounts-svelte": "file:vendor/danteb-accounts-svelte-0.2.1.tgz",
 		"three": "^0.187.0"
 	},
 	"imports": {

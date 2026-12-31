@@ -3,8 +3,8 @@
 
 import { DEFAULT_CHOICES, isThemeId, PIECE_VARIANTS, BOARD_PALETTES, resolveChoice, type StyleChoice, type ThemeId } from './themes';
 
-const THEME_KEY = 'ft.theme';
-const CHOICE_KEY = 'ft.style';
+const THEME_KEY = 'stratego.theme';
+const CHOICE_KEY = 'stratego.style';
 export const DEFAULT_THEME: ThemeId = '2d';
 
 function read(key: string): string | null {
