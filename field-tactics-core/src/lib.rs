@@ -6,6 +6,7 @@ pub mod combat;
 pub mod game;
 pub mod hints;
 pub mod movegen;
+pub mod review;
 pub mod rng;
 pub mod sim;
 pub mod stratego;

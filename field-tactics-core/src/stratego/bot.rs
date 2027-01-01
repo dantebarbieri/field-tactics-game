@@ -425,21 +425,7 @@ impl Bot {
         if tier.blunder_per_mille > 0 && rng.below(1000) < tier.blunder_per_mille {
             return Some(self.random_move(moves, &mut rng));
         }
-        let mut grid = [None; SLOTS];
-        for board_piece in &view.pieces {
-            grid[board_piece.pos.slot()] = Some(Cell {
-                owner: board_piece.piece.owner,
-                id: board_piece.piece.id,
-                kind: board_piece.piece.kind,
-            });
-        }
-        let context = Context {
-            me: self.me,
-            grid,
-            belief: self.memory.belief(view, self.me),
-            memory: &self.memory,
-            tier,
-        };
+        let context = self.context(view, tier);
         let mut best = moves[0];
         let mut best_score = f32::NEG_INFINITY;
         for &mv in moves {
@@ -451,6 +437,54 @@ impl Bot {
             }
         }
         Some(best)
+    }
+
+    fn context(&self, view: &PlayerView, tier: Tier) -> Context<'_> {
+        let mut grid = [None; SLOTS];
+        for board_piece in &view.pieces {
+            grid[board_piece.pos.slot()] = Some(Cell {
+                owner: board_piece.piece.owner,
+                id: board_piece.piece.id,
+                kind: board_piece.piece.kind,
+            });
+        }
+        Context {
+            me: self.me,
+            grid,
+            belief: self.memory.belief(view, self.me),
+            memory: &self.memory,
+            tier,
+        }
+    }
+
+    pub(crate) fn evaluate_choices(&mut self, view: &PlayerView) -> Vec<crate::review::Candidate> {
+        self.memory.observe(view, self.me);
+        let ctx = self.context(view, tier(Difficulty::General));
+        view.legal_moves
+            .iter()
+            .map(|&mv| {
+                let mine = ctx.grid[mv.from.slot()].unwrap().kind.unwrap();
+                let fight = ctx.grid[mv.to.slot()].map(|target| {
+                    let dist = ctx.guess(target, mv.to);
+                    let mut odds = [0.; 3];
+                    for kind in Kind::ALL {
+                        odds[crate::review::bucket(resolve(mine, kind))] += dist[index(kind)];
+                    }
+                    odds
+                });
+                crate::review::Candidate {
+                    rank: Some(crate::review::Rank::Stratego(mine)),
+                    reply_cost: 0.,
+                    from: (mv.from.row(), mv.from.col()),
+                    to: (mv.to.row(), mv.to.col()),
+                    score: ctx.score(mv),
+                    fight,
+                    safety_gain: fight
+                        .is_none()
+                        .then(|| ctx.risk(mv.from, mine) - ctx.risk(mv.to, mine)),
+                }
+            })
+            .collect()
     }
 
     /// Plays this bot's turn in `game`.

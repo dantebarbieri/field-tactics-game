@@ -31,6 +31,7 @@ use crate::store::{self, FinishedGame, Matching, Status, Store, StoreError};
 use crate::{bots, ledger, util};
 
 type RoomHandle = Arc<Mutex<Room>>;
+pub type ReplayResponse = (Vec<u8>, Option<Player>);
 
 /// A room stays locked while it saves a move, so this may wait for the database.
 fn lock(room: &RoomHandle) -> MutexGuard<'_, Room> {
@@ -587,25 +588,28 @@ impl AppState {
         }
     }
 
-    /// The replay of a finished game and whether it is restricted to its
+    /// The replay of a finished game and the authenticated seat if restricted to its
     /// players. A game where any human seat held an account is shown only to
     /// those accounts (`viewer`); anything else is `None`, as if unknown.
     pub fn replay(
         &self,
         local_ref: &str,
         viewer: Option<uuid::Uuid>,
-    ) -> Result<Option<(Vec<u8>, bool)>, StoreError> {
+    ) -> Result<Option<ReplayResponse>, StoreError> {
         let Some(game) = self.finished_game(local_ref)? else {
             return Ok(None);
         };
         let accounts = game.accounts();
         let bundle = game.bundle;
         if accounts.is_empty() {
-            return Ok(Some((bundle, false)));
+            return Ok(Some((bundle, None)));
         }
-        Ok(viewer
-            .filter(|v| accounts.contains(v))
-            .map(|_| (bundle, true)))
+        let seat = Player::BOTH.into_iter().find(|&p| {
+            game.seats[p]
+                .as_ref()
+                .is_some_and(|s| s.bot.is_none() && viewer.is_some() && s.account_id == viewer)
+        });
+        Ok(seat.map(|p| (bundle, Some(p))))
     }
 
     fn is_lost(&self, code: &str) -> bool {
