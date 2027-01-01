@@ -126,6 +126,9 @@ export class OnlineSession implements PlaySession {
 	/** This account got as far as the server before, so failing to sign in again is an outage. */
 	private accountSeen = false;
 	private readonly signIn: (() => Promise<string>) | null;
+	get historyRef(): string | null {
+		return this.signIn && this.viewer ? this.localRef : null;
+	}
 	private socket: SocketLike | null = null;
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;

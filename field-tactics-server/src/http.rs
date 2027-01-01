@@ -291,21 +291,27 @@ async fn get_replay(
     };
     let lookup = tokio::task::spawn_blocking(move || state.replay(&local_ref, viewer)).await;
     match lookup {
-        Ok(Ok(Some((bundle, restricted)))) => Ok((
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (
-                    header::CACHE_CONTROL,
-                    if restricted {
-                        "private, no-store"
-                    } else {
-                        "public, max-age=31536000, immutable"
-                    },
-                ),
-            ],
-            bundle,
-        )
-            .into_response()),
+        Ok(Ok(Some((bundle, seat)))) => {
+            let mut response =
+                ([(header::CONTENT_TYPE, "application/json")], bundle).into_response();
+            let cache = if let Some(player) = seat {
+                let side = match player {
+                    field_tactics_core::Player::South => "south",
+                    field_tactics_core::Player::North => "north",
+                };
+                response
+                    .headers_mut()
+                    .insert("x-review-seat", header::HeaderValue::from_static(side));
+                "private, no-store"
+            } else {
+                "public, max-age=31536000, immutable"
+            };
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static(cache),
+            );
+            Ok(response)
+        }
         Ok(Ok(None)) => Err(unchecked.unwrap_or_else(replay_not_found)),
         Ok(Err(error)) => {
             tracing::error!(%error, "replay lookup failed");

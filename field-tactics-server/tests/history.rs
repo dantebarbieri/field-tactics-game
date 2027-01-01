@@ -628,6 +628,22 @@ async fn players_share_a_replay_with_links_of_their_own() {
 
         assert_eq!(share(&server, "GET", &game, &ann.token).await, None);
         let anns = share(&server, "POST", &game, &ann.token).await.unwrap();
+        for (token, seat) in [(&ann.token, "south"), (&gus.token, "north")] {
+            let reply = ask(&server, "GET", &format!("/api/replays/{game}"), Some(token)).await;
+            assert_eq!(reply.headers["x-review-seat"], seat);
+            assert!(
+                reply.headers["cache-control"]
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+        }
+        assert!(
+            !open(&server, &anns)
+                .await
+                .headers
+                .contains_key("x-review-seat")
+        );
         for (method, name) in [("POST", &game), ("GET", &game), ("GET", &id)] {
             let again = share(&server, method, name, &ann.token).await;
             assert_eq!(again.as_ref(), Some(&anns));

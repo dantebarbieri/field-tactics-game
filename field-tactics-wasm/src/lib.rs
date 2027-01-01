@@ -65,6 +65,11 @@ pub fn replay_labels(record_json: &str) -> Result<String, JsError> {
     session::replay_labels(record_json).map_err(js)
 }
 
+#[wasm_bindgen]
+pub fn review_game(record_json: &str) -> Result<String, JsError> {
+    session::review_game(record_json).map_err(js)
+}
+
 /// The public report of every move in a record, as a JSON array.
 #[wasm_bindgen]
 pub fn replay_history(record_json: &str) -> Result<String, JsError> {

@@ -7,6 +7,7 @@ import { loadEngine, toEngineError } from './wasm';
 import type { Difficulty, Move, Player, Variant } from './types';
 
 export type WorkerRequest =
+	| { id: number; type: 'review'; record: string }
 	| { id: number; type: 'bot'; variant: Variant; difficulty: Difficulty; player: Player; seed: number }
 	| { id: number; type: 'choose'; player: Player; view: string }
 	| {
@@ -29,6 +30,8 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 	try {
 		await loadEngine();
 		switch (request.type) {
+			case 'review':
+				return { id: request.id, ok: true, result: wasm.review_game(request.record) };
 			case 'bot': {
 				bots.get(request.player)?.free();
 				bots.set(request.player, new wasm.WasmBot(request.variant, request.difficulty, request.player, request.seed));

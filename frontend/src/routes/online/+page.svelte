@@ -481,6 +481,7 @@
 		banner={roomBar}
 		stripExtra={seatExtra}
 		replayRef={session.localRef}
+		historyRef={session.historyRef}
 	/>
 {:else if session}
 	<main class="new">

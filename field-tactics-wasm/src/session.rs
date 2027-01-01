@@ -387,6 +387,11 @@ pub fn replay_history(record_json: &str) -> ApiResult<String> {
     )
 }
 
+pub fn review_game(record_json: &str) -> ApiResult<String> {
+    let record = parse_record(record_json)?;
+    json(&field_tactics_core::review::analyze(&record).map_err(game_error)?)
+}
+
 /// The types each piece hidden in `view_json` could still be, worked out from
 /// that view and the reports of every move so far (`history_json`), as a JSON
 /// array of `{id, owner, kinds}`. Uses nothing a viewer cannot already see.

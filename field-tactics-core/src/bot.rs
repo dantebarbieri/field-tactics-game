@@ -649,6 +649,73 @@ impl Bot {
         }
         moves[rng.below(moves.len())]
     }
+    /// Use common sampled boards for all alternatives and include the
+    /// opponent's immediate capture reply in each material estimate.
+    pub(crate) fn evaluate_choices(&mut self, view: &PlayerView) -> Vec<crate::review::Candidate> {
+        self.memory.observe(view, self.me);
+        let mut rng = Rng::for_decision(self.seed, view.ply, self.me.index());
+        let mut search = Search {
+            me: self.me,
+            nodes: 0,
+            budget: u32::MAX,
+            quiesce_plies: 1,
+            my_hidden: view.pieces.iter().filter_map(|p| p.piece.kind).collect(),
+        };
+        let mut scores: Vec<_> = view
+            .legal_moves
+            .iter()
+            .map(|mv| crate::review::Candidate {
+                rank: view
+                    .pieces
+                    .iter()
+                    .find(|p| p.pos == mv.from)
+                    .and_then(|p| p.piece.kind)
+                    .map(crate::review::Rank::Ds),
+                from: (mv.from.row(), mv.from.col()),
+                to: (mv.to.row(), mv.to.col()),
+                ..Default::default()
+            })
+            .collect();
+        let mut samples = 0.;
+        for _ in 0..32 {
+            let guess = self.memory.sample_world(view, self.me, &mut rng);
+            let Some(world) = Game::from_view(view, |p| guess[p.id as usize], rng.next_u64())
+            else {
+                continue;
+            };
+            samples += 1.;
+            let baseline = search.evaluate(&world);
+            for (score, &mv) in scores.iter_mut().zip(&view.legal_moves) {
+                let mut next = world.clone();
+                let Ok(report) = next.play(self.me, mv) else {
+                    return vec![];
+                };
+                if let Some(c) = report.combat {
+                    score.fight.get_or_insert([0.; 3])[crate::review::bucket(c.outcome)] += 1.;
+                }
+                let net = (search.quiesce(&next, 1, -INF, INF) - baseline).clamp(-200., 200.);
+                if next.phase() != Phase::Over {
+                    score.reply_cost +=
+                        (search.evaluate(&next) - baseline).clamp(-200., 200.) - net;
+                }
+                score.score += net;
+            }
+        }
+        if samples < 16. {
+            return vec![];
+        }
+        for score in &mut scores {
+            score.score /= samples;
+            score.reply_cost /= samples;
+            if let Some(odds) = &mut score.fight {
+                for p in odds {
+                    *p /= samples;
+                }
+            }
+        }
+        scores
+    }
+
     fn searched_move(&self, view: &PlayerView, moves: &[Move], rng: &mut Rng) -> Move {
         let samples = self.difficulty.samples();
         let depth = self.difficulty.depth();
