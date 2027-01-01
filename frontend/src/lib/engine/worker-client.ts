@@ -1,4 +1,6 @@
 import { EngineError } from './wasm';
+import type { GameRecord } from './types';
+import type { Decision } from '../replay/review';
 import type { Difficulty, EngineErrorCode, MatchStats, Move, Player, PlayerView, RuleSet, Variant } from './types';
 import type { WorkerRequest, WorkerResponse } from './engine.worker';
 
@@ -46,6 +48,11 @@ export class EngineWorker {
 	async chooseMove(player: Player, view: PlayerView): Promise<Move | null> {
 		const reply = await this.call({ type: 'choose', player, view: JSON.stringify(view) });
 		return reply.result as Move | null;
+	}
+
+	async review(record: GameRecord): Promise<Decision[]> {
+		const reply = await this.call({ type: 'review', record: JSON.stringify(record) });
+		return JSON.parse(reply.result as string) as Decision[];
 	}
 
 	async simulate(

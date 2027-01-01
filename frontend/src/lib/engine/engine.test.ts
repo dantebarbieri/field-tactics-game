@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { combatChart, defaultRules, LocalGame } from './game';
 import { loadEngine, EngineError } from './wasm';
+import { review_game } from '../pkg/field_tactics_wasm.js';
+import { describe as explain, type Decision } from '../replay/review';
 import { ROSTER, STRATEGO_ROSTER } from '../pieces';
 import type { CombatChart, Outcome, PieceKind, Player, PlayerView, RuleSet, Variant } from './types';
 
@@ -28,6 +30,27 @@ function started(seed = 7, variant: Variant = 'field_tactics'): { game: LocalGam
 }
 
 describe('the rules core through WASM', () => {
+	it.each(['stratego', 'field_tactics'] as const)('reviews a completed %s game through the worker API', (variant) => {
+		const { game, first } = started(42, variant);
+		let player = first;
+		for (let i = 0; i < 8; i++) {
+			const view = game.view(player);
+			if (view.phase === 'over') break;
+			game.play(player, view.legal_moves[0]);
+			player = player === 'north' ? 'south' : 'north';
+		}
+		if (game.view(player).phase !== 'over') game.resign(player);
+		const record = game.record()!;
+		const rows = JSON.parse(review_game(JSON.stringify(record))) as Decision[];
+		expect(rows.length).toBeGreaterThan(0);
+		for (const row of rows) {
+			expect(record.actions[row.step - 1].player).toBe(row.player);
+			expect(explain(row.played, variant, row.player)).not.toMatch(/Hidden piece|NaN/);
+			expect(explain(row.alternative, variant, row.player)).not.toMatch(/Hidden piece|NaN/);
+		}
+		game.free();
+	});
+
 	it('keeps the DS defaults for options a caller leaves out', () => {
 		const partial = LocalGame.create('field_tactics', { lateral_movement: 'unlimited' }, 1).view('south')
 			.rules as RuleSet;

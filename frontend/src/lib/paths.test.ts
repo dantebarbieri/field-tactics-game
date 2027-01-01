@@ -59,8 +59,8 @@ describe('base path', () => {
 	it('is in every link, request and address the app builds', () => {
 		expect(sources.length).toBeGreaterThan(50);
 		const found = sources.flatMap((file) => rootAbsolute(readFileSync(join(SRC, file), 'utf8')).map((path) => `${file}: ${path}`));
-		// The one link that leaves the game.
-		expect(found).toEqual([`${join('lib', 'games.ts')}: /`]);
+		// The games index and the accounts client's service-relative endpoint.
+		expect(found.sort()).toEqual([`${join('lib', 'games.ts')}: /`, `${join('lib', 'replay', 'review.ts')}: /v1/me/reviews/stratego/\${id}`]);
 	});
 
 	it('is in every address of the manifest', () => {

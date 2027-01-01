@@ -16,6 +16,7 @@
 	import { accuracy, judge, stampsAt, VERDICT_TEXT, type Verdict } from '#lib/replay/stamps.ts';
 	import { loadEngine } from '#lib/engine/wasm.ts';
 	import { accountStore } from '#lib/online/account.svelte.ts';
+	import GameReview from './GameReview.svelte';
 	import { askWithAccounts } from '#lib/online/api.ts';
 	import { gameInfo } from '#lib/games.ts';
 	import { boardPieces, replayPlan } from '#lib/play/frames.ts';
@@ -52,6 +53,7 @@
 
 	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
 	let loaded = $state.raw<Loaded | null>(null);
+	let owner = $state<Player | null>(null);
 	let bots = $state.raw<BotSeats>(NO_BOTS);
 	let problem = $state<string | null>(null);
 	// The server wants a signed-in player of this game before it shows the replay.
@@ -217,6 +219,7 @@
 	}
 
 	function show(next: Loaded, seated: BotSeats | null = null) {
+		owner = null;
 		loaded = next;
 		bots = seated ?? bundleBots(next) ?? botsFromNames(next.names);
 		step = 0;
@@ -271,11 +274,14 @@
 				throw error;
 			}
 			const kept = loadNotes(localStorage, ref);
+			const seat = response.headers.get('x-review-seat');
+			const authenticated = seat === 'south' || seat === 'north' ? seat : null;
 			show({
 				...parsed,
 				notes: Object.keys(parsed.notes).length ? parsed.notes : kept.notes,
-				seat: parsed.seat ?? kept.seat
+				seat: authenticated ?? parsed.seat ?? kept.seat
 			});
+			owner = authenticated;
 		} catch (error) {
 			problem = error instanceof ReplayError ? error.message : 'Could not reach the server.';
 		} finally {
@@ -558,6 +564,15 @@
 						{/if}
 						<p class="muted small">Stamps are private notes kept on this device. Only you see them here.</p>
 					</section>
+				{/if}
+				{#if !frozen}
+					{#key loaded}
+						<GameReview record={loaded.record} initial={loaded.seat} names={{ south: nameOf('south'), north: nameOf('north') }}
+							{owner} historyRef={shared === null ? loaded.localRef : null}
+							oninspect={(player, before) => { side = player; info = 'player'; go(before); }} />
+					{/key}
+				{:else}
+					<p class="muted small">Move review needs the original rules version.</p>
 				{/if}
 				{#if shared === null && loaded.localRef}
 					{#key loaded.localRef}<ShareReplay localRef={loaded.localRef} />{/key}

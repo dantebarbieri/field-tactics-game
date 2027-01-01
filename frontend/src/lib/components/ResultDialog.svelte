@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { BotSeats } from '#lib/bots.ts';
-	import type { Player, Variant } from '#lib/engine/types.ts';
+	import type { GameRecord, Player, Variant } from '#lib/engine/types.ts';
+	import GameReview from '../replay/GameReview.svelte';
 	import type { ResultText } from '#lib/play/result.ts';
 	import type { SessionNames } from '#lib/play/types.ts';
 	import BotBadge from './BotBadge.svelte';
@@ -9,6 +10,8 @@
 
 	let {
 		open,
+		record,
+		historyRef,
 		text,
 		names,
 		bots,
@@ -23,6 +26,8 @@
 		onexit
 	}: {
 		open: boolean;
+		record: GameRecord | null;
+		historyRef: string | null;
 		text: ResultText;
 		names: SessionNames;
 		bots: BotSeats;
@@ -58,6 +63,9 @@
 		{/if}
 		<p class="note">Every piece is now face-up on the board so you can look back over the game.</p>
 		{#if note}<p class="note" role="status">{note}</p>{/if}
+		{#if record}
+			{#key record}<GameReview {record} {names} initial={viewer} owner={viewer} {historyRef} />{/key}
+		{/if}
 		<div class="actions">
 			<button type="button" class="ghost" onclick={onreview}>Review the board</button>
 			{#if onreplay}<button type="button" class="ghost" onclick={onreplay}>Step through the game</button>{/if}

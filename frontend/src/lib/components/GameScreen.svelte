@@ -44,6 +44,7 @@
 		statusText = null,
 		banner,
 		stripExtra,
+		historyRef = null,
 		replayRef = null
 	}: {
 		session: PlaySession;
@@ -61,6 +62,7 @@
 		stripExtra?: Snippet<[Player]>;
 		/** The server's id for this finished game, when it kept a replay this player may open. */
 		replayRef?: string | null;
+		historyRef?: string | null;
 	} = $props();
 
 	/** This device has a copy of the finished game. */
@@ -741,6 +743,8 @@
 
 {#if result}
 	<ResultDialog
+		record={session.record}
+		{historyRef}
 		open={showResult}
 		text={result}
 		{names}

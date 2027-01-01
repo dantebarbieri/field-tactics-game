@@ -85,7 +85,7 @@
 </svelte:head>
 
 {#if session}
-	<GameScreen {session} onexit={leave} onrematch={() => void start()} />
+	<GameScreen {session} historyRef={saved?.local_ref} onexit={leave} onrematch={() => void start()} />
 	{#if saved && session.view.phase === 'over'}
 		<a class="saved" href={replayPageHref(saved.local_ref)}>Saved to your history</a>
 	{/if}

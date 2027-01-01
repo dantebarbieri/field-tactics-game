@@ -17,6 +17,12 @@ supported through [game-accounts](https://github.com/dantebarbieri/game-accounts
 when the server is configured for them. Casual rooms never need an account;
 without that configuration all online play is accountless.
 
+After a game, open **Move review** in the result dialog or replay. Choose a side
+to compare its moves with legal alternatives. In replays, jump to the position
+before a choice to see what that player knew. Analysis runs in a browser worker,
+including offline. It never changes official ratings. See the
+[review method and calibration](calibration/review.md).
+
 The rules decisions behind each mode, with their sources and open questions, are
 in [docs/RULES-DECISIONS.md](docs/RULES-DECISIONS.md).
 
