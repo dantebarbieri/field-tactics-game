@@ -675,6 +675,9 @@
 	}
 
 	.back {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
 		color: var(--muted);
 		text-decoration: none;
 	}

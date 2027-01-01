@@ -162,6 +162,9 @@
 	}
 
 	.back {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
 		white-space: nowrap;
 		font-size: 0.9rem;
 	}

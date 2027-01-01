@@ -119,7 +119,8 @@
 	}
 
 	.arrow {
-		width: 28px;
+		flex-shrink: 0;
+		width: 40px;
 		height: 46px;
 		border: 1px solid var(--line);
 		border-radius: 8px;

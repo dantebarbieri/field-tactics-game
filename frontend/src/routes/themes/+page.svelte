@@ -343,7 +343,7 @@
 			<section class="card">
 				<h2>{themeInfo.label}</h2>
 				<p>{themeInfo.blurb}</p>
-				<p class="small"><strong>{pieceInfo?.label}</strong>: {pieceInfo?.blurb}{#if BOARD_PALETTES[theme].length > 1} <strong>{boardInfo?.label}</strong>: {boardInfo?.blurb}{/if}</p>
+				<p class="small"><strong>{pieceInfo?.label}</strong>: {pieceInfo?.blurb}{#if BOARD_PALETTES[theme].length > 1}{' '}<strong>{boardInfo?.label}</strong>: {boardInfo?.blurb}{/if}</p>
 				<ul class="notes">
 					<li>Each base camp spans two squares. In the move list, NHQ and SHQ stand for the north and south camps.</li>
 					<li>Choose Reduced to pause the flowing river and waving banners.</li>
@@ -459,6 +459,8 @@
 		letter-spacing: 0.06em;
 		text-transform: uppercase;
 		vertical-align: middle;
+		white-space: nowrap;
+		display: inline-block;
 	}
 
 	.lead {
@@ -468,6 +470,9 @@
 	}
 
 	.back {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
 		white-space: nowrap;
 		font-size: 0.9rem;
 	}
@@ -514,6 +519,7 @@
 		background: transparent;
 		color: var(--muted);
 		cursor: pointer;
+		white-space: nowrap;
 	}
 
 	.tab:hover {
@@ -549,8 +555,7 @@
 
 	@media (max-width: 600px) {
 		.group {
-			grid-template-columns: 5.2rem 1fr;
-			align-items: center;
+			width: 100%;
 		}
 
 		.replay {

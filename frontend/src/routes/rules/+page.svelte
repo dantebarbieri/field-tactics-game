@@ -32,8 +32,10 @@
 	}
 
 	.back {
-		display: inline-block;
-		margin-bottom: 0.75rem;
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		margin-bottom: 0.25rem;
 		color: var(--muted);
 		text-decoration: none;
 	}
