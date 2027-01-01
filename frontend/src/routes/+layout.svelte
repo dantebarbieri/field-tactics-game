@@ -38,6 +38,14 @@
 		--muted: #9aa7b4;
 		--accent: #ffcd75;
 		--line: #2c3a49;
+		/* The dialog behind "Share replay" follows the OS theme; this app is always dark. */
+		--share-surface: var(--panel);
+		--share-text: var(--text);
+		--share-muted: var(--muted);
+		--share-line: #6b7d90;
+		--share-accent: var(--accent);
+		--share-on-accent: #1b1405;
+		--share-error: #f0a29a;
 		color-scheme: dark;
 	}
 

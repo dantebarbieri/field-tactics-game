@@ -55,10 +55,10 @@ with `resolve` from `$app/paths` and requests with `API` from `#lib/paths.ts`;
 
 `pnpm check:browser` plays through the production build in a real browser,
 behind a proxy that removes `/stratego` as the public one does: local, online,
-party and offline games, replays, the service worker, and every accounts state
+party and offline games, replays, shared replays, the service worker, and every accounts state
 (signed out, saved, guest, ended, out of reach) against a stand-in for
 `/accounts/v1`. CI does not run it. It needs `pnpm build`,
-`cargo build -p field-tactics-server` and, once,
+`cargo build -p field-tactics-server --bins --example share-server` and, once,
 `pnpm exec playwright install chromium`.
 
 ### Shared accounts packages

@@ -5,6 +5,7 @@
 	import type { SessionNames } from '#lib/play/types.ts';
 	import BotBadge from './BotBadge.svelte';
 	import Modal from './Modal.svelte';
+	import ShareReplay from './ShareReplay.svelte';
 
 	let {
 		open,
@@ -18,6 +19,7 @@
 		rematchLabel = 'Play again',
 		note = null,
 		onreplay = null,
+		shareRef = null,
 		onexit
 	}: {
 		open: boolean;
@@ -34,6 +36,8 @@
 		note?: string | null;
 		/** Opens the whole game, move by move, on the replay page. */
 		onreplay?: (() => void) | null;
+		/** The server's id for this game, for a player who may share its replay. */
+		shareRef?: string | null;
 		onexit: () => void;
 	} = $props();
 
@@ -57,6 +61,7 @@
 		<div class="actions">
 			<button type="button" class="ghost" onclick={onreview}>Review the board</button>
 			{#if onreplay}<button type="button" class="ghost" onclick={onreplay}>Step through the game</button>{/if}
+			{#if shareRef}<ShareReplay localRef={shareRef} />{/if}
 			{#if onrematch}<button type="button" class="primary" onclick={onrematch}>{rematchLabel}</button>{/if}
 			<button type="button" class="ghost" onclick={onexit}>Menu</button>
 		</div>

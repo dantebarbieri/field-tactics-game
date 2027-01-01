@@ -302,6 +302,26 @@ pub fn parse_local_ref(text: &str) -> Option<String> {
     (text == stored || text == id.hyphenated().to_string()).then_some(stored)
 }
 
+/// A finished game as stored.
+#[derive(Debug)]
+pub struct FinishedGame {
+    /// The replay bundle, as JSON.
+    pub bundle: Vec<u8>,
+    pub seats: PerPlayer<Option<StoredSeat>>,
+}
+
+impl FinishedGame {
+    /// The accounts of the people who played.
+    pub fn accounts(&self) -> Vec<uuid::Uuid> {
+        [&self.seats.south, &self.seats.north]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.bot.is_none())
+            .filter_map(|s| s.account_id)
+            .collect()
+    }
+}
+
 /// A verified browser-played game, ready to store.
 pub struct LocalGame<'a> {
     pub row: &'a GameRow,
@@ -603,6 +623,27 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// A finished game that has a replay, with what decides who may see it.
+    pub fn finished_game(&self, local_ref: &str) -> StoreResult<Option<FinishedGame>> {
+        let row: Option<(Vec<u8>, String)> = self
+            .conn()
+            .query_row(
+                "SELECT r.bundle, g.seats
+                 FROM game_replays r JOIN game_rooms g USING (local_ref)
+                 WHERE r.local_ref = ?1 AND g.status = 'finished'",
+                [local_ref],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(bundle, seats)| {
+            Ok(FinishedGame {
+                bundle: zstd::decode_all(&bundle[..])?,
+                seats: serde_json::from_str(&seats)?,
+            })
+        })
+        .transpose()
     }
 
     /// The replay bundle (JSON) of a finished game.

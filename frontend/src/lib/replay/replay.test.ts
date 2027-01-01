@@ -5,7 +5,9 @@ import { LocalGame, replayLabels, replayViewAs } from '#lib/engine/game.ts';
 import type { GameRecord } from '#lib/engine/types.ts';
 import { loadEngine } from '#lib/engine/wasm.ts';
 import {
+	bundleBots,
 	clampStep,
+	exportFileName,
 	exportJson,
 	loadNotes,
 	loadStashed,
@@ -65,6 +67,19 @@ describe('loading a replay', () => {
 		expect(loaded.labels).toEqual(['Start']);
 		expect(loaded.localRef).toBe('ab'.repeat(16));
 		expect(JSON.parse(exportJson(loaded))).toEqual(bundle);
+	});
+
+	it('reads a public copy, which names its bots and has no room', () => {
+		const record = finished();
+		const seats = [
+			{ seat: 'south', display_name: 'Player 1', symbol: 'S', bot: 'general' },
+			{ seat: 'north', display_name: 'Stratego-Recruit', symbol: 'N' }
+		];
+		const copy = { replay_format: 1, game: 'stratego', variant: 'stratego', rules_rev: 2, engine_build: 'test', shared_by: 'north', header: { seats, outcome: null }, record, steps: [] };
+		const loaded = parseReplay(JSON.stringify(copy));
+		expect(bundleBots(loaded)).toEqual({ south: 'general', north: null });
+		expect(exportFileName(loaded)).toBe('stratego-replay-game.json');
+		expect(bundleBots(parseReplay(JSON.stringify({ ...copy, shared_by: undefined })))).toBeNull();
 	});
 
 	it('refuses things that are not replays', () => {

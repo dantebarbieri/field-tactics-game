@@ -21,12 +21,13 @@ use crate::accounts::Accounts;
 use crate::blocking::wait_lock;
 use crate::config::Config;
 use crate::http::ApiError;
+use crate::limits::{self, Limiter};
 use crate::protocol::{
     ClientMessage, CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, PartyRequest,
     PartyResponse, RoomSummary, SpectateResponse,
 };
 use crate::room::{BotSeat, Conn, QueueSeat, Refusal, Restored, Room, RoomError, Who};
-use crate::store::{self, Matching, Status, Store, StoreError};
+use crate::store::{self, FinishedGame, Matching, Status, Store, StoreError};
 use crate::{bots, ledger, util};
 
 type RoomHandle = Arc<Mutex<Room>>;
@@ -85,6 +86,9 @@ pub struct AppState {
     opening_party: Mutex<()>,
     /// Browser-played game submissions per account.
     local_rate: crate::local::RateLimit,
+    /// Replay links changed, and shared replays opened, per client address.
+    pub(crate) share_limit: Limiter,
+    pub(crate) shared_view_limit: Limiter,
 }
 
 /// Counts one live WebSocket; releases the slot when dropped.
@@ -132,6 +136,8 @@ impl AppState {
             queue_requests: Mutex::new(HashMap::new()),
             opening_party: Mutex::new(()),
             local_rate: crate::local::RateLimit::default(),
+            share_limit: Limiter::new(limits::MAX_SHARES),
+            shared_view_limit: Limiter::new(limits::MAX_SHARED_VIEWS),
         };
         state.restore()?;
         Ok(Arc::new(state))
@@ -572,7 +578,15 @@ impl AppState {
         self.quiesce_status()
     }
 
-    /// The replay bundle (JSON) of a finished game, if there is one.
+    /// A finished game with a replay. Live, abandoned and unknown ones are
+    /// all `None`.
+    pub fn finished_game(&self, local_ref: &str) -> Result<Option<FinishedGame>, StoreError> {
+        match (self.store.as_ref(), store::parse_local_ref(local_ref)) {
+            (Some(store), Some(local_ref)) => store.finished_game(&local_ref),
+            _ => Ok(None),
+        }
+    }
+
     /// The replay of a finished game and whether it is restricted to its
     /// players. A game where any human seat held an account is shown only to
     /// those accounts (`viewer`); anything else is `None`, as if unknown.
@@ -581,21 +595,11 @@ impl AppState {
         local_ref: &str,
         viewer: Option<uuid::Uuid>,
     ) -> Result<Option<(Vec<u8>, bool)>, StoreError> {
-        let (Some(store), Some(local_ref)) =
-            (self.store.as_ref(), store::parse_local_ref(local_ref))
-        else {
+        let Some(game) = self.finished_game(local_ref)? else {
             return Ok(None);
         };
-        let Some(bundle) = store.replay(&local_ref)? else {
-            return Ok(None);
-        };
-        let seats = store.game_seats(&local_ref)?.unwrap_or_default();
-        let accounts: Vec<uuid::Uuid> = [seats.south, seats.north]
-            .into_iter()
-            .flatten()
-            .filter(|s| s.bot.is_none())
-            .filter_map(|s| s.account_id)
-            .collect();
+        let accounts = game.accounts();
+        let bundle = game.bundle;
         if accounts.is_empty() {
             return Ok(Some((bundle, false)));
         }

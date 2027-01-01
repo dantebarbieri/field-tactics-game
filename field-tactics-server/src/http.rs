@@ -5,24 +5,31 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use field_tactics_core::{BuildInfo, Variant};
+use game_accounts::share::{SHARED_HEADERS, ShareList, ShareState};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
+use uuid::Uuid;
 
+use crate::accounts::Accounts;
 use crate::config::Config;
+use crate::ledger;
+use crate::limits;
 use crate::protocol::{
     CreateRoomRequest, CreateRoomResponse, JoinResponse, MyRoom, NameRequest, PartyRequest,
     PartyResponse, RoomSummary, SpectateResponse,
 };
+use crate::shared;
 use crate::state::AppState;
+use crate::store::FinishedGame;
 use crate::util::{self, CODE_LEN};
 use crate::ws;
 
@@ -299,13 +306,7 @@ async fn get_replay(
             bundle,
         )
             .into_response()),
-        Ok(Ok(None)) => Err(unchecked.unwrap_or_else(|| {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                "replay_not_found",
-                "there is no finished game with that id",
-            )
-        })),
+        Ok(Ok(None)) => Err(unchecked.unwrap_or_else(replay_not_found)),
         Ok(Err(error)) => {
             tracing::error!(%error, "replay lookup failed");
             Err(storage_error())
@@ -315,6 +316,200 @@ async fn get_replay(
             Err(storage_error())
         }
     }
+}
+
+/// Someone who played in a finished game with an account, and may share it.
+struct Participant {
+    accounts: Arc<Accounts>,
+    game: FinishedGame,
+    local_ref: Uuid,
+    account: Uuid,
+}
+
+fn replay_not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "replay_not_found",
+        "there is no finished game with that id",
+    )
+}
+
+/// Everyone else gets the 404 of a game that does not exist, or a 503 while
+/// tokens cannot be checked.
+async fn participant(
+    state: &Shared,
+    local_ref: &str,
+    headers: &HeaderMap,
+) -> Result<Participant, ApiError> {
+    let accounts = state.accounts().cloned().ok_or_else(replay_not_found)?;
+    let player = accounts.player(headers).map_err(|e| {
+        if e.status == StatusCode::SERVICE_UNAVAILABLE {
+            e
+        } else {
+            replay_not_found()
+        }
+    })?;
+    let game = finished_game(state, local_ref)
+        .await?
+        .filter(|game| game.accounts().contains(&player.id))
+        .ok_or_else(replay_not_found)?;
+    Ok(Participant {
+        accounts,
+        game,
+        local_ref: ledger::match_ref(local_ref).ok_or_else(replay_not_found)?,
+        account: player.id,
+    })
+}
+
+async fn finished_game(state: &Shared, local_ref: &str) -> Result<Option<FinishedGame>, ApiError> {
+    let (state, local_ref) = (state.clone(), local_ref.to_string());
+    tokio::task::spawn_blocking(move || state.finished_game(&local_ref))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "replay lookup panicked");
+            storage_error()
+        })?
+        .map_err(|error| {
+            tracing::error!(%error, "replay lookup failed");
+            storage_error()
+        })
+}
+
+fn share_failed(error: game_accounts::RecordError) -> ApiError {
+    tracing::error!(%error, "replay link failed");
+    storage_error()
+}
+
+/// The public copy as JSON, or `None` if this version cannot make one.
+async fn public_copy(game: FinishedGame, sharer: Uuid) -> Result<Option<Vec<u8>>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        shared::build(&game.bundle, &game.seats, sharer)
+            .map(|copy| serde_json::to_vec(&copy))
+            .transpose()
+    })
+    .await
+    .map_err(|_| storage_error())?
+    .map_err(|_| storage_error())
+}
+
+fn too_many() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_requests",
+        "too many tries; wait a few minutes",
+    )
+}
+
+async fn share_state(
+    State(state): State<Shared>,
+    Path(local_ref): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ShareState>, ApiError> {
+    let p = participant(&state, &local_ref, &headers).await?;
+    let store = p.accounts.client().store();
+    let share = store
+        .replay_share(p.local_ref, p.account)
+        .await
+        .map_err(share_failed)?;
+    // A link that is on can always be turned off.
+    if share.is_none() && public_copy(p.game, p.account).await?.is_none() {
+        return Err(replay_not_found());
+    }
+    Ok(Json(share.into()))
+}
+
+async fn start_sharing(
+    State(state): State<Shared>,
+    Path(local_ref): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ShareState>, ApiError> {
+    if !state.share_limit.allow(limits::client_ip(&headers)) {
+        return Err(too_many());
+    }
+    let p = participant(&state, &local_ref, &headers).await?;
+    if public_copy(p.game, p.account).await?.is_none() {
+        return Err(replay_not_found());
+    }
+    let share = p
+        .accounts
+        .client()
+        .store()
+        .share_replay(p.local_ref, p.account, game_accounts::client::unix_now())
+        .await
+        .map_err(share_failed)?;
+    Ok(Json(Some(share).into()))
+}
+
+async fn stop_sharing(
+    State(state): State<Shared>,
+    Path(local_ref): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ShareState>, ApiError> {
+    if !state.share_limit.allow(limits::client_ip(&headers)) {
+        return Err(too_many());
+    }
+    let p = participant(&state, &local_ref, &headers).await?;
+    p.accounts
+        .client()
+        .store()
+        .stop_sharing_replay(p.local_ref, p.account)
+        .await
+        .map_err(share_failed)?;
+    Ok(Json(None.into()))
+}
+
+/// All of the caller's links, for the history page of the accounts site. A
+/// 404 tells it that this server cannot share.
+async fn my_shares(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<ShareList>, ApiError> {
+    let accounts = state.accounts().ok_or_else(replay_not_found)?;
+    let player = accounts.player(&headers)?;
+    let shares = accounts
+        .client()
+        .store()
+        .replay_shares(player.id)
+        .await
+        .map_err(share_failed)?;
+    Ok(Json(shares.into()))
+}
+
+/// A replay someone made public. The contract is `docs/replay-links.md` in
+/// game-accounts.
+async fn shared_replay(
+    State(state): State<Shared>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if !state.shared_view_limit.allow(limits::client_ip(&headers)) {
+        return Err(too_many());
+    }
+    let stopped = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_shared",
+            "this replay is not shared",
+        )
+    };
+    let accounts = state.accounts().ok_or_else(stopped)?;
+    let share = accounts
+        .client()
+        .shared_replay(&token)
+        .await
+        .map_err(share_failed)?
+        .ok_or_else(stopped)?;
+    let game = finished_game(&state, &share.local_ref.to_string())
+        .await?
+        .ok_or_else(stopped)?;
+    let copy = public_copy(game, share.account_id).await?.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "replay_unreadable",
+            "this replay was recorded by another version of the game",
+        )
+    })?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], copy).into_response())
 }
 
 fn storage_error() -> ApiError {
@@ -361,6 +556,31 @@ pub fn router(state: Shared, config: &Config) -> Router {
     let local = Router::new()
         .route("/api/history/local", post(crate::local::handler))
         .layer(DefaultBodyLimit::max(crate::local::MAX_BODY_BYTES));
+    // Their own cache headers go on last, so they are merged after the rest.
+    let shares = Router::new()
+        .route(
+            "/api/replays/{local_ref}/share",
+            get(share_state).post(start_sharing).delete(stop_sharing),
+        )
+        .route("/api/shares", get(my_shares))
+        .layer(CompressionLayer::new())
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ));
+    let mut shared = Router::new()
+        .route("/api/shared/{token}", get(shared_replay))
+        .layer(CompressionLayer::new());
+    for (name, value) in SHARED_HEADERS {
+        shared = shared.layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        ));
+    }
     let socket = Router::new().route("/api/rooms/{code}/ws", get(ws::upgrade));
 
     let mut router = rest
@@ -375,6 +595,8 @@ pub fn router(state: Shared, config: &Config) -> Router {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         ))
+        .merge(shares)
+        .merge(shared)
         .with_state(state);
     if let Some(cors) = cors_layer(&config.cors_origin) {
         router = router.layer(cors);

@@ -374,6 +374,53 @@ interface ReplayBundle {
 `view_after` is the post-game (fully revealed) view at that point. The site's
 `/replay` page plays a bundle or a bare `GameRecord` step by step.
 
+### Shared replays
+
+Any one seated player with an account, saved or guest, can turn a finished game of
+either variant into a public link, also one that was played in the browser and then
+sent to the history (`POST /api/history/local`). The contract for every game is
+`docs/replay-links.md` in game-accounts.
+
+| | Who | Answer |
+| --- | --- | --- |
+| `GET`, `POST`, `DELETE /api/replays/{local_ref}/share` | a player with an account | reads, turns on or turns off this player's link: `{"url": "/shared/<token>"}` or `{"url": null}` |
+| `GET /api/shares` | anyone signed in | their links: `{"shares": {"<local_ref as a UUID>": "/shared/<token>"}}` |
+| `GET /api/shared/{token}` | anyone | the public copy, as JSON |
+
+- Everyone who may not share gets `404 replay_not_found`, as for a game that does
+  not exist: also for a live or abandoned game and a game nobody had an account in.
+  `503 accounts_unavailable` while tokens cannot be checked.
+- The public copy answers `404 not_shared` for every token that does not work, and
+  `422 replay_unreadable` when this version cannot read the stored game. Whether the
+  game is over is checked again every time a link is opened.
+- One address may change 120 links and open 300 shared replays in 10 minutes, then
+  gets `429 too_many_requests`.
+
+The public copy has the bundle's layout, so the same viewer plays it, but it is
+built field by field in `field-tactics-server/src/shared.rs`. No text is taken from
+the stored replay, because a browser may have written it: names come from the seats,
+labels are made again from the moves, and everything else is one of a fixed set of names.
+
+```ts
+interface PublicReplay {
+	replay_format: 1;
+	game: 'stratego';
+	variant: Variant;
+	rules_rev: number;
+	engine_build: string;
+	shared_by: Player; // the seat of whoever made the link
+	header: {
+		/** The sharer's and the bots' names; anyone else is "Player 1" or "Player 2". */
+		seats: { seat: Player; display_name: string; symbol: 'S' | 'N'; bot?: Difficulty }[];
+		outcome: GameResult;
+	};
+	record: GameRecord;
+	steps: { idx: number; actor_seat: Player | null; label: string; view_after: PlayerView }[];
+}
+```
+
+It has no room code, seed, game number, turn timer, party, pool, rating or account.
+
 ### `GET /api/rooms/{code}/ws?token=...` - WebSocket
 
 Always completes the upgrade, so browsers can read the close code. A bad or
@@ -565,9 +612,11 @@ anything is written with { type: 'paused', retry_after_ms, action }, where
 ction echoes the refused message. Every connection also gets one paused
 frame (without ction) when the pause starts. Show "Updating…", hold the
 refused action and any new ones, and send them again in order after
-etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
+
+etry_after_ms (250 ms to 2 s; a still-paused server refuses them again).
 Turn, abandon and room-expiry clocks stop for the pause and resume with the
-time they had left: when it ends every connection gets a fresh oom and
+time they had left: when it ends every connection gets a fresh 
+oom and
 iew with new deadline/bandon values, and the client sends what it
 held at once. Spectating and reconnecting still work during a pause.
 
@@ -688,7 +737,9 @@ An `error` frame never closes the socket by itself; only the cases marked
 | `bad_request`, `bad_rules`, `bad_timer`, `bad_seat` | REST 400 | Invalid request body. |
 | `bad_party` | REST 400 | The party id is not a hyphenated UUID. |
 | `bad_input` | REST 400 | `variant` is not one of `Meta.variants`. |
-| `room_not_found`, `replay_not_found` | REST 404 | |
+| `room_not_found`, `replay_not_found`, `not_shared` | REST 404 | |
+| `replay_unreadable` | REST 422 | A shared replay from another version of the game. |
+| `too_many_requests` | REST 429 | Too many replay links changed or opened, or too many requests at once. |
 | `game_unrecoverable` | REST 410 | The stored game could not be restored. |
 | `room_full`, `spectators_full` | REST 409 | |
 | `server_full` | REST 503 | Room limit reached. |

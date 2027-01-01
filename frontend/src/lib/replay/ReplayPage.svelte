@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { hideFromSearch } from '@danteb/accounts-client/replay-share';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { botsFromNames, NO_BOTS, shownName, type BotSeats } from '#lib/bots.ts';
 	import BotBadge from '#lib/components/BotBadge.svelte';
+	import ShareReplay from '#lib/components/ShareReplay.svelte';
 	import PlayBoard from '#lib/components/PlayBoard.svelte';
 	import RankIcon from '#lib/components/RankIcon.svelte';
 	import { pieceHints, replayHistory, replayLabels, replayViewAs } from '#lib/engine/game.ts';
@@ -18,6 +20,7 @@
 	import { boardPieces, replayPlan } from '#lib/play/frames.ts';
 	import { inspectCell } from '#lib/play/inspect.ts';
 	import {
+		bundleBots,
 		clampStep,
 		exportFileName,
 		exportJson,
@@ -29,13 +32,21 @@
 		replayUrl,
 		ReplayError,
 		ReplayUnsupported,
+		sharedUrl,
 		stepCount,
 		storedView,
 		type Loaded
 	} from '#lib/replay/replay.ts';
 
-	/** The server replay to open (`/replay/{local_ref}`); else `?ref=` or `?from=device`. */
-	let { localRef = null }: { localRef?: string | null } = $props();
+	let {
+		localRef = null,
+		shared = null
+	}: {
+		/** The server replay to open (`/replay/{local_ref}`); else `?ref=` or `?from=device`. */
+		localRef?: string | null;
+		/** The token of a replay someone made public (`/shared/{token}`), which needs no account. */
+		shared?: string | null;
+	} = $props();
 
 	let engine = $state<'loading' | 'ready' | 'failed'>('loading');
 	let loaded = $state.raw<Loaded | null>(null);
@@ -47,6 +58,8 @@
 	let refusedFor: string | undefined;
 	// A replay this build cannot play, kept as JSON for download.
 	let unsupported = $state<string | null>(null);
+	/** Why a public link shows nothing: it was stopped, or this version cannot read the game. */
+	let refused = $state<'stopped' | 'unplayable' | null>(null);
 	let busy = $state(false);
 	let step = $state(0);
 	// What the board shows: everything, what one side knew at the time, or what a spectator saw.
@@ -187,7 +200,7 @@
 
 	function show(next: Loaded, seated: BotSeats | null = null) {
 		loaded = next;
-		bots = seated ?? botsFromNames(next.names);
+		bots = seated ?? bundleBots(next) ?? botsFromNames(next.names);
 		step = 0;
 		problem = null;
 		unsupported = null;
@@ -247,6 +260,26 @@
 			});
 		} catch (error) {
 			problem = error instanceof ReplayError ? error.message : 'Could not reach the server.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function fetchShared(token: string) {
+		busy = true;
+		problem = null;
+		refused = null;
+		unsupported = null;
+		try {
+			const response = await fetch(sharedUrl(token), { cache: 'no-store' });
+			if (response.status === 404) refused = 'stopped';
+			else if (response.status === 422) refused = 'unplayable';
+			else if (response.status === 429) problem = 'Too many tries. Please wait a few minutes.';
+			else if (!response.ok) problem = 'The server could not send that replay. Try again later.';
+			else show(parseReplay(await response.text()));
+		} catch (error) {
+			if (error instanceof ReplayUnsupported) unsupported = error.text;
+			else problem = error instanceof ReplayError ? error.message : 'Could not reach the server.';
 		} finally {
 			busy = false;
 		}
@@ -321,6 +354,10 @@
 			() => (engine = 'ready'),
 			() => (engine = 'failed')
 		);
+		if (shared !== null) {
+			void fetchShared(shared);
+			return hideFromSearch();
+		}
 		const ref = parseLocalRef(localRef ?? page.url.searchParams.get('ref'));
 		if (ref) void fetchReplay(ref);
 		else if (localRef !== null) problem = 'Replay unavailable.';
@@ -335,7 +372,7 @@
 </script>
 
 <svelte:head>
-	<title>Replay · Stratego</title>
+	<title>{shared === null ? 'Replay' : 'Shared replay'} · Stratego</title>
 </svelte:head>
 
 <svelte:window onkeydown={key} />
@@ -347,13 +384,27 @@
 
 <main class="replay">
 	<a class="back" href={resolve('/')}>← Menu</a>
-	<h1>Replay</h1>
+	{#if shared === null}
+		<h1>Replay</h1>
+	{:else if refused === 'stopped'}
+		<h1>This link does not work any more</h1>
+		<p role="alert">The person who shared this replay may have stopped sharing it, or part of the link is missing. Ask them for a new link.</p>
+	{:else if refused === 'unplayable'}
+		<h1>This replay cannot be played here</h1>
+		<p role="alert">This replay was recorded by another version of the game. The link itself is fine.</p>
+	{:else if loaded}
+		<h1>A game shared by {nameOf(loaded.bundle?.shared_by ?? 'south')}</h1>
+		<p class="muted">Step through it one move at a time. Every piece is shown. Names of other people are hidden.</p>
+	{:else}
+		<h1>Shared replay</h1>
+	{/if}
 
 	{#if engine === 'failed'}
 		<p class="problem" role="alert">The game engine could not load in this browser.</p>
 	{/if}
 	{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 	{#if unreadable}<p class="problem" role="alert">This replay could not be played back by this version of the game.</p>{/if}
+	{#if shared !== null && problem}<button type="button" onclick={() => fetchShared(shared)}>Try again</button>{/if}
 	{#if busy}<p class="muted" role="status">Loading the replay…</p>{/if}
 	{#if needsSignIn}
 		<div class="notice" role="alert">
@@ -485,7 +536,13 @@
 						<p class="muted small">Stamps are private notes kept on this device. Only you see them here.</p>
 					</section>
 				{/if}
+				{#if shared === null && loaded.localRef}
+					{#key loaded.localRef}<ShareReplay localRef={loaded.localRef} />{/key}
+				{/if}
 				<button type="button" onclick={() => download()}>Download this replay</button>
+				{#if shared !== null}
+					<p class="muted small">For programs: <a href={sharedUrl(shared)} rel="nofollow">this game as data (JSON)</a>.</p>
+				{/if}
 				{#if Object.keys(loaded.notes).length}
 					<button type="button" onclick={() => download(true)}>Download with my stamps</button>
 				{/if}
@@ -493,16 +550,18 @@
 		</div>
 	{/if}
 
-	<section class="import">
-		<h2>{loaded ? 'Open another replay' : 'Open a replay'}</h2>
-		<p class="muted">Finish a game and choose "Step through the game", or load a replay file downloaded from this page.</p>
-		<label class="file">
-			<span>Choose a file</span>
-			<input type="file" accept="application/json,.json" onchange={upload} />
-		</label>
-		<textarea bind:value={pasted} rows="4" placeholder="Or paste replay JSON here" aria-label="Replay JSON"></textarea>
-		<button type="button" onclick={() => importText(pasted)} disabled={!pasted.trim()}>Open pasted replay</button>
-	</section>
+	{#if shared === null}
+		<section class="import">
+			<h2>{loaded ? 'Open another replay' : 'Open a replay'}</h2>
+			<p class="muted">Finish a game and choose "Step through the game", or load a replay file downloaded from this page.</p>
+			<label class="file">
+				<span>Choose a file</span>
+				<input type="file" accept="application/json,.json" onchange={upload} />
+			</label>
+			<textarea bind:value={pasted} rows="4" placeholder="Or paste replay JSON here" aria-label="Replay JSON"></textarea>
+			<button type="button" onclick={() => importText(pasted)} disabled={!pasted.trim()}>Open pasted replay</button>
+		</section>
+	{/if}
 </main>
 
 <style>
@@ -513,14 +572,17 @@
 	}
 
 	.back {
-		display: inline-block;
-		margin-bottom: 0.75rem;
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		margin-bottom: 0.25rem;
 		color: var(--muted);
 		text-decoration: none;
 	}
 
 	h1 {
 		margin: 0 0 0.75rem;
+		overflow-wrap: anywhere;
 	}
 
 	h2 {
@@ -617,8 +679,10 @@
 	}
 
 	button {
-		min-height: 2.4rem;
-		padding: 0 0.9rem;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		padding: 0.25rem 0.9rem;
+		overflow-wrap: anywhere;
 		border: 1px solid var(--line);
 		border-radius: 10px;
 		background: var(--panel-2);
@@ -645,7 +709,7 @@
 
 	@media (max-width: 760px) {
 		.layout {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 
@@ -653,6 +717,7 @@
 		position: sticky;
 		top: 1rem;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.6rem;
 		padding: 0.8rem;
 		border: 1px solid var(--line);
@@ -662,6 +727,7 @@
 
 	.controls {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.3rem;
@@ -674,6 +740,8 @@
 
 	input[type='range'] {
 		width: 100%;
+		min-height: 2.75rem;
+		margin: 0;
 	}
 
 	.narration {
@@ -693,7 +761,7 @@
 		display: flex;
 		gap: 0.5rem;
 		width: 100%;
-		min-height: 2rem;
+		align-items: center;
 		border: 0;
 		border-radius: 6px;
 		background: none;
@@ -713,16 +781,20 @@
 
 	.import {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.5rem;
 		max-width: 40rem;
 		margin-top: 1.5rem;
 	}
 
 	.file input {
+		max-width: 100%;
+		min-height: 2.75rem;
 		margin-left: 0.5rem;
 	}
 
 	textarea {
+		box-sizing: border-box;
 		width: 100%;
 		padding: 0.5rem;
 		border: 1px solid var(--line);

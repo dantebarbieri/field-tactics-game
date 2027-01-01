@@ -21,6 +21,14 @@ describe('service worker routing', () => {
 		expect(strategy({ pathname: '/stratego/api/meta', mode: 'navigate' })).toBe('bypass');
 	});
 
+	it('leaves shared replays to the network', () => {
+		const token = '0123456789abcdef0123456789abcdef01234567';
+		for (const pathname of [`/stratego/shared/${token}`, '/stratego/shared/', `/stratego/api/shared/${token}`]) {
+			expect(strategy({ pathname, mode: 'navigate' })).toBe('bypass');
+			expect(strategy({ pathname })).toBe('bypass');
+		}
+	});
+
 	it('leaves writes and other origins alone', () => {
 		expect(strategy({ method: 'POST', pathname: '/stratego/api/rooms' })).toBe('bypass');
 		expect(strategy({ method: 'POST', pathname: '/stratego/api/party/3f2b8c1e-7a4d-4e0b-9c55-0d1f6a2b7e90' })).toBe('bypass');

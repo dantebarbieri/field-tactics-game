@@ -233,6 +233,12 @@ client address to 20 `/api/` requests per second (burst 40), 40 concurrent
   is owned by `nonroot` (uid 65532), so a new named volume is writable; a bind
   mount must be `chown 65532:65532`. Finished games keep their replay bundle
   (zstd-compressed) in the same database, served at `/api/replays/{id}`.
+- **Shared replays.** On whenever accounts are. The links are in the table
+  `replay_shares` in `game.db`, which the `game-accounts` crate creates at
+  startup: there is no migration and no setting. Older versions ignore the table,
+  so rolling back is safe, and the links open again after rolling forward. A proxy
+  in front must not log what follows `/stratego/shared/` or
+  `/stratego/api/shared/`: that is the whole secret of a link.
 - **Shared accounts.** Optional; off unless `ACCOUNTS_INTERNAL_URL` is set.
   When on, players may take seats with their shared account (the lobby shows the
   accounts chip and sign-in) or by name without one, games are reported to the accounts service, and
