@@ -18,6 +18,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::accounts::Accounts;
+use crate::blocking::wait_lock;
 use crate::config::Config;
 use crate::http::ApiError;
 use crate::limits::{self, Limiter};
@@ -31,10 +32,9 @@ use crate::{bots, ledger, util};
 
 type RoomHandle = Arc<Mutex<Room>>;
 
-/// A poisoned lock means a panic in another request; the room data is still
-/// consistent enough to serve, so keep going rather than panicking again.
+/// A room stays locked while it saves a move, so this may wait for the database.
 fn lock(room: &RoomHandle) -> MutexGuard<'_, Room> {
-    room.lock().unwrap_or_else(PoisonError::into_inner)
+    wait_lock(|| room.try_lock(), || room.lock())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,7 +384,9 @@ impl AppState {
         join_deadline: Option<i64>,
     ) -> Result<String, String> {
         let accounts = self.accounts().ok_or("accounts are off")?;
-        if let Some(code) = self.queue_requests().get(&request_id).cloned()
+        // Not held while waiting for the rooms, which may be waiting to be saved.
+        let made = self.queue_requests().get(&request_id).cloned();
+        if let Some(code) = made
             && self.read_rooms().contains_key(&code)
         {
             return Ok(code);
@@ -655,11 +657,11 @@ impl AppState {
     }
 
     fn read_rooms(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, RoomHandle>> {
-        self.rooms.read().unwrap_or_else(PoisonError::into_inner)
+        wait_lock(|| self.rooms.try_read(), || self.rooms.read())
     }
 
     fn write_rooms(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<String, RoomHandle>> {
-        self.rooms.write().unwrap_or_else(PoisonError::into_inner)
+        wait_lock(|| self.rooms.try_write(), || self.rooms.write())
     }
 
     pub fn room_count(&self) -> usize {
@@ -885,10 +887,10 @@ impl AppState {
         req: PartyRequest,
         player: Option<&game_accounts::Player>,
     ) -> Result<PartyResponse, ApiError> {
-        let _opening = self
-            .opening_party
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _opening = wait_lock(
+            || self.opening_party.try_lock(),
+            || self.opening_party.lock(),
+        );
         if let Some(code) = self.party_room(party) {
             match self.join_room(&code, &req.player_name, player) {
                 Ok(joined) => {
