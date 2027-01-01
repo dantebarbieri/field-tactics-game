@@ -488,7 +488,6 @@
 	const lost = $derived(shown.captured[seat]);
 	const infoHints = $derived(info && info.id !== null && !info.mine && info.kind === null ? (hintMap?.[info.id] ?? null) : null);
 	const stampHints = $derived(stampTarget !== null && hintMap?.[stampTarget] ? new Set(hintMap[stampTarget]) : null);
-	const dotColor = (player: Player) => TEAM[paintFor(player, session.viewer, colors.mode, game)].main;
 	const placedCount = (player: Player) => setup?.placed[player] ?? 0;
 	const title = $derived(game === 'stratego' ? 'Classic Stratego' : 'Field Tactics');
 	const behind = $derived(view.your_flag ? view.your_flag.behind : undefined);
@@ -660,7 +659,7 @@
 			{/if}
 
 			{#if phase !== 'setup' && synced}
-				<MoveLog entries={log} at={shown.ply} onpick={look} color={dotColor} />
+				<MoveLog entries={log} at={shown.ply} onpick={look} viewer={session.viewer} {game} />
 			{/if}
 
 			<div class="banks">

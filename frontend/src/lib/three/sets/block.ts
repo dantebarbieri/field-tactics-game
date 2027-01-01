@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PieceKind, Player } from '../../engine/types';
+import { STAR_LAYOUT, STRIPES } from '../../glyphs';
 import { PIECES } from '../../pieces';
 import { TEAM } from '../../themes';
 import { makeCloth, material, wrench } from '../models';
@@ -8,7 +9,7 @@ import type { ModelSet } from '../sets';
 /*
  * Blocky voxel set: everything is a BoxGeometry, flat shaded, like a toy brick
  * or a voxel game. Marks that identify a rank sit on the TOP of the hat, because
- * the fixed 62 degree camera sees tops almost square-on and front faces squashed.
+ * the default view sees tops almost square-on and front faces squashed.
  * Every model stands on a studded team-colored plate and faces -z.
  */
 
@@ -55,11 +56,6 @@ function groupOf(rank: number) {
 	return rank <= 2 ? 'general' : rank <= 5 ? 'field' : 'company';
 }
 
-/** How many marks a rank carries: 3, 2 or 1 within its group. */
-function markCount(rank: number) {
-	return 3 - (rank - (rank <= 2 ? 0 : rank <= 5 ? 3 : 6));
-}
-
 /** A voxel star: a plus with a taller middle. */
 function star(y: number, x: number, z: number) {
 	const g = new THREE.Group();
@@ -84,12 +80,13 @@ function chevron(y: number, z: number) {
 function topMarks(kind: PieceKind, y: number, z = 0): THREE.Object3D[] {
 	const rank = PIECES[kind].rank;
 	if (rank === null) return [];
-	const count = markCount(rank);
+	const stars = STAR_LAYOUT[kind];
+	if (stars) return stars.map(([cx, cy]) => star(y, (cx - 50) / 180, z + (cy - 42) / 180));
+	const count = STRIPES[kind]?.count ?? 0;
 	const marks: THREE.Object3D[] = [];
 	for (let i = 0; i < count; i++) {
 		const offset = i - (count - 1) / 2;
-		if (groupOf(rank) === 'general') marks.push(star(y, offset * 0.12, z));
-		else if (groupOf(rank) === 'field') marks.push(block(0.27, 0.03, 0.045, silver(), 0, y, z + offset * 0.085));
+		if (groupOf(rank) === 'field') marks.push(block(0.27, 0.03, 0.045, silver(), 0, y, z + offset * 0.085));
 		else marks.push(chevron(y, z + offset * 0.1 + 0.02));
 	}
 	return marks;

@@ -2,7 +2,7 @@
 	import type { PieceKind, Player } from '#lib/engine/types.ts';
 	import { isInsignia } from '#lib/glyphs.ts';
 	import { DEFAULT_CHOICES, PIXEL, TEAM } from '#lib/themes.ts';
-	import { PIXEL_FILL, QUESTION_W, SPRITE_W, questionRuns, spriteRuns, type PixelClass } from '#lib/sprites.ts';
+	import { PIXEL_FILL, QUESTION_W, SPRITE_W, questionRuns, spriteRuns } from '#lib/sprites.ts';
 	import ClipartGlyph from './ClipartGlyph.svelte';
 	import PieceGlyph from './PieceGlyph.svelte';
 
@@ -27,8 +27,8 @@
 		selected?: boolean;
 	} = $props();
 
-	const CREAM = '#fff6dc';
-	const DARK_TILE = '#161d19';
+	const CREAM = '#fff4d6';
+	const DARK_TILE = '#142432';
 	const px = 5;
 	const GLYPH_MID = 42;
 
@@ -37,68 +37,61 @@
 	const bare = $derived(style === '8bit' && design === 'bare');
 	const runs = $derived(kind ? spriteRuns(kind) : questionRuns());
 	const isRank = $derived(kind !== null && isInsignia(kind));
-	// Rank insignia are thin strokes: a drop shadow keeps them legible where a full outline would clog them.
-	const outline = $derived<[number, number][]>(isRank ? [[0, px]] : [[-px, 0], [px, 0], [0, -px], [0, px]]);
-	const bareFill = (cls: PixelClass) => (isRank && cls === 'accent' ? team.pixel : PIXEL_FILL[cls]);
+	const outline = [[-px, 0], [px, 0], [0, -px], [0, px]];
 	const spriteW = $derived(kind ? SPRITE_W : QUESTION_W);
 	const spriteX = $derived(Math.round((100 - spriteW * px) / 2));
-	const spriteY = $derived(bare ? (kind ? 12 : 14) : kind ? 22 : 17);
+	const spriteY = $derived(bare ? 14 : 22);
 
 	/** The glyph art sits in the upper part of a 100x100 box; this centers it on the token. */
 	const centered = (scale: number) => `translate(50 50) scale(${scale}) translate(-50 -${GLYPH_MID})`;
 </script>
 
+{#snippet cover(ink: string)}
+	<path d="M50 18L76 27V45Q76 67 50 81Q24 67 24 45V27Z" stroke={ink} stroke-width="3" stroke-opacity="0.55" fill={team.dark} fill-opacity="0.5" />
+	<path d="M40 41C40 27 62 28 60 41Q60 46 54 49Q50 51 50 55M50 64V65" stroke={ink} fill="none" stroke-width="7" stroke-linecap="round" />
+{/snippet}
+
 <g class="token" class:selected class:stamped filter={stamped ? 'url(#stamp-tint)' : undefined}>
-	{#if style === 'minimal' && design === 'disc'}
-		<circle cx="50" cy="50" r="44" fill={team.main} stroke={team.dark} stroke-width="2.5" />
-		{#if kind}
-			<g transform={centered(1)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
-		{:else}
-			<circle cx="50" cy="50" r="44" fill="url(#stripes-{owner})" />
-			<text x="50" y="64" class="label" fill="#fff" fill-opacity="0.9" font-size="44">?</text>
+	{#if style === 'minimal'}
+		{@const ink = design === 'outline' ? team.light : '#fff'}
+		{@const radius = design === 'disc' ? 43 : 17}
+		<rect x="8" y="10" width="84" height="84" rx={radius} fill={team.dark} />
+		<rect x="8" y="6" width="84" height="84" rx={radius} fill={design === 'outline' ? DARK_TILE : team.main} stroke={design === 'outline' ? team.light : team.dark} stroke-width={design === 'outline' ? 4 : 2} />
+		{#if design === 'disc'}
+			<circle cx="50" cy="48" r="36.5" fill="none" stroke={ink} stroke-opacity="0.45" stroke-width="2" />
 		{/if}
-	{:else if style === 'minimal' && design === 'outline'}
-		<rect x="7" y="7" width="86" height="86" rx="16" fill={DARK_TILE} stroke={team.main} stroke-width="3.5" />
 		{#if kind}
-			<g transform={centered(1.12)} style={`color:${team.light};--plate:${DARK_TILE}`}><PieceGlyph {kind} /></g>
+			<g transform="translate(0 -2) {centered(design === 'disc' ? 0.85 : 0.96)}" style:color={ink}><PieceGlyph {kind} /></g>
 		{:else}
-			<rect x="15" y="15" width="70" height="70" rx="10" fill="none" stroke={team.main} stroke-width="2" stroke-dasharray="6 6" />
-			<text x="50" y="64" class="label" fill={team.light} font-size="44">?</text>
-		{/if}
-	{:else if style === 'minimal'}
-		<rect x="7" y="7" width="86" height="86" rx="16" fill={team.main} />
-		{#if kind}
-			<g transform={centered(1.12)} style={`color:#fff;--plate:${team.main}`}><PieceGlyph {kind} /></g>
-		{:else}
-			<rect x="7" y="7" width="86" height="86" rx="16" fill="url(#stripes-{owner})" />
-			<text x="50" y="64" class="label" fill="#fff" fill-opacity="0.9" font-size="44">?</text>
-		{/if}
-		<rect x="7" y="7" width="86" height="86" rx="16" fill="none" stroke={team.dark} stroke-width="2" />
-	{:else if style === '2d' && design === 'badge'}
-		<circle cx="53" cy="55" r="43" fill="#000" fill-opacity="0.3" />
-		<circle cx="50" cy="50" r="44" fill="url(#grad-{owner})" stroke={team.dark} stroke-width="3" />
-		<circle cx="50" cy="50" r="36" fill={CREAM} stroke={team.dark} stroke-width="2.5" />
-		{#if kind}
-			<g transform={centered(0.8)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
-		{:else}
-			<circle cx="50" cy="50" r="36" fill="url(#stripes-{owner})" />
-			<text x="50" y="66" class="label" fill={team.dark} font-size="46">?</text>
+			<g transform="translate(0 -2)">{@render cover(ink)}</g>
 		{/if}
 	{:else if style === '2d'}
-		<rect x="10" y="11" width="86" height="86" rx="17" fill="#000" fill-opacity="0.3" />
-		<rect x="6" y="6" width="88" height="88" rx="17" fill={kind ? CREAM : team.main} stroke="#fff" stroke-width="3" />
-		<rect x="6" y="6" width="88" height="88" rx="17" fill="none" stroke={team.main} stroke-width="1.5" />
+		{@const badge = design === 'badge'}
+		{@const radius = badge ? 44 : 21}
+		<rect x="8" y="11" width="87" height="87" rx={radius} fill="#142128" fill-opacity="0.4" />
+		<rect x="6" y="6" width="88" height="88" rx={radius} fill={team.dark} stroke={badge ? '#32202b' : '#fffdf4'} stroke-width="4" />
+		<rect x="7" y="5" width="86" height="84" rx={radius} fill="url(#grad-{owner})" stroke={team.dark} stroke-width="2.5" />
+		<rect x="13" y="11" width="74" height="72" rx={radius - 6} fill={kind && !isRank ? 'url(#ivory)' : team.dark} stroke={badge ? '#ffdb82' : CREAM} stroke-width={badge ? 3 : 2} />
 		{#if kind}
-			<g transform={centered(1)} style={`--plate:${CREAM}`}><ClipartGlyph {kind} {owner} /></g>
+			<g transform="translate(0 -3) {centered(badge ? 0.81 : 0.9)}"><ClipartGlyph {kind} {owner} /></g>
 		{:else}
-			<rect x="6" y="6" width="88" height="88" rx="17" fill="url(#stripes-{owner})" />
-			<rect x="13" y="13" width="74" height="74" rx="11" fill="none" stroke={CREAM} stroke-opacity="0.6" stroke-width="2" stroke-dasharray="7 5" />
-			<text x="50" y="66" class="label" fill={CREAM} font-size="46">?</text>
+			<rect x="14" y="12" width="72" height="70" rx={radius - 7} fill="url(#stripes-{owner})" />
+			<g transform="translate(0 -3)">{@render cover(CREAM)}</g>
 		{/if}
+		<path d={badge ? 'M24 21Q32 11 49 9' : 'M32 9H64'} stroke="#fff" stroke-width="3" stroke-linecap="round" opacity="0.55" />
 	{:else if bare}
 		<g shape-rendering="crispEdges">
-			<g transform={`translate(${spriteX} ${spriteY})`}>
-				{#each outline as [dx, dy]}
+			{#if isRank || !kind}
+				<!-- A hanging standard gives even one stripe a solid field of team color. -->
+				<path d="M10 10H15V5H85V10H90V20H85V70H65V65H35V70H15V20H10Z" fill={PIXEL.cut} />
+				<path d="M20 15H80V65H70V60H30V65H20Z" fill={team.pixel} />
+				<path d="M15 10H85V15H15Z" fill={team.light} />
+				<path d="M15 10H25V15H15ZM75 10H85V15H75Z" fill={PIXEL.accent} />
+			{:else if stamped}
+				<rect x="5" y="5" width="90" height="90" fill="#fcf4d0" />
+			{/if}
+			<g transform={isRank || !kind ? `translate(50 39) scale(0.8) translate(${-spriteW * px / 2} -27.5)` : `translate(${spriteX} ${spriteY})`}>
+				{#each isRank || !kind ? [] : outline as [dx, dy]}
 					{#each runs as run}
 						<rect x={run.x * px + dx} y={run.y * px + dy} width={run.width * px} height={px} fill={PIXEL.cut} />
 					{/each}
@@ -110,14 +103,14 @@
 						y={run.y * px}
 						width={run.width * px}
 						height={px}
-						fill={bareFill(run.kind)}
+						fill={PIXEL_FILL[run.kind]}
 					/>
 				{/each}
 			</g>
-			<rect x="15" y="74" width="70" height="18" fill={PIXEL.cut} />
-			<rect x="10" y="79" width="80" height="8" fill={PIXEL.cut} />
-			<rect x="15" y="77" width="70" height="12" fill={team.pixel} />
-			<rect x="15" y="77" width="70" height="3" fill="#fff" fill-opacity="0.25" />
+			<path d="M10 79H20V74H80V79H90V89H80V94H20V89H10Z" fill={PIXEL.cut} />
+			<path d="M15 80H85V85H75V90H25V85H15Z" fill={team.pixel} />
+			<path d="M25 77H75V82H25Z" fill={team.light} />
+			<path d="M25 77H40V82H25Z" fill="#fff" />
 		</g>
 	{:else}
 		<g shape-rendering="crispEdges">
@@ -159,14 +152,6 @@
 </g>
 
 <style>
-	.label {
-		text-anchor: middle;
-		font-family: system-ui, sans-serif;
-		font-weight: 800;
-		letter-spacing: 0.02em;
-		pointer-events: none;
-	}
-
 	.pixel-cloth {
 		animation: pixel-wave 0.9s steps(1) infinite;
 	}

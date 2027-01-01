@@ -4,6 +4,7 @@
 	import { geometryFor, type Direction } from '#lib/geometry.ts';
 	import type { CellInfo } from '#lib/play/inspect.ts';
 	import { style } from '#lib/style.svelte.ts';
+	import { boardDirection } from '#lib/three/camera.ts';
 	import Board from './Board.svelte';
 
 	type Board3DComponent = typeof import('./Board3D.svelte').default;
@@ -60,6 +61,7 @@
 	let Board3D = $state<Board3DComponent | null>(null);
 	let failed = $state(false);
 	let focused = $state(false);
+	let azimuth = $state(0);
 	let tip = $state<{ x: number; y: number; pos: Pos } | null>(null);
 	// Derived so a stamp placed or lifted under the pointer updates the tooltip straight away.
 	const tipText = $derived.by(() => {
@@ -121,11 +123,11 @@
 			: { row: perspective === 'south' ? 5 : 2, col: 2 };
 
 	function keydown(event: KeyboardEvent) {
-		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
 		const direction = ARROWS[event.key];
 		if (direction) {
 			event.preventDefault();
-			cursor = cursor ? geometry.stepCell(cursor, direction, perspective) : start();
+			cursor = cursor ? geometry.stepCell(cursor, flat ? direction : boardDirection(direction, azimuth), perspective) : start();
 			return;
 		}
 		if (event.key === 'Enter' || event.key === ' ') {
@@ -180,6 +182,7 @@
 		{:else if Board3D}
 			<Board3D
 				variant={style.choice.piece}
+				bind:azimuth
 				{perspective}
 				{viewer}
 				{pieces}

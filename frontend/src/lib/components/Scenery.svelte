@@ -127,8 +127,7 @@
 	rx={style === '2d' ? 18 : 0}
 />
 {#if style === '2d'}
-	<rect x="-5" y="-5" width={BOARD_WIDTH + 10} height={BOARD_HEIGHT + 10} fill="none" stroke="#7a5230" stroke-width="10" rx="12" />
-	<rect x="-9" y="-9" width={BOARD_WIDTH + 18} height={BOARD_HEIGHT + 18} fill="none" stroke="#c9985c" stroke-opacity="0.5" stroke-width="2" rx="14" />
+	<rect x="-2" y="-2" width={BOARD_WIDTH + 4} height={BOARD_HEIGHT + 4} fill="none" stroke="#e3b970" stroke-width="3" rx="4" />
 {/if}
 
 <!-- Ground. Each base camp is a single tile spanning two columns, with no seam. -->
@@ -149,6 +148,17 @@
 				<rect x={rect.x} y={rect.y + rect.height - 4} width={rect.width} height="4" fill="#000" fill-opacity="0.2" />
 				<rect x={rect.x + 8} y={rect.y + 8} width={rect.width - 16} height={rect.height - 16} fill="none" stroke={pal.campEdge} stroke-width="4" />
 			{/if}
+			{#each [31, rect.width - 31] as x}
+				<g transform={`translate(${rect.x + x} ${rect.y + 50})`} fill={pal.campEdge}>
+					{#if style === 'minimal'}
+						<path d="M0 -12L10 0 0 12 -10 0Z" fill="none" stroke={pal.campEdge} stroke-width="3" />
+					{:else if pixel}
+						<path d="M-12 12V-12H-6V-6H-3V-12H3V-6H6V-12H12V12H4V4H-4V12Z" />
+					{:else}
+						<path d="M-13 12V-14H-7V-7H-3V-14H3V-7H7V-14H13V12H5V7A5 5 0 0 0 -5 7V12Z" stroke={pal.campGlow} stroke-width="2" />
+					{/if}
+				</g>
+			{/each}
 		</g>
 	{:else}
 		<rect
@@ -164,6 +174,8 @@
 		{#if pixel}
 			<rect x={rect.x + 1} y={rect.y + 1} width={rect.width - 2} height="4" fill="#fff" fill-opacity="0.1" shape-rendering="crispEdges" />
 			<rect x={rect.x + 1} y={rect.y + rect.height - 5} width={rect.width - 2} height="4" fill="#000" fill-opacity="0.09" shape-rendering="crispEdges" />
+		{:else if style === '2d'}
+			<path transform={`translate(${rect.x} ${rect.y})`} d="M1 99V1H99L93 6H6V93Z" fill="#fff9b9" opacity="0.25" />
 		{/if}
 	{/if}
 {/each}

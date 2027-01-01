@@ -3,7 +3,7 @@
 	import { paintFor } from '#lib/colors.ts';
 	import { colors } from '#lib/colors.svelte.ts';
 	import type { PieceKind, Player, Pos, Variant } from '#lib/engine/types.ts';
-	import { geometryFor, MARGIN, posKey } from '#lib/geometry.ts';
+	import { boardLabels, geometryFor, MARGIN, posKey } from '#lib/geometry.ts';
 	import { pieceName } from '#lib/pieces.ts';
 	import { PIXEL } from '#lib/themes.ts';
 	import PieceToken from './PieceToken.svelte';
@@ -74,6 +74,7 @@
 	const viewer = $derived(viewerProp === undefined ? perspective : viewerProp);
 	const geometry = $derived(geometryFor(game));
 	const cells = $derived(geometry.allCells());
+	const labels = $derived(boardLabels(geometry, perspective));
 	const paint = (owner: Player) => paintFor(owner, viewer, colors.mode, game);
 
 	// Pieces are drawn in id order, with the moving piece last so it slides over the one it takes.
@@ -130,6 +131,18 @@
 		<Scenery {style} {palette} {perspective} />
 	{/if}
 
+	<g aria-hidden="true" pointer-events="none" text-anchor="middle" dominant-baseline="central" font-weight="700" font-size="18"
+		font-family={style === '8bit' ? 'monospace' : 'system-ui'} fill={style === 'minimal' && palette !== 'night' ? '#534e40' : '#fff1ce'}>
+		{#each labels.files as file}
+			<text x={file.x} y={-MARGIN / 2}>{file.text}</text>
+			<text x={file.x} y={geometry.height + MARGIN / 2}>{file.text}</text>
+		{/each}
+		{#each labels.ranks as rank}
+			<text x={-MARGIN / 2} y={rank.y}>{rank.text}</text>
+			<text x={geometry.width + MARGIN / 2} y={rank.y}>{rank.text}</text>
+		{/each}
+	</g>
+
 	<!-- Last move -->
 	{#if lastMove}
 		{@const from = geometry.cellRect(lastMove.from, perspective)}
@@ -185,6 +198,7 @@
 			ondragover={sealable ? (event) => event.preventDefault() : undefined}
 			ondrop={sealable ? (event) => drop(event, piece) : undefined}
 		>
+			{#if !interactive}<title>{label(piece, shown)}</title>{/if}
 			<PieceToken
 				kind={shown ? piece.kind : null}
 				owner={paint(piece.owner)}

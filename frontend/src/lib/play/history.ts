@@ -1,9 +1,8 @@
 // The move log and the view-only look back at earlier positions. Everything here is rebuilt from
 // one view the viewer may already see plus the public move reports, so it can never show more.
 
-import type { BoardPiece, CapturedPiece, MoveReport, PieceKind, Player, PlayerView } from '#lib/engine/types.ts';
+import type { BoardPiece, CapturedPiece, MoveReport, PieceKind, Player, PlayerView, Pos } from '#lib/engine/types.ts';
 import { geometryFor } from '#lib/geometry.ts';
-import { pieceName } from '#lib/pieces.ts';
 import { describeMove } from './frames';
 
 /**
@@ -79,8 +78,11 @@ export interface LogEntry {
 	/** The move pair number, as a chess score sheet counts them. */
 	turn: number;
 	mover: Player;
-	/** Short notation, such as `Tank c5–c4` or `Tank c4×c3 ✓`. */
-	short: string;
+	kind: PieceKind | null;
+	/** A hidden defender is still a fight. Only a quiet move has no defender. */
+	defender: { owner: Player; kind: PieceKind | null } | null;
+	/** Long algebraic notation keeps the origin, even for two pieces of the same rank. */
+	route: string;
 	/** The same move in a full sentence. */
 	text: string;
 	/** The fight, if there was one, from the mover's side. */
@@ -88,29 +90,26 @@ export interface LogEntry {
 }
 
 const RESULT = { attacker_wins: 'won', defender_wins: 'lost', both_removed: 'traded' } as const;
-const MARK = { won: ' ✓', lost: ' ✗', traded: ' =' } as const;
 
-/** The score sheet: one line per move, naming only kinds the viewer of `view` knows. */
-export function moveLog(view: PlayerView, history: readonly MoveReport[]): LogEntry[] {
-	const known = knownKinds(view, history);
-	const cellName = geometryFor(view.variant).cellName;
-	const short = (id: number) => {
-		const kind = known.get(id);
-		return kind ? pieceName(kind) : '?';
-	};
+/** A restricted replay can list future coordinates, but its viewer hasn't seen those fights yet. */
+export function moveLog(view: PlayerView, history: readonly MoveReport[], through = history.length): LogEntry[] {
+	const known = knownKinds(view, history.slice(0, through));
+	const { cellName, isHq } = geometryFor(view.variant);
+	const square = (pos: Pos) => isHq(pos) ? (pos.row === 0 ? 'NHQ' : 'SHQ') : cellName(pos);
 	return history.map((report, index) => {
-		const combat = report.combat;
+		const future = index >= through;
+		const combat = future ? null : report.combat;
 		const result = combat ? RESULT[combat.outcome] : null;
-		const mover = { id: report.piece_id, owner: report.mover, kind: known.get(report.piece_id) ?? null };
+		const mover = { id: report.piece_id, owner: report.mover, kind: future ? null : known.get(report.piece_id) ?? null };
 		const defender = combat ? { ...combat.defender, kind: known.get(combat.defender.id) ?? null } : null;
-		let notation = `${short(report.piece_id)} ${cellName(report.from)}${combat ? '×' : '–'}${cellName(report.to)}`;
-		if (combat) notation += ` ${short(combat.defender.id)}${MARK[result!]}`;
 		return {
 			ply: index + 1,
 			turn: Math.floor(index / 2) + 1,
 			mover: report.mover,
-			short: notation,
-			text: describeMove(view.viewer, report, mover, defender, view.variant),
+			kind: mover.kind,
+			defender,
+			route: `${square(report.from)}${future ? '→' : combat ? '×' : '–'}${square(report.to)}`,
+			text: describeMove(view.viewer, { ...report, combat }, mover, defender, view.variant),
 			result
 		};
 	});

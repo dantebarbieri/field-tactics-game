@@ -5,6 +5,16 @@
 <!-- Gradients and patterns shared by every piece token on the page. -->
 <svg width="0" height="0" aria-hidden="true" style="position: absolute">
 	<defs>
+		<linearGradient id="ivory" x2="0" y2="1">
+			<stop stop-color="#fffdf2" />
+			<stop offset="1" stop-color="#f1d39b" />
+		</linearGradient>
+		<linearGradient id="gilt" x2="0" y2="1">
+			<stop stop-color="#fffcc5" />
+			<stop offset="0.48" stop-color="#ffe078" />
+			<stop offset="0.51" stop-color="#ffa938" />
+			<stop offset="1" stop-color="#ffdf67" />
+		</linearGradient>
 		{#each ['south', 'north'] as const as side}
 			<linearGradient id={`grad-${side}`} x1="0" y1="0" x2="0" y2="1">
 				<stop offset="0" stop-color={TEAM[side].light} />

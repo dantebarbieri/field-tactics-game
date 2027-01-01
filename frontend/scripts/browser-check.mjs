@@ -193,6 +193,8 @@ async function playAMove(page) {
 	await button(page, 'Start game').click();
 	await button(page, 'Ready').click();
 	await button(page, 'Resign').first().waitFor();
+	// Either army may open. Don't mistake the computer's opening move for its reply.
+	await page.getByText('Your move', { exact: true }).first().waitFor();
 	await page.locator('[role=group][tabindex="0"]').first().focus();
 	const press = async (key, times = 1) => {
 		for (let i = 0; i < times; i++) await page.keyboard.press(key);
@@ -257,12 +259,28 @@ async function checkSite(browser, host) {
 	await ann.waitForURL(`${site}/play`);
 	check((await ann.locator('a.all-games').count()) === 0, '"All games" is hidden where it could end a local game');
 	check(await playAMove(ann), 'local game: the computer answers a move');
+	const own = ann.locator('[data-ply]').filter({ has: ann.getByRole('button', { name: /\. Your / }) }).first();
+	const ply = await own.getAttribute('data-ply');
+	const firstMove = own.locator('button');
+	await firstMove.scrollIntoViewIfNeeded();
+	await firstMove.hover();
+	check((await firstMove.locator('svg').count()) > 0 && /[a-f][1-8]|HQ/.test(await firstMove.innerText()), 'move list: an icon and board coordinates');
+	const rank = await firstMove.locator('[title]').first().getAttribute('title');
+	check(rank && (await firstMove.innerText()).includes(rank), 'move list: hover explains the piece');
+	await firstMove.click();
+	await button(ann, 'Back to the game').click();
 	await resign(ann);
 	await button(ann, 'Step through the game').click();
 	await ann.waitForURL(`${site}/replay?from=device`);
 	await ann.reload();
 	await button(ann, 'Hints').waitFor();
 	check(true, 'replay from this device, refreshed');
+	await button(ann, 'Full info').click();
+	const move = ann.locator(`button[aria-label^="Move ${ply}."]`);
+	await move.focus();
+	check((await move.locator('svg').count()) > 0 && (await move.innerText()).includes(rank), 'replay: keyboard focus explains the piece');
+	await button(ann, 'Spectator').click();
+	check((await move.locator('svg').count()) === 0 && !(await move.getAttribute('aria-label')).includes(rank), 'replay: no future ranks for a spectator');
 
 	await ann.goto(`${site}/online`);
 	await nameBox(ann).fill('Ann');

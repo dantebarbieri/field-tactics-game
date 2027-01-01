@@ -12,10 +12,10 @@ export interface ThemeInfo {
 
 /** Chess.com-style board styles. All art is original; nothing is taken from the DS game. */
 export const THEMES: readonly ThemeInfo[] = [
-	{ id: 'minimal', label: 'Minimal', blurb: 'Clean flat SVG: plain shapes, thin lines, easiest to read.', webgl: false },
-	{ id: '2d', label: 'Classic 2D', blurb: 'Colorful clipart: bright illustrated pieces, grass and a sparkling river.', webgl: false },
-	{ id: '8bit', label: '8-bit', blurb: 'Pixel art for the pieces, ground, river and bridges, with stepped animation.', webgl: false },
-	{ id: '3d', label: '3D', blurb: 'Low-poly models on a fixed-camera board.', webgl: true }
+	{ id: 'minimal', label: 'Minimal', blurb: 'Bold silhouettes and simple counters on paper or dark green.', webgl: false },
+	{ id: '2d', label: 'Classic 2D', blurb: 'Painted miniatures and gold rank pins on a wood-framed board.', webgl: false },
+	{ id: '8bit', label: '8-bit', blurb: 'Pixel troops, bright banners and rippling water with stepped animation.', webgl: false },
+	{ id: '3d', label: '3D', blurb: 'A walnut board with brass trim. Drag to orbit or use the camera buttons.', webgl: true }
 ];
 
 export function isThemeId(value: string | null | undefined): value is ThemeId {
@@ -31,17 +31,17 @@ export interface VariantInfo {
 /** How the pieces are drawn within each style. The 3D ids match `MODEL_SETS`. */
 export const PIECE_VARIANTS: Record<ThemeId, readonly VariantInfo[]> = {
 	minimal: [
-		{ id: 'tile', label: 'Tile', blurb: 'Rounded square with a plain glyph.' },
+		{ id: 'tile', label: 'Tile', blurb: 'Rounded counters with the same icons as the move list.' },
 		{ id: 'disc', label: 'Disc', blurb: 'Round token, like a game counter.' },
-		{ id: 'outline', label: 'Outline', blurb: 'Thin team-colored line art on a dark tile.' }
+		{ id: 'outline', label: 'Outline', blurb: 'Army colors on a dark tile with a bright rim.' }
 	],
 	'2d': [
-		{ id: 'sticker', label: 'Sticker', blurb: 'Full-color clipart with a white sticker outline.' },
-		{ id: 'badge', label: 'Badge', blurb: 'Clipart on a round enamel badge.' }
+		{ id: 'sticker', label: 'Sticker', blurb: 'Painted pieces with a white sticker outline.' },
+		{ id: 'badge', label: 'Badge', blurb: 'Round enamel badges with gold rims.' }
 	],
 	'8bit': [
 		{ id: 'plate', label: 'Plate', blurb: 'Pixel sprite on a bevelled team plate.' },
-		{ id: 'bare', label: 'Bare sprite', blurb: 'A chunky outlined sprite standing on a team base.' }
+		{ id: 'bare', label: 'Bare sprite', blurb: 'Officers carry banners. Specialists stand on army-colored bases.' }
 	],
 	'3d': [
 		{ id: 'toy', label: 'Toy soldiers', blurb: 'Round little soldiers with caps, plus a tank, a plane and a horse.' },

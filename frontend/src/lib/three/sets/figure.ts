@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PieceKind, Player } from '../../engine/types';
+import { insigniaCount } from '../../glyphs';
 import { PIECES } from '../../pieces';
 import { TEAM } from '../../themes';
 import { makeCloth, material, wrench } from '../models';
@@ -10,7 +11,7 @@ import type { ModelSet } from '../sets';
  * per role. Generals take the king, queen and bishop shapes, field officers are
  * castles, company officers are pawns, and the specialists get their own topper.
  * Rank is told by gold rings (generals and field officers) or gold pips (company
- * officers), which the fixed 62 degree camera sees from above. Faces -z.
+ * officers). Faces -z.
  */
 
 const GOLD = 0xf2c94c;
@@ -85,15 +86,6 @@ function base(owner: Player) {
 	return g;
 }
 
-function groupOf(rank: number) {
-	return rank <= 2 ? 'general' : rank <= 5 ? 'field' : 'company';
-}
-
-/** How many marks a rank carries: 3, 2 or 1 within its group. */
-function markCount(rank: number) {
-	return 3 - (rank - (rank <= 2 ? 0 : rank <= 5 ? 3 : 6));
-}
-
 /** `count` gold rings stacked up a stem of the given radius. */
 function rings(count: number, radius: number, y0: number, gap = 0.085) {
 	const g = new THREE.Group();
@@ -135,7 +127,7 @@ function pawn(kind: PieceKind, owner: Player): THREE.Group {
 	);
 	g.add(ball(0.14, team.main, 0, 0.64 + lift, 0));
 	g.add(band(0.12, 0.022, 0.5 + lift, team.light));
-	const count = markCount(rank);
+	const count = insigniaCount(kind);
 	for (let i = 0; i < count; i++) {
 		const offset = i - (count - 1) / 2;
 		g.add(ball(0.05, gold(), offset * 0.12, 0.24, -0.2));
@@ -170,11 +162,11 @@ function rook(kind: PieceKind, owner: Player): THREE.Group {
 		merlon.rotation.y = -angle;
 		g.add(merlon);
 	}
-	g.add(rings(markCount(rank), 0.18, 0.4));
+	g.add(rings(insigniaCount(kind), 0.18, 0.4));
 	return g;
 }
 
-/** Generals: the king, queen and bishop, each with 3, 2 or 1 gold rings. */
+/** Generals: the king, queen and bishop, each with 4, 3 or 2 gold rings. */
 function royal(kind: PieceKind, owner: Player): THREE.Group {
 	const team = palette(owner);
 	const rank = PIECES[kind].rank ?? 0;
@@ -194,7 +186,7 @@ function royal(kind: PieceKind, owner: Player): THREE.Group {
 			team.main
 		)
 	);
-	g.add(rings(markCount(rank), 0.16, 0.38));
+	g.add(rings(insigniaCount(kind), 0.16, 0.38));
 	g.add(band(0.17, 0.02, neck - 0.01, gold()));
 	if (rank === 0) {
 		g.add(

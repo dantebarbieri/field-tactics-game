@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import { botsFromNames, NO_BOTS, shownName, type BotSeats } from '#lib/bots.ts';
 	import BotBadge from '#lib/components/BotBadge.svelte';
+	import MoveButton from '#lib/components/MoveButton.svelte';
 	import ShareReplay from '#lib/components/ShareReplay.svelte';
 	import PlayBoard from '#lib/components/PlayBoard.svelte';
 	import RankIcon from '#lib/components/RankIcon.svelte';
@@ -18,6 +19,7 @@
 	import { askWithAccounts } from '#lib/online/api.ts';
 	import { gameInfo } from '#lib/games.ts';
 	import { boardPieces, replayPlan } from '#lib/play/frames.ts';
+	import { moveLog, type LogEntry } from '#lib/play/history.ts';
 	import { inspectCell } from '#lib/play/inspect.ts';
 	import {
 		bundleBots,
@@ -62,6 +64,7 @@
 	let refused = $state<'stopped' | 'unplayable' | null>(null);
 	let busy = $state(false);
 	let step = $state(0);
+	let steps = $state<HTMLOListElement>();
 	// What the board shows: everything, what one side knew at the time, or what a spectator saw.
 	let info = $state<'full' | 'player' | 'spectator'>('full');
 	// The side the board faces, whose knowledge the hints use and whose stamps are shown.
@@ -111,6 +114,21 @@
 			if (action.type === 'move') out.push(index + 1);
 		});
 		return out;
+	});
+	// Do not feed future public reveals into a player or spectator's history.
+	const moves = $derived.by<Map<number, LogEntry>>(() => {
+		if (!view || !history.length) return new Map();
+		const log = moveLog(view, history, watching === 'all' ? history.length : view.ply);
+		return new Map(log.map((entry) => [stepOfPly[entry.ply], entry]));
+	});
+
+	// Keep the selected move visible when stepping by slider or keyboard, without scrolling the page.
+	$effect(() => {
+		const item = steps?.children[step] as HTMLElement | undefined;
+		if (!steps || !item) return;
+		if (item.offsetTop < steps.scrollTop || item.offsetTop + item.offsetHeight > steps.scrollTop + steps.clientHeight) {
+			steps.scrollTop = item.offsetTop - steps.clientHeight / 2;
+		}
 	});
 	const sideViewAt = (at: number): PlayerView | null => {
 		if (!record || engine !== 'ready' || frozen) return null;
@@ -339,7 +357,7 @@
 	}
 
 	function key(event: KeyboardEvent) {
-		if (!record) return;
+		if (!record || event.defaultPrevented) return;
 		const target = event.target as HTMLElement | null;
 		if (target?.closest('input, textarea, select, [role="grid"]')) return;
 		const moves: Record<string, number> = { ArrowLeft: step - 1, ArrowRight: step + 1, Home: 0, End: count - 1 };
@@ -502,12 +520,17 @@
 					aria-label="Step"
 				/>
 				<p class="narration" aria-live="polite">{narration || labels[step] || ''}</p>
-				<ol class="steps">
+				<ol class="steps" bind:this={steps}>
 					{#each labels as label, index (index)}
+						{@const entry = moves.get(index)}
 						<li>
-							<button type="button" aria-current={index === step ? 'step' : undefined} onclick={() => go(index)}>
-								<span class="num">{index}</span>{label}
-							</button>
+							{#if entry}
+								<MoveButton {entry} game={view.variant} viewer={seatView} current={index === step} onclick={() => go(index)} />
+							{:else}
+								<button type="button" aria-current={index === step ? 'step' : undefined} onclick={() => go(index)}>
+									<span class="num">{index}</span>{label}
+								</button>
+							{/if}
 						</li>
 					{/each}
 				</ol>
@@ -750,6 +773,7 @@
 	}
 
 	.steps {
+		position: relative;
 		max-height: 22rem;
 		margin: 0;
 		padding: 0;

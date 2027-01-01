@@ -1,12 +1,14 @@
 <script lang="ts">
-	import type { Player } from '#lib/engine/types.ts';
+	import type { Player, Variant } from '#lib/engine/types.ts';
 	import type { LogEntry } from '#lib/play/history.ts';
+	import MoveButton from './MoveButton.svelte';
 
 	let {
 		entries,
 		at,
 		onpick,
-		color,
+		viewer,
+		game,
 		title = 'Moves'
 	}: {
 		entries: readonly LogEntry[];
@@ -14,8 +16,8 @@
 		at: number;
 		/** Show the position after this many moves. Looking back never changes the game. */
 		onpick: (ply: number) => void;
-		/** The army color of a seat, for the dot beside each move. */
-		color: (player: Player) => string;
+		viewer: Player | null;
+		game: Variant;
 		title?: string;
 	} = $props();
 
@@ -26,7 +28,8 @@
 	$effect(() => {
 		const item = list?.querySelector<HTMLElement>(`[data-ply="${at}"]`);
 		if (item && list) {
-			const top = item.offsetTop - list.offsetTop;
+			// The positioned list is the item's offset parent.
+			const top = item.offsetTop;
 			if (top < list.scrollTop || top + item.offsetHeight > list.scrollTop + list.clientHeight) {
 				list.scrollTop = top - list.clientHeight / 2;
 			}
@@ -60,19 +63,7 @@
 		<ol bind:this={list} onkeydown={key}>
 			{#each entries as entry (entry.ply)}
 				<li data-ply={entry.ply}>
-					<button
-						type="button"
-						class:on={entry.ply === at}
-						class:fight={entry.result !== null}
-						aria-current={entry.ply === at ? 'step' : undefined}
-						title={entry.text}
-						onclick={() => onpick(entry.ply)}
-					>
-						<span class="n">{entry.ply}.</span>
-						<span class="dot" style={`background: ${color(entry.mover)}`} aria-hidden="true"></span>
-						<span class="move">{entry.short}</span>
-						<span class="sr-only">{entry.text}</span>
-					</button>
+					<MoveButton {entry} {viewer} {game} current={entry.ply === at} onclick={() => onpick(entry.ply)} />
 				</li>
 			{/each}
 		</ol>
@@ -129,7 +120,7 @@
 
 	ol {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
 		gap: 2px 0.4rem;
 		max-height: 11rem;
 		margin: 0;
@@ -137,54 +128,6 @@
 		overflow-y: auto;
 		list-style: none;
 		position: relative;
-	}
-
-	ol button {
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		width: 100%;
-		min-height: 1.9rem;
-		padding: 0 0.4rem;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		background: none;
-		color: var(--text);
-		font-size: 0.82rem;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	ol button:hover {
-		background: var(--panel-2);
-	}
-
-	ol button.on {
-		border-color: var(--accent);
-		background: var(--panel-2);
-	}
-
-	.fight .move {
-		font-weight: 650;
-	}
-
-	.n {
-		min-width: 1.8rem;
-		color: var(--muted);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.dot {
-		flex: none;
-		width: 0.55rem;
-		height: 0.55rem;
-		border-radius: 50%;
-	}
-
-	.move {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.none {

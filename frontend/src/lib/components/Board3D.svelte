@@ -1,15 +1,18 @@
 <script lang="ts">
 	import * as THREE from 'three';
+	import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 	import { onMount } from 'svelte';
 	import type { BoardMark, BoardPiece } from '#lib/boardTypes.ts';
 	import { paintFor, type Paint } from '#lib/colors.ts';
 	import { colors } from '#lib/colors.svelte.ts';
 	import type { PieceKind, Player, Pos } from '#lib/engine/types.ts';
-	import { CELL, geometryFor, posKey } from '#lib/geometry.ts';
+	import { boardLabels, CELL, geometryFor } from '#lib/geometry.ts';
+	import { isInsignia } from '#lib/glyphs.ts';
 	import { motion } from '#lib/motion.svelte.ts';
 	import { pieceName } from '#lib/pieces.ts';
 	import { TEAM } from '#lib/themes.ts';
-	import { disposeAll, disposeObject, material, rankLabel, rippleCloth } from '#lib/three/models.ts';
+	import { aimCamera, DEFAULT_TILT, MAX_TILT, MIN_TILT } from '#lib/three/camera.ts';
+	import { capBadge, disposeAll, disposeObject, edgeLetter, material, rippleCloth } from '#lib/three/models.ts';
 	import { disposeGhosts, ghostify, stampPad } from '#lib/three/ghost.ts';
 	import { getModelSet } from '#lib/three/sets.ts';
 
@@ -22,6 +25,7 @@
 	const BRIDGE_COLS = geometry.bridgeCols;
 	let {
 		variant,
+		azimuth = $bindable(0),
 		perspective = 'south',
 		viewer: viewerProp,
 		pieces,
@@ -38,6 +42,8 @@
 	}: {
 		/** A model set id from `MODEL_SETS`. */
 		variant?: string;
+		/** View angle in degrees, for the play board's keyboard cursor. */
+		azimuth?: number;
 		perspective?: Player;
 		/**
 		 * Whose army is "mine" for coloring: `null` for a spectator, who sees fixed
@@ -86,7 +92,11 @@
 		prop: THREE.Object3D | null;
 	}
 
-	const ELEVATION = THREE.MathUtils.degToRad(62);
+	let tilt = $state(DEFAULT_TILT);
+	let drag: { id: number; x: number; y: number; angle: number; tilt: number } | null = null;
+	let orbiting = $state(false);
+	let suppressClick = false;
+	let previewName = $state('');
 	const DIRECTIONAL = new Set<PieceKind>(['airplane', 'tank', 'cavalry']);
 
 	let host = $state<HTMLDivElement>();
@@ -148,9 +158,9 @@
 		body.height = 64;
 		const ctx = body.getContext('2d')!;
 		const fill = ctx.createLinearGradient(0, 0, 0, 64);
-		fill.addColorStop(0, '#4aa8e0');
-		fill.addColorStop(0.5, '#3a92d0');
-		fill.addColorStop(1, '#2a74b4');
+		fill.addColorStop(0, '#207b92');
+		fill.addColorStop(0.45, '#45c6cc');
+		fill.addColorStop(1, '#126888');
 		ctx.fillStyle = fill;
 		ctx.fillRect(0, 0, 256, 64);
 		ctx.lineCap = 'round';
@@ -206,25 +216,64 @@
 	function buildBoard() {
 		clear(boardGroup);
 
-		const wood = material(0x7a5230);
-		const woodDark = material(0x4f3320);
-		const grass = [material(0x5c9f55), material(0x66ab5d)];
-		const sand = material(0xd8bd7c);
+		const wood = material(0x774333, { rough: 0.42 });
+		const woodDark = material(0x3b2330);
+		const brass = material(0xffce70, { metal: 0.32, rough: 0.3 });
+		const grass = [material(0x579181), material(0x78ab86)];
+		const sand = material(0xf5d9a3);
 
-		boardGroup.add(box(6.9, 0.3, 9.3, woodDark, 0, -0.3, 0));
-		boardGroup.add(box(0.4, 0.2, 9.3, wood, -3.2, -0.05, 0), box(0.4, 0.2, 9.3, wood, 3.2, -0.05, 0));
-		boardGroup.add(box(6.9, 0.2, 0.4, wood, 0, -0.05, -4.4), box(6.9, 0.2, 0.4, wood, 0, -0.05, 4.4));
+		// Walnut rails with brass stringing and four pinned corner plates.
+		boardGroup.add(box(6.9, 0.3, 9.3, woodDark, 0, -0.3, 0), box(6.87, 0.035, 9.27, brass, 0, -0.155, 0));
+		for (const side of [-1, 1]) {
+			boardGroup.add(box(0.4, 0.2, 8.4, wood, side * 3.2, -0.05), box(6.8, 0.2, 0.4, wood, 0, -0.05, side * 4.4));
+			for (const inset of [0.055, 0.34]) {
+				boardGroup.add(box(0.022, 0.015, 8.9, brass, side * (3 + inset), 0.055), box(6.5, 0.015, 0.022, brass, 0, 0.055, side * (4.2 + inset)));
+			}
+			for (const end of [-1, 1]) {
+				const x = side * 3.2;
+				const z = end * 4.4;
+				boardGroup.add(box(0.405, 0.23, 0.405, brass, x, -0.04, z));
+				const inlay = box(0.2, 0.025, 0.2, woodDark, x, 0.08, z);
+				inlay.rotation.y = Math.PI / 4;
+				boardGroup.add(inlay, box(0.07, 0.025, 0.07, brass, x, 0.1, z));
+			}
+		}
+
+		const { files, ranks } = boardLabels(geometry, perspective);
+		for (const side of [-1, 1]) {
+			for (const { text, x } of files) {
+				const letter = edgeLetter(text);
+				letter.position.set((x - BOARD_WIDTH / 2) / CELL, 0.17, side * 4.43);
+				boardGroup.add(letter);
+			}
+			for (const { text, y } of ranks) {
+				const number = edgeLetter(text);
+				number.position.set(side * 3.2, 0.13, (y - BOARD_HEIGHT / 2) / CELL);
+				boardGroup.add(number);
+			}
+		}
 
 		for (const cell of allCells()) {
 			const rect = cellRect(cell, perspective);
 			const x = (rect.x + rect.width / 2 - BOARD_WIDTH / 2) / CELL;
 			const z = (rect.y + rect.height / 2 - BOARD_HEIGHT / 2) / CELL;
 			const hq = isHq(cell);
-			boardGroup.add(box(rect.width / CELL - 0.03, 0.15, rect.height / CELL - 0.03, hq ? sand : grass[(cell.row + cell.col) % 2], x, -0.075, z));
+			const tile = new THREE.Mesh(
+				new RoundedBoxGeometry(rect.width / CELL - 0.012, 0.15, rect.height / CELL - 0.012, 1, 0.04),
+				hq ? sand : grass[(cell.row + cell.col) % 2]
+			);
+			tile.position.set(x, -0.075, z);
+			tile.receiveShadow = true;
+			boardGroup.add(tile);
 			if (hq) {
 				// One continuous camp: a single raised pad with a team-colored border.
 				const owner: Player = cell.row === 0 ? 'north' : 'south';
 				const trim = material(TEAM[paintFor(owner, viewer, colors.mode)].main);
+				for (const side of [-1, 1]) {
+					const diamond = box(0.19, 0.015, 0.19, trim, x + side * 0.68, 0.01, z);
+					diamond.rotation.y = Math.PI / 4;
+					boardGroup.add(diamond, box(0.08, 0.012, 0.08, brass, diamond.position.x, 0.025, z));
+				}
 				const w = rect.width / CELL - 0.16;
 				const d = rect.height / CELL - 0.16;
 				for (const [tw, td, tx, tz] of [
@@ -281,7 +330,9 @@
 				bridge.add(box(0.09, 0.07, 0.66, beam, side * edge, 0.005, 0));
 				bridge.add(box(0.055, 0.05, 0.66, rail, side * edge, 0.23, 0));
 				bridge.add(box(0.03, 0.03, 0.66, beam, side * edge, 0.14, 0));
-				for (const z of [-0.3, -0.1, 0.1, 0.3]) bridge.add(box(0.07, 0.26, 0.07, woodDark, side * edge, 0.13, z));
+				for (const z of [-0.3, -0.1, 0.1, 0.3]) {
+					bridge.add(box(0.07, 0.26, 0.07, woodDark, side * edge, 0.13, z), box(0.085, 0.04, 0.085, brass, side * edge, 0.27, z));
+				}
 			}
 			boardGroup.add(bridge);
 		}
@@ -388,8 +439,8 @@
 		entry.hover = model.getObjectByName('hover') ?? null;
 		entry.prop = model.getObjectByName('prop') ?? null;
 		entry.group.add(model);
-		const label = kind ? null : rankLabel(null, 0.26);
-		if (label) label.position.set(0, models.hiddenHeight() + 0.2, 0);
+		const label = kind && !isInsignia(kind) ? null : capBadge(kind, paint);
+		if (label) label.position.set(0, kind ? models.height(kind) : models.hiddenHeight(), 0);
 		entry.label = label;
 		if (label) entry.group.add(label);
 	}
@@ -522,12 +573,51 @@
 		renderer.setSize(width, height, false);
 		camera.aspect = width / height;
 		camera.updateProjectionMatrix();
-		const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-		const tanH = tanV * camera.aspect;
-		const distance = Math.max((4.9 * Math.sin(ELEVATION) + 0.6) / tanV, 3.7 / tanH) * 1.06;
-		camera.position.set(0, Math.sin(ELEVATION) * distance, Math.cos(ELEVATION) * distance + 0.45);
-		camera.lookAt(0, 0, 0.45);
+		aimCamera(camera, azimuth, tilt);
 		dirty = true;
+	}
+
+	function orbit(angle: number, elevation: number) {
+		azimuth = angle % 360;
+		tilt = THREE.MathUtils.clamp(elevation, MIN_TILT, MAX_TILT);
+		aimCamera(camera, azimuth, tilt);
+		dirty = true;
+	}
+
+	function startDrag(event: PointerEvent) {
+		if (!canvas || !ready || !event.isPrimary || event.button !== 0) return;
+		suppressClick = false;
+		drag = { id: event.pointerId, x: event.clientX, y: event.clientY, angle: azimuth, tilt };
+		canvas.setPointerCapture(event.pointerId);
+	}
+
+	function movePointer(event: PointerEvent) {
+		if (!canvas || !ready || !event.isPrimary) return;
+		if (drag && drag.id === event.pointerId) {
+			const dx = event.clientX - drag.x;
+			const dy = event.clientY - drag.y;
+			if (!orbiting && Math.hypot(dx, dy) < 6) return;
+			if (!orbiting) {
+				orbiting = true;
+				suppressClick = true;
+				hoverId = null;
+				previewName = '';
+				onhover?.(null, event);
+			}
+			orbit(drag.angle - dx * 180 / canvas.clientWidth, drag.tilt + dy * 90 / canvas.clientHeight);
+		} else if (interactive) {
+			onhover?.(pickCell(event), event);
+		} else {
+			const hit = pick(event);
+			hoverId = hit?.sealable ? hit.id : null;
+			previewName = hit ? pieceName(hit.shown) : '';
+		}
+	}
+
+	function endDrag(event: PointerEvent) {
+		if (drag?.id !== event.pointerId) return;
+		drag = null;
+		orbiting = false;
 	}
 
 	function ease(t: number) {
@@ -576,12 +666,12 @@
 	}
 
 	function pick(event: { clientX: number; clientY: number }): Entry | null {
-		if (!canvas) return null;
+		if (!canvas || !camera) return null;
 		const rect = canvas.getBoundingClientRect();
 		pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
 		raycaster.setFromCamera(pointer, camera);
-		const targets = [...entries.values()].filter((entry) => entry.sealable && entry.group.visible).map((entry) => entry.group);
-		const hit = raycaster.intersectObjects(targets, true).find((result) => !(result.object as THREE.Sprite).isSprite);
+		const targets = [...entries.values()].filter((entry) => entry.group.visible).map((entry) => entry.group);
+		const hit = raycaster.intersectObjects(targets, true).find((result) => result.object.visible);
 		if (!hit) return null;
 		let node: THREE.Object3D | null = hit.object;
 		while (node && node.userData.entryId === undefined) node = node.parent;
@@ -593,17 +683,8 @@
 	/** The cell under the pointer: a piece's own cell if one is hit, otherwise the board point behind the pointer. */
 	function pickCell(event: { clientX: number; clientY: number }): Pos | null {
 		if (!canvas || !camera) return null;
-		const rect = canvas.getBoundingClientRect();
-		pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
-		raycaster.setFromCamera(pointer, camera);
-		const targets = [...entries.values()].filter((entry) => entry.group.visible).map((entry) => entry.group);
-		const hit = raycaster.intersectObjects(targets, true).find((result) => !(result.object as THREE.Sprite).isSprite);
-		if (hit) {
-			let node: THREE.Object3D | null = hit.object;
-			while (node && node.userData.entryId === undefined) node = node.parent;
-			const entry = node ? entries.get(node.userData.entryId as number) : undefined;
-			if (entry) return entry.pos;
-		}
+		const hit = pick(event);
+		if (hit) return hit.pos;
 		const point = raycaster.ray.intersectPlane(ground, new THREE.Vector3());
 		if (!point) return null;
 		const x = point.x * CELL + BOARD_WIDTH / 2;
@@ -619,20 +700,20 @@
 	onMount(() => {
 		if (!canvas || !host) return;
 		try {
-			renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+			renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 		} catch {
 			failed = true;
 			return;
 		}
 		renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-		renderer.setClearColor(0x0e1319, 1);
+		renderer.setClearColor(0x0e1319, 0);
 		renderer.shadowMap.enabled = true;
 		renderer.shadowMap.type = THREE.PCFShadowMap;
 
 		scene = new THREE.Scene();
 		camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
-		scene.add(new THREE.HemisphereLight(0xe6f0ff, 0x3b5a3b, 1.35));
-		const sun = new THREE.DirectionalLight(0xfff0d2, 2.6);
+		scene.add(new THREE.HemisphereLight(0xe6f0ff, 0x785449, 1.8));
+		const sun = new THREE.DirectionalLight(0xffefdb, 2.2);
 		sun.position.set(-4, 9, 6);
 		sun.castShadow = true;
 		sun.shadow.mapSize.set(2048, 2048);
@@ -732,7 +813,7 @@
 		event.preventDefault();
 		if (interactive) return;
 		const hit = pick(event);
-		hoverId = hit ? hit.id : null;
+		hoverId = hit?.sealable ? hit.id : null;
 	}
 
 	function drop(event: DragEvent) {
@@ -745,7 +826,7 @@
 		}
 		const hit = pick(event);
 		hoverId = null;
-		if (!hit) return;
+		if (!hit?.sealable) return;
 		const kind = event.dataTransfer?.getData('text/plain') as PieceKind | undefined;
 		onplaceseal?.(hit.id, kind || undefined);
 	}
@@ -762,27 +843,28 @@
 		bind:this={canvas}
 		role="img"
 		aria-label="Field Tactics board in 3D"
+		title={interactive ? undefined : previewName}
 		class:pickable={hoverId !== null || interactive}
-		onpointermove={(event) => {
-			if (interactive) {
-				onhover?.(pickCell(event), event);
-				return;
-			}
-			const hit = pick(event);
-			hoverId = hit ? hit.id : null;
-		}}
+		class:orbiting
+		onpointerdown={startDrag}
+		onpointermove={movePointer}
+		onpointerup={endDrag}
+		onpointercancel={endDrag}
+		onlostpointercapture={endDrag}
 		onpointerleave={(event) => {
 			hoverId = null;
+			previewName = '';
 			if (interactive) onhover?.(null, event);
 		}}
 		onclick={(event) => {
+			if (suppressClick || !ready) return;
 			if (interactive) {
 				const cell = pickCell(event);
 				if (cell) oncell?.(cell);
 				return;
 			}
 			const hit = pick(event);
-			if (hit) onplaceseal?.(hit.id);
+			if (hit?.sealable) onplaceseal?.(hit.id);
 		}}
 		ondragover={dragOver}
 		ondragleave={() => (hoverId = null)}
@@ -802,12 +884,24 @@
 	</ul>
 </div>
 
+{#if ready}
+	<div class="camera" role="group" aria-label="3D camera">
+		<span>Drag to orbit</span>
+		<button type="button" title="Orbit left" aria-label="Orbit left" onclick={() => orbit(azimuth - 30, tilt)}>↶</button>
+		<button type="button" title="Orbit right" aria-label="Orbit right" onclick={() => orbit(azimuth + 30, tilt)}>↷</button>
+		<button type="button" title="Raise camera" aria-label="Raise camera" disabled={tilt >= MAX_TILT} onclick={() => orbit(azimuth, tilt + 10)}>↑</button>
+		<button type="button" title="Lower camera" aria-label="Lower camera" disabled={tilt <= MIN_TILT} onclick={() => orbit(azimuth, tilt - 10)}>↓</button>
+		<button type="button" title="Reset camera" aria-label="Reset camera" onclick={() => orbit(0, DEFAULT_TILT)}>Reset</button>
+	</div>
+{/if}
+
 <style>
 	.stage {
 		position: relative;
 		width: 100%;
 		aspect-ratio: 22 / 25;
-		background: #0e1319;
+		background: radial-gradient(ellipse, #274351, #141f2a 62%, #0e1319 85%);
+		border-radius: 14px;
 		overflow: hidden;
 	}
 
@@ -815,12 +909,42 @@
 		display: block;
 		width: 100%;
 		height: 100%;
-		touch-action: manipulation;
+		touch-action: pan-y pinch-zoom;
+		cursor: grab;
 	}
 
 	canvas.pickable {
 		cursor: pointer;
 	}
+
+	canvas.orbiting { cursor: grabbing; }
+
+	.camera {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.3rem;
+		color: var(--muted);
+		font-size: 0.82rem;
+		container-type: inline-size;
+	}
+	.camera span { margin-right: 0.4rem; }
+	@container (width < 22rem) {
+		.camera span { display: none; }
+	}
+	.camera button {
+		cursor: pointer;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+		border-radius: 10px;
+		border: 1px solid var(--line);
+		color: var(--text);
+		background: var(--panel);
+	}
+	.camera button:not(:last-child) { font-size: 1.2rem; }
+	.camera button:hover { background: var(--panel-2); }
+	.camera button:disabled { opacity: 0.45; cursor: default; }
 
 	.fallback {
 		position: absolute;

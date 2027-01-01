@@ -1,7 +1,7 @@
 import type { Move, Player, Pos, Variant } from './engine/types';
 
 export const CELL = 100;
-export const MARGIN = 12;
+export const MARGIN = 25;
 
 export interface Rect {
 	x: number;
@@ -196,4 +196,17 @@ const GEOMETRIES: Record<Variant, Geometry> = { field_tactics: fieldTactics(), s
 
 export function geometryFor(game: Variant): Geometry {
 	return GEOMETRIES[game];
+}
+
+/** Edge labels use the same coordinates as the move list. A middle row avoids the merged camps. */
+export function boardLabels(geometry: Geometry, perspective: Player) {
+	const files = Array.from({ length: geometry.cols }, (_, col) => ({
+		text: String.fromCharCode(97 + col),
+		x: geometry.cellCenter({ row: 1, col }, perspective).x
+	}));
+	const ranks = Array.from({ length: geometry.rows }, (_, row) => ({
+		text: String(geometry.rows - row),
+		y: geometry.cellCenter({ row, col: 0 }, perspective).y
+	}));
+	return { files, ranks };
 }

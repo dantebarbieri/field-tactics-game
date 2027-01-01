@@ -67,8 +67,7 @@
 
 <rect x={-MARGIN} y={-MARGIN} width={W + 2 * MARGIN} height={H + 2 * MARGIN} fill={pal.frame} rx={style === '2d' ? 18 : 0} />
 {#if style === '2d'}
-	<rect x="-5" y="-5" width={W + 10} height={H + 10} fill="none" stroke="#7a5230" stroke-width="10" rx="12" />
-	<rect x="-9" y="-9" width={W + 18} height={H + 18} fill="none" stroke="#c9985c" stroke-opacity="0.5" stroke-width="2" rx="14" />
+	<rect x="-2" y="-2" width={W + 4} height={H + 4} fill="none" stroke="#e3b970" stroke-width="3" rx="4" />
 {/if}
 
 {#each cells as cell (`${cell.row},${cell.col}`)}
@@ -86,6 +85,8 @@
 	{#if pixel}
 		<rect x={rect.x + 1} y={rect.y + 1} width={rect.width - 2} height="4" fill="#fff" fill-opacity="0.1" shape-rendering="crispEdges" />
 		<rect x={rect.x + 1} y={rect.y + rect.height - 5} width={rect.width - 2} height="4" fill="#000" fill-opacity="0.09" shape-rendering="crispEdges" />
+	{:else if style === '2d'}
+		<path transform={`translate(${rect.x} ${rect.y})`} d="M1 99V1H99L93 6H6V93Z" fill="#fff9b9" opacity="0.25" />
 	{/if}
 {/each}
 
@@ -133,6 +134,15 @@
 			<g class="flow" style="--p: 38px; --t: 4s">
 				<path d={wave(lake.x, lake.width, lake.y + 150, 4, 38)} fill="none" stroke={pal.waterLight} stroke-opacity="0.5" stroke-width="3" stroke-linecap="round" />
 			</g>
+			{#each [[34, 38], [66, 28], [164, 156], [137, 177]] as [x, y], index}
+				<g transform={`translate(${lake.x + x} ${lake.y + y}) rotate(${index * 80})`}>
+					<path d="M0 0L17 -7A18 17 0 1 0 17 6Z" fill="#5ca559" stroke="#307753" stroke-width="3" />
+					{#if index === 1 || index === 2}
+						<path d="M0 1Q-20 -2 -15 -11L-6 -8Q0 -26 6 -8L15 -11Q20 -2 0 1" fill="#fff4e6" stroke="#ee91a0" stroke-width="2" />
+						<circle cy="-4" r="4" fill="#ffc768" />
+					{/if}
+				</g>
+			{/each}
 		{:else}
 			<rect x={lake.x} y={lake.y} width={lake.width} height={lake.height} fill={pal.water} />
 			<g class="flow-pixel" style="--p: 64px; --s: 8; --t: 3.4s">
