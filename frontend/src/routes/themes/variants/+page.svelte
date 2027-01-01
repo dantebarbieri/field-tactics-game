@@ -33,8 +33,7 @@
 		<div>
 			<h1>Field Tactics <span class="tag">Compare styles</span></h1>
 			<p class="lead">
-				Every piece design and ground, side by side. Pick the ones you like and the rest can go. Everything here is
-				original <strong>placeholder art</strong>, still in progress.
+				Compare the armies and boards side by side. Hover over an icon to see the piece’s name.
 			</p>
 		</div>
 		<a class="back" href={resolve('/themes')}>← Back to the preview</a>
@@ -62,7 +61,7 @@
 						</ul>
 						<ul class="strip" aria-label={`${variant.label} opposing pieces`}>
 							{#each PIECE_ORDER.slice(0, 6) as kind (kind)}
-								<li>
+								<li title={pieceName(kind)}>
 									<svg viewBox="0 0 100 100" role="img" aria-label={`Red ${pieceName(kind)}`}>
 										<PieceToken {kind} owner="north" {style} variant={variant.id} />
 									</svg>

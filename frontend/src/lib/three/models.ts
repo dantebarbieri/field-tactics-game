@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { PieceKind, Player } from '../engine/types';
+import { insigniaCount, insigniaPath } from '../glyphs';
 import { PIECES } from '../pieces';
 import { TEAM } from '../themes';
 
 /*
  * Every model here is built from basic primitives, so the art is original and
- * carries no third-party license. They are deliberately simple placeholders.
+ * carries no third-party license.
  * All of them stand on y = 0 and face -z; the board rotates the enemy half round.
  */
 
@@ -74,12 +75,12 @@ function rankPips(kind: PieceKind, y: number, z: number): THREE.Object3D[] {
 	const rank = PIECES[kind].rank;
 	if (rank === null) return [];
 	const group = rank <= 2 ? 'general' : rank <= 5 ? 'field' : 'company';
-	const count = group === 'general' ? 3 - rank : group === 'field' ? 3 - (rank - 3) : 3 - (rank - 6);
+	const count = insigniaCount(kind);
 	const pips: THREE.Object3D[] = [];
 	for (let i = 0; i < count; i++) {
 		const offset = i - (count - 1) / 2;
 		if (group === 'general') {
-			pips.push(mesh(new THREE.OctahedronGeometry(0.06), gold(), offset * 0.15, y, z));
+			pips.push(mesh(new THREE.OctahedronGeometry(0.05), gold(), offset * 0.105, y, z));
 		} else if (group === 'field') {
 			pips.push(mesh(new THREE.BoxGeometry(0.2, 0.035, 0.03), gold(), 0, y - offset * 0.07, z));
 		} else {
@@ -404,6 +405,61 @@ export function labelSprite(texture: THREE.CanvasTexture, height: number) {
 export function rankLabel(kind: PieceKind | null, height = 0.26) {
 	const text = kind ? PIECES[kind].short : '?';
 	return labelSprite(labelTexture(text, '#10141c', kind ? '#f4f1e6' : '#e8e8e8'), height);
+}
+
+/** A small enamel cap badge, readable even when the soldier faces away. */
+export function capBadge(kind: PieceKind | null, paint: Player) {
+	const key = `cap:${paint}:${kind}`;
+	let texture = textures.get(key);
+	if (!texture) {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 200;
+		const ctx = canvas.getContext('2d')!;
+		ctx.scale(2, 2);
+		ctx.fillStyle = TEAM[paint].dark;
+		ctx.beginPath();
+		ctx.roundRect(4, 4, 92, 92, 25);
+		ctx.fill();
+		ctx.strokeStyle = kind ? '#ffda79' : TEAM[paint].light;
+		ctx.lineWidth = 6;
+		ctx.stroke();
+		ctx.fillStyle = '#fff9e1';
+		if (kind) {
+			ctx.translate(50, 50);
+			ctx.scale(1.15, 1.15);
+			ctx.translate(-50, -42);
+			ctx.fill(new Path2D(insigniaPath(kind)));
+		} else {
+			ctx.font = '800 78px system-ui';
+			ctx.textAlign = 'center';
+			ctx.fillText('?', 50, 78);
+		}
+		texture = new THREE.CanvasTexture(canvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		textures.set(key, texture);
+	}
+	return labelSprite(texture, kind ? 0.51 : 0.4);
+}
+
+/** Edge lettering turns toward the viewer, but can be obscured by pieces. */
+export function edgeLetter(text: string) {
+	let texture = textures.get(text);
+	if (!texture) {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 64;
+		const ctx = canvas.getContext('2d')!;
+		ctx.font = '700 54px system-ui';
+		ctx.textAlign = 'center';
+		ctx.fillStyle = '#ffe5a5';
+		ctx.fillText(text, 32, 49);
+		texture = new THREE.CanvasTexture(canvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		textures.set(text, texture);
+	}
+	const sprite = labelSprite(texture, 0.26);
+	sprite.material.depthTest = true;
+	sprite.material.depthWrite = false;
+	return sprite;
 }
 
 /** Frees the geometries and sprite materials of a removed model; shared materials and textures stay cached. */

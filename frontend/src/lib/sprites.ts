@@ -15,67 +15,67 @@ const ART: Partial<Record<PieceKind, string[]>> = {
 	airplane: [
 		'.......o.......',
 		'......s#s......',
-		'......s#s......',
-		'......s#s......',
-		'..s...sxs...s..',
-		'.sss..s#s..sss.',
-		'sssssssxsssssss',
-		'SSSSSSS#SSSSSSS',
-		'.....ss#ss.....',
-		'....sss#sss....',
-		'.....S...S.....'
+		'......#sS......',
+		'.....##xSs.....',
+		'...##ssxsssS...',
+		'.rrsssS#SSssrr.',
+		'rSSSS.S#S.SSSSr',
+		'......S#S......',
+		'.......#.......',
+		'.....s###s.....',
+		'....rSS.SSr....'
 	],
 	tank: [
-		'...............',
-		'...............',
-		'......GGGG.....',
-		'.....GggggGssss',
-		'....GggggggG...',
-		'..GGggggoggggGG',
-		'.xxxxxxxxxxxxx.',
-		'.xSxSxSxSxSxSx.',
-		'..xxxxxxxxxxx..',
-		'...............',
-		'...............'
+		'.....SSS.......',
+		'....ggggg......',
+		'...g#ggggG...ss',
+		'...gggoggGSSSSS',
+		'..GGGGGGGGG....',
+		'.ggggggggggg...',
+		'GGGGGGGGGGGGr..',
+		'.xxxxxxxxxxxx..',
+		'..sxxsxxsxxs...',
+		'..SxxSxxSxxS...',
+		'...xxxxxxxx....'
 	],
 	cavalry: [
-		'...............',
-		'..sss.....sss..',
-		'..s#s.....s#s..',
-		'..sxs.....sxs..',
-		'..s#s.....s#s..',
-		'..sxss...ssxs..',
-		'...s#sssss#s...',
-		'....sssSsss....',
-		'.....SSSSS.....',
-		'...............',
-		'...............'
+		'.....r.........',
+		'.....rrrxxx....',
+		'....rrrbbbxx...',
+		'...rrxrrbbSxx..',
+		'..rrrrrrrbbSx..',
+		'.rborrbrrbbS...',
+		'.bb..rbrrbbSx..',
+		'......rrrbbbx..',
+		'.....rrrbbbb...',
+		'....rrrrbbbb...',
+		'...ooooooorrb..'
 	],
 	engineer: [
-		'...............',
-		'.SSSSS.........',
-		'S#sssSS........',
-		'S#ssSSS........',
-		'.....SSssssssss',
-		'.....SSssssxsss',
-		'.....SSSSSSSSSS',
-		'SsssSSS........',
-		'SsssssS........',
-		'.SSSSS.........',
-		'...............'
+		'.........##....',
+		'........#s.....',
+		'........#s...s.',
+		'........#ssssS.',
+		'.......#ssssS..',
+		'......#sSSSS...',
+		'...###sS.......',
+		'..#sssS........',
+		'.#sxssS........',
+		'.sssss.........',
+		'..SSS..........'
 	],
 	spy: [
-		'...............',
-		'......xxx......',
-		'.....xxxxx.....',
-		'.....rrrrr.....',
+		'.....SS.SS.....',
+		'....SSSSSSx....',
+		'....Sxxxxxx....',
+		'...rrroorrrR...',
+		'.SSSSSSSSSSSSS.',
 		'..xxxxxxxxxxx..',
-		'....ooooooo....',
-		'....xxxxxxx....',
-		'....ooooooo....',
-		'.....ooooo.....',
-		'...xxx###xxx...',
-		'...............'
+		'...x##xxx##x...',
+		'...xx#xxx#xx...',
+		'..SSxxxxxxxSS..',
+		'...xSSxxxSSx...',
+		'....xxSSSxx....'
 	],
 	mine: [
 		'.......S.......',
@@ -157,15 +157,10 @@ const ART: Partial<Record<PieceKind, string[]>> = {
 	]
 };
 
-/** A plus-shaped five-pixel star centered on (cx, cy). */
-function plus(cx: number, cy: number): [number, number][] {
-	return [
-		[cx, cy - 1],
-		[cx - 1, cy],
-		[cx, cy],
-		[cx + 1, cy],
-		[cx, cy + 1]
-	];
+/** Five-point stars, with room for two rows and a contrasting shadow. */
+function star(cx: number, cy: number): [number, number][] {
+	return [[cx, cy - 2], [cx, cy - 1], [cx - 2, cy - 1], [cx - 1, cy - 1], [cx + 1, cy - 1], [cx + 2, cy - 1],
+		[cx - 1, cy], [cx, cy], [cx + 1, cy], [cx - 1, cy + 1], [cx + 1, cy + 1]];
 }
 
 function grid(cells: [number, number][]): string[] {
@@ -177,7 +172,7 @@ function grid(cells: [number, number][]): string[] {
 function bars(count: number): string[] {
 	const starts = count === 3 ? [1, 4, 7] : count === 2 ? [2, 6] : [4];
 	const cells: [number, number][] = [];
-	for (const y of starts) for (let x = 3; x <= 11; x++) cells.push([x, y], [x, y + 1]);
+	for (const y of starts) for (let x = 2; x <= 12; x++) cells.push([x, y], [x, y + 1]);
 	return grid(cells);
 }
 
@@ -185,17 +180,17 @@ function chevrons(count: number): string[] {
 	const starts = count === 3 ? [0, 4, 8] : count === 2 ? [2, 6] : [4];
 	const cells: [number, number][] = [];
 	for (const y of starts) {
-		for (const x of [2, 3, 11, 12]) cells.push([x, y]);
-		for (const x of [4, 5, 9, 10]) cells.push([x, y + 1]);
-		for (const x of [6, 7, 8]) cells.push([x, y + 2]);
+		for (const x of [2, 3, 4, 10, 11, 12]) cells.push([x, y]);
+		for (let x = 2; x <= 12; x++) if (x !== 7) cells.push([x, y + 1]);
+		for (const x of [5, 6, 7, 8, 9]) cells.push([x, y + 2]);
 	}
 	return grid(cells);
 }
 
 const SPRITES: Record<PieceKind, string[]> = {
-	general: grid([...plus(4, 2), ...plus(10, 2), ...plus(4, 7), ...plus(10, 7)]),
-	lt_general: grid([...plus(7, 2), ...plus(4, 7), ...plus(10, 7)]),
-	major_general: grid([...plus(4, 5), ...plus(10, 5)]),
+	general: grid([...star(4, 3), ...star(10, 3), ...star(4, 8), ...star(10, 8)]),
+	lt_general: grid([...star(7, 3), ...star(4, 8), ...star(10, 8)]),
+	major_general: grid([...star(4, 5), ...star(10, 5)]),
 	colonel: bars(3),
 	lt_colonel: bars(2),
 	major: bars(1),
@@ -210,9 +205,9 @@ const SPRITES: Record<PieceKind, string[]> = {
 	mine: ART.mine!,
 	flag: ART.flag!,
 	st_marshal: ART.st_marshal!,
-	st_general: grid([...plus(7, 2), ...plus(4, 7), ...plus(10, 7)]),
-	st_colonel: grid([...plus(4, 5), ...plus(10, 5)]),
-	st_major: grid(plus(7, 5)),
+	st_general: grid([...star(7, 3), ...star(4, 8), ...star(10, 8)]),
+	st_colonel: grid([...star(4, 5), ...star(10, 5)]),
+	st_major: grid(star(7, 5)),
 	st_captain: bars(3),
 	st_lieutenant: bars(2),
 	st_sergeant: chevrons(2),

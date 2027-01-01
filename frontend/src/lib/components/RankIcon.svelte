@@ -6,20 +6,18 @@
 		kind,
 		size = 28,
 		color = 'currentColor',
-		plate = 'transparent',
 		title
 	}: {
 		kind: PieceKind;
 		size?: number;
 		color?: string;
-		/** The color the glyph's cut-outs (eyes, wheel hubs) show through to. */
-		plate?: string;
 		title?: string;
 	} = $props();
 </script>
 
 <!-- The glyph art is drawn in the upper part of a 100x100 box; this frame centers it. -->
-<svg class="icon" viewBox="0 -8 100 100" width={size} height={size} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : 'true'} style={`color:${color};--plate:${plate}`}>
+<svg class="icon" viewBox="5 -3 90 90" width={size} height={size} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : 'true'} style:color>
+	{#if title}<title>{title}</title>{/if}
 	<PieceGlyph {kind} />
 </svg>
 

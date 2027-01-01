@@ -76,15 +76,52 @@ describe('moveLog and hints on the reported game', () => {
 		const now = replayViewAs(reported.record, 20, 'south');
 		const log = moveLog(now, history().slice(0, 20));
 		expect(log).toHaveLength(20);
-		expect(log[0]).toMatchObject({ ply: 1, turn: 1, mover: 'south' });
-		expect(log[0].short).toMatch(/^Tank /);
-		expect(log[1].short.startsWith('? ')).toBe(true);
+		expect(log[0]).toMatchObject({ ply: 1, turn: 1, mover: 'south', kind: 'tank', route: 'b4×b5', result: 'won' });
+		expect(log[7].route).toBe('NHQ×c2');
+		expect(log[1].kind).toBeNull();
 		expect(log[1].turn).toBe(1);
 		const hiddenNorth = new Set(now.pieces.filter((piece) => piece.owner === 'north').map((piece) => piece.id));
 		for (const entry of log)
 			if (entry.mover === 'north' && hiddenNorth.has(history()[entry.ply - 1].piece_id)) {
-				expect(entry.short.startsWith('? ')).toBe(true);
+				expect(entry.kind).toBeNull();
 			}
+	});
+
+	it('rewinding a player replay retracts future identities, outcomes and public reveals', () => {
+		const record = strategoRecord();
+		const reports = replayHistory(record);
+		const through = reports.findIndex((move) => move.combat);
+		const view = replayViewAs(record, through, 'south');
+		const moves = moveLog(view, reports, through);
+		expect(moves.slice(0, through)).toEqual(moveLog(view, reports.slice(0, through)));
+		for (const entry of moves.slice(through)) {
+			expect(entry).toMatchObject({ kind: null, result: null, defender: null });
+			expect(entry.route).toContain('→');
+			expect(entry.text).toMatch(/piece moved/i);
+		}
+	});
+
+	it('keeps both icons anonymous for a spectator, including an unknown defender', () => {
+		const reports = history().slice(0, 20);
+		const record = { ...reported.record, rules: { ...reported.record.rules, captured_enemy_visible: false } };
+		const now = replayViewAs(record, 20, 'spectator');
+		const log = moveLog(now, reports);
+		const fight = log.find((entry) => entry.defender && !entry.defender.kind);
+		expect(fight?.kind).toBeNull();
+		expect(fight?.route).toContain('×');
+		expect(fight?.result).toBeTruthy();
+		expect(log.find((entry) => !entry.defender)?.route).toContain('–');
+	});
+
+	it('uses both publicly revealed ranks in Classic fights', () => {
+		const record = strategoRecord();
+		const reports = replayHistory(record);
+		const index = reports.findIndex((move) => move.combat);
+		const now = replayViewAs(record, index + 1, 'spectator');
+		const fight = moveLog(now, reports.slice(0, index + 1))[index];
+		const revealed = new Map(reports[index].revealed?.map((p) => [p.id, p.kind]));
+		expect(fight.kind).toEqual(revealed.get(reports[index].piece_id));
+		expect(fight.defender?.kind).toEqual(revealed.get(reports[index].combat!.defender.id));
 	});
 
 	it('works out that a piece that flew four rows is an Airplane', () => {

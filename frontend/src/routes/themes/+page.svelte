@@ -192,8 +192,7 @@
 		<div>
 			<h1>Field Tactics <span class="tag">Board styles</span></h1>
 			<p class="lead">
-				Theme preview with a sample mid-game position. Pieces, boards and 3D models are original
-				<strong>placeholder art</strong>, still in progress.
+				Try each style on the same position. Hover over a piece to see its name, or reveal both armies.
 			</p>
 		</div>
 		<a class="back" href={resolve('/')}>Home</a>
@@ -346,9 +345,9 @@
 				<p>{themeInfo.blurb}</p>
 				<p class="small"><strong>{pieceInfo?.label}</strong>: {pieceInfo?.blurb}{#if BOARD_PALETTES[theme].length > 1} <strong>{boardInfo?.label}</strong>: {boardInfo?.blurb}{/if}</p>
 				<ul class="notes">
-					<li>River and both bridges are drawn per style, with railed bridges about as wide as the DS ones. Each camp is one merged cell.</li>
-					<li>The river is the main animation{theme === '2d' || theme === '8bit' ? ', with a very gentle grass sway' : ''}; the Regiment's banner ripples. All of it stops under reduced motion.</li>
-					<li>{theme === '3d' ? 'Fixed camera, no panning.' : 'Same layout and tap targets in every style.'}</li>
+					<li>Each base camp spans two squares. In the move list, NHQ and SHQ stand for the north and south camps.</li>
+					<li>Choose Reduced to pause the flowing river and waving banners.</li>
+					{#if theme === '3d'}<li>Turning the camera keeps your seat and hidden pieces the same. Reset returns to your starting angle.</li>{/if}
 				</ul>
 				<p class="small"><a href={resolve('/themes/variants')}>Compare every piece design and ground side by side →</a></p>
 			</section>
