@@ -7,9 +7,10 @@
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::blocking::{blocking, wait_lock};
 use crate::ledger::{self, LedgerOps};
 use field_tactics_core::{AnyGame, AnyReport, GameError, PerPlayer, Player, Variant};
 use game_accounts::store::LedgerEntry;
@@ -351,7 +352,7 @@ impl Store {
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+        wait_lock(|| self.conn.try_lock(), || self.conn.lock())
     }
 
     /// Inserts a game, or updates its seats (a player joined).
@@ -365,7 +366,7 @@ impl Store {
         let seats = serde_json::to_string(&row.seats)?;
         let config = serde_json::to_string(&row.config)?;
         let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin(&mut conn)?;
         tx.execute(
             "INSERT INTO game_rooms
                 (local_ref, room_code, seats, config, rules_rev, engine_build, status, updated_at)
@@ -409,7 +410,7 @@ impl Store {
         let op = serde_json::to_string(&action.op)?;
         let compressed = bundle.map(compress).transpose()?;
         let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin(&mut conn)?;
         let now = now_secs();
         tx.execute(
             "INSERT INTO game_actions (local_ref, idx, actor_seat, action, state_hash, at)
@@ -451,7 +452,7 @@ impl Store {
     ) -> StoreResult<()> {
         let compressed = compress(bundle)?;
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin(&mut conn)?;
         insert_replay(&tx, local_ref, &compressed, now_secs())?;
         ledger::stage(&tx, local_ref, ledger)?;
         tx.commit()?;
@@ -470,7 +471,7 @@ impl Store {
         ledger: &LedgerOps,
     ) -> StoreResult<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin(&mut conn)?;
         tx.execute(
             "UPDATE game_rooms SET status = ?2, updated_at = ?3 WHERE local_ref = ?1",
             params![local_ref, status.as_str(), now_secs()],
@@ -649,7 +650,7 @@ impl Store {
         let config = serde_json::to_string(&row.config)?;
         let compressed = compress(local.bundle)?;
         let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = begin(&mut conn)?;
         let stored: Option<String> = tx
             .query_row(
                 "SELECT body_sha256 FROM local_submissions WHERE local_ref = ?1",
@@ -716,6 +717,12 @@ impl Store {
     pub fn execute_for_tests(&self, sql: &str) -> StoreResult<usize> {
         Ok(self.conn().execute(sql, [])?)
     }
+}
+
+/// Starts a write. This is where it waits for any other writer of the file, such
+/// as the accounts client; from here on the file is ours, and reads never wait.
+fn begin(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    blocking(|| conn.transaction_with_behavior(TransactionBehavior::Immediate))
 }
 
 fn compress(bytes: &[u8]) -> StoreResult<Vec<u8>> {

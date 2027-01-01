@@ -123,7 +123,7 @@ async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn accounts_off_ignores_bearer_and_stays_anonymous() {
     let server = TestServer::start(fast_config()).await;
     let (status, meta) = server.get("/api/meta").await;
@@ -161,7 +161,7 @@ fn bad_sign_ins(fake: &FakeAccounts) -> Vec<String> {
     ]
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn casual_rooms_seat_players_without_an_account() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -212,7 +212,7 @@ async fn casual_rooms_seat_players_without_an_account() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn an_anonymous_seat_in_a_casual_room_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -230,7 +230,7 @@ async fn an_anonymous_seat_in_a_casual_room_survives_a_restart() {
 }
 
 /// Only a missing header means anonymous.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn casual_rooms_refuse_a_bad_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -253,7 +253,7 @@ async fn casual_rooms_refuse_a_bad_sign_in() {
     server.join(&ann.code, "Bo").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn rated_games_and_account_pages_need_an_account() {
     let dir = tempfile::tempdir().unwrap();
     let (server, _fake) = start(dir.path()).await;
@@ -275,7 +275,7 @@ async fn rated_games_and_account_pages_need_an_account() {
     assert_eq!((status, &error["code"]), (401, &json!("sign_in_required")));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn an_account_seat_is_only_resumed_by_its_account() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -309,7 +309,7 @@ async fn an_account_seat_is_only_resumed_by_its_account() {
 
 /// The server cannot check a token while it reconnects to accounts, or before
 /// it has the key. That is no reason to send the player to sign in.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_token_that_cannot_be_checked_yet_is_tried_again() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -400,7 +400,7 @@ impl Write for LogWriter {
 
 /// Tokens reach the server in addresses, headers and frames. None is logged,
 /// not even at the most detailed level.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn tokens_are_never_logged() {
     tracing_subscriber::fmt()
         .with_env_filter("field_tactics_server=trace,tower_http=trace")
@@ -478,7 +478,7 @@ async fn signed_in_table(
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn casual_game_is_opened_and_reported() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -600,7 +600,7 @@ async fn games_played_to_the_end_are_reported() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_link_seats_accounts_and_gives_a_seat_back() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -633,7 +633,7 @@ fn text<'a>(body: &'a Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{key}: {body}"))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_seats_players_without_an_account() {
     let dir = tempfile::tempdir().unwrap();
     let (server, _fake) = start(dir.path()).await;
@@ -664,7 +664,7 @@ async fn a_party_seats_players_without_an_account() {
 }
 
 /// Only a missing header means anonymous.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_refuses_a_bad_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -682,7 +682,7 @@ async fn a_party_refuses_a_bad_sign_in() {
     assert_eq!(server.state.room_count(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_and_an_anonymous_token_stay_in_their_own_room() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -711,7 +711,7 @@ async fn a_party_and_an_anonymous_token_stay_in_their_own_room() {
 }
 
 /// A room the accounts queue made takes no anonymous player by any route.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_matched_room_takes_no_anonymous_player() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -760,7 +760,7 @@ async fn a_matched_room_takes_no_anonymous_player() {
     assert!(opened_match(&fake, &code).await.open.rated);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_seat_belongs_to_whoever_took_it() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -797,7 +797,7 @@ async fn a_party_seat_belongs_to_whoever_took_it() {
     assert_eq!(socket.closed, None);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn an_anonymous_party_seat_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -820,7 +820,7 @@ async fn an_anonymous_party_seat_survives_a_restart() {
 }
 
 /// Even with a stored room that claims to be rated, and after a rematch.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_party_game_is_never_rated() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -873,7 +873,7 @@ async fn a_party_game_is_never_rated() {
     assert!(opened().values().all(|rated| !rated));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn socket_without_hello_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -886,7 +886,7 @@ async fn socket_without_hello_is_refused() {
     assert_eq!(socket.expect_close().await, 4401);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn revoked_session_is_closed() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -982,7 +982,7 @@ async fn queue_room_opens_when_both_players_arrive() {
     check_played_out(&fake, &code, &over, ann.id, bob.id).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn queue_room_with_an_unknown_bot_is_declined() {
     let dir = tempfile::tempdir().unwrap();
     let (_server, fake) = start(dir.path()).await;
@@ -1018,7 +1018,7 @@ async fn queue_room_with_an_unknown_bot_is_declined() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn reported_game_resumes_after_a_restart_and_still_reports() {
     let dir = tempfile::tempdir().unwrap();
     let (server, fake) = start(dir.path()).await;
@@ -1091,7 +1091,7 @@ async fn opened_match(fake: &FakeAccounts, code: &str) -> FakeMatch {
     found.unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_bot_seat_is_reported_with_its_bot_account() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -1131,7 +1131,7 @@ async fn a_bot_seat_is_reported_with_its_bot_account() {
 
 /// Humans never win or lose rating points to a bot: asking for a rated
 /// private room is refused, with or without a bot.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn games_against_bots_are_never_rated() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -1185,7 +1185,7 @@ async fn games_against_bots_are_never_rated() {
 /// While accounts is unreachable nobody can vouch for the clocks, so a turn
 /// timer that runs out is extended rather than forfeited; once accounts is
 /// back the forfeit applies.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn forfeits_are_withheld_while_accounts_is_unreachable() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());
@@ -1256,7 +1256,7 @@ async fn forfeits_are_withheld_while_accounts_is_unreachable() {
 
 /// Forward-compatible: should the accounts queue seat a bot, the room seats
 /// the engine bot and opens the match with it.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn queue_room_with_a_known_bot_seats_the_engine_bot() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAccounts::default());

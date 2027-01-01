@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod admin;
+pub mod blocking;
 pub mod bots;
 pub mod calibrate;
 pub mod config;
