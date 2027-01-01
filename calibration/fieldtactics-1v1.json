@@ -2,7 +2,7 @@
   "format_version": 1,
   "algo_version": "skillratings-0.29.3/adapter-1",
   "pool": "fieldtactics:1v1",
-  "engine_build": "9e5494ffd77ca412b4c2ccceaf5090706a92e39c",
+  "engine_build": "76725339c332f18cc811e54310e8786e5ea2128d",
   "rules_version": "2",
   "fitting_games": 40000,
   "held_out_games": 2000,
@@ -153,9 +153,9 @@
     "probe": {
       "parameter_id": "fieldtactics-general",
       "games": 400,
-      "final_display": 1509.6375765861144,
+      "final_display": 1509.6375765852808,
       "fitted_display": 1518.0624273735577,
-      "final_rd": 62.81071574506088
+      "final_rd": 62.81071574356414
     },
     "synthetic_recovery": [
       {

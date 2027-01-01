@@ -2,7 +2,7 @@
   "format_version": 1,
   "algo_version": "skillratings-0.29.3/adapter-1",
   "pool": "stratego:1v1",
-  "engine_build": "9e5494ffd77ca412b4c2ccceaf5090706a92e39c",
+  "engine_build": "76725339c332f18cc811e54310e8786e5ea2128d",
   "rules_version": "2",
   "fitting_games": 20000,
   "held_out_games": 2000,
@@ -115,9 +115,9 @@
     "probe": {
       "parameter_id": "stratego-general",
       "games": 400,
-      "final_display": 1644.1414241610933,
+      "final_display": 1644.1414241610948,
       "fitted_display": 1634.6787595067065,
-      "final_rd": 68.44754639946098
+      "final_rd": 68.44754639946093
     },
     "synthetic_recovery": [
       {
