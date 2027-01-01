@@ -692,7 +692,7 @@ async function checkSharing(browser, host, accounts, control) {
 				await heading(watcher, 'A game shared by Robin');
 			}
 			await target.setViewportSize({ width: 320, height: 568 });
-			for (const size of ['', name === 'sharer' ? '150%' : '200%']) {
+			for (const size of ['', '200%']) {
 				await target.evaluate((value) => (document.documentElement.style.fontSize = value), size);
 				await target.waitForTimeout(200);
 				const problems = await target.evaluate(audit);
